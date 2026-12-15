@@ -179,11 +179,15 @@ function peek_at(r: Reader, offset: Integer) returns Text
     return r.chars.at(r.pos + offset) else ""
 end
 
+// A character of a key written without quotes: an ASCII letter or digit, `_` or `-`.
 function is_bare_key_char(ch: Text) returns Boolean
+    example is_bare_key_char("k")
+    example not is_bare_key_char("к")
+
     if ch.is_empty()
         return false
     end
-    return ch.is_letter() or ch.is_digit() or ch == "_" or ch == "-"
+    return (ch.to_bytes().length() == 1 and ch.is_letter()) or ch.is_digit() or ch == "_" or ch == "-"
 end
 
 function skip_ws(change r: Reader)

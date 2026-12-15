@@ -33,8 +33,12 @@ function is_all_digits(s: Text) returns Boolean
     return true
 end
 
+// A character of a prerelease or build identifier: an ASCII letter or digit, or `-`.
 function is_ident_char(ch: Text) returns Boolean
-    return ch.is_letter() or ch.is_digit() or ch == "-"
+    example is_ident_char("a")
+    example not is_ident_char("β")
+
+    return (ch.to_bytes().length() == 1 and ch.is_letter()) or ch.is_digit() or ch == "-"
 end
 
 function parse_part(part: Text, whole: Text) returns Integer fails SemverError

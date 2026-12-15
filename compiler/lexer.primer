@@ -133,6 +133,28 @@ function is_word_character(character: Text) returns Boolean
     return is_name_letter(character) or character.is_digit() or character == "_"
 end
 
+// True if the text is read as one name, as a name in a program is: a letter or `_`, then letters, digits
+// and `_`. A keyword is one too, since a field or a named argument may be one.
+public function is_name(text: Text) returns Boolean
+    example is_name("total")
+    example is_name("_łódź2")
+    example not is_name("")
+    example not is_name("2nd")
+    example not is_name("total€")
+    example not is_name("a—b")
+
+    const characters = text.characters()
+    if characters.is_empty() or not (is_name_letter(characters[0]) or characters[0] == "_")
+        return false
+    end
+    for character in characters
+        if not is_word_character(character)
+            return false
+        end
+    end
+    return true
+end
+
 // The characters that turn the direction of the text around, each as a text. With one of them, what an
 // editor or a terminal shows of a line is not what the compiler reads: a comment can look like code, and
 // code like a comment. They are built from their bytes, because no file of a program may have one.
