@@ -1,0 +1,30 @@
+// 200,000 objects written as JSON, read back, and their `id`s added up.
+//
+//     sh benchmarks/run.sh     runs it beside the same program in Rust, Go and Python
+module json_bench
+
+import primer.console
+import primer.json
+
+function main()
+    uses console
+    var items: List<json.Value> = []
+    for i in range(0, below: 200000)
+        items.add(json.Value.object(fields: [
+            "id": json.Value.integer(value: i),
+            "name": json.Value.text(value: "item{i}"),
+            "tags": json.Value.list(items: [json.Value.text(value: "a"), json.Value.text(value: "b")]),
+            "active": json.Value.boolean(value: i % 2 == 0),
+        ]))
+    end
+    const text = json.write(json.Value.list(items: move items))
+    const back = json.parse(text) else
+        console.print("parse failed")
+        return
+    end
+    var total = 0
+    for item in back.items()
+        total = total + (item.get("id").as_integer() else 0)
+    end
+    console.print("{text.length()} {total}")
+end
