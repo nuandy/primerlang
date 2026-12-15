@@ -83,12 +83,14 @@ function is_name(text: Text) returns Boolean
     example is_name("dry-run")
     example not is_name("-run")
     example not is_name("a=b")
+    example not is_name("a—b")
 
     if text.is_empty() or text.starts_with("-")
         return false
     end
     for character in text.characters()
-        if not (character.is_letter() or character.is_digit() or character == "-" or character == "_")
+        const letter = character.to_bytes().length() == 1 and character.is_letter()  // ASCII, as option names are
+        if not (letter or character.is_digit() or character == "-" or character == "_")
             return false
         end
     end

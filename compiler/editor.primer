@@ -24,6 +24,7 @@ import checker
 import document
 import format
 import insight
+import lexer
 import library
 import project
 import tree
@@ -564,28 +565,12 @@ function references(desk: Desk, params: json.Value) returns json.Value
     return json.Value.list(items: move items)
 end
 
-function valid_identifier(name: Text) returns Boolean
-    if name.is_empty()
-        return false
-    end
-    const chars = name.characters()
-    if chars[0].is_digit()
-        return false
-    end
-    for ch in chars
-        if not (ch.is_letter() or ch.is_digit() or ch == "_")
-            return false
-        end
-    end
-    return true
-end
-
 // Renames every occurrence of the symbol at the cursor across the project (`textDocument/rename`).
 function rename(desk: Desk, params: json.Value) returns json.Value
     uses files
     const asked = asked_in(desk, params: params) else return json.Value.null
     const new_name = params.get("newName").as_text() else return json.Value.null
-    if not valid_identifier(new_name)
+    if not lexer.is_name(new_name)
         return json.Value.null
     end
     const seen = seen_for(desk, path: asked.path) else return json.Value.null
