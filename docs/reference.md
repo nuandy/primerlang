@@ -2883,7 +2883,11 @@ signature with its `where` and `uses` lines, and its `example` lines.
 ```
 ./primer doc library/paths.primer            # prints the page of one module
 ./primer doc library -o docs/library         # writes a page for each module in a folder, and an index.md
+./primer doc library --html -o site          # the same as pages of HTML that link to each other, and an index.html
 ```
+
+With `--html` the pages are HTML, each with a list of every page beside it. Without `-o`, the HTML
+page of each module is printed.
 
 So for this function
 
@@ -2921,6 +2925,9 @@ Language Server Protocol, which most editors do, so one program serves them all.
 | Go to definition | Where the name under the cursor is declared: a variable, a parameter, a function, a field, a type, a case of a variant, a module. Also into the standard modules that are written in Primer. |
 | Hover | What the name is: the declaration as it is written, with its `uses` and `where` lines, and what the comment above it says. For a variable, its type, also where none is written. |
 | Completion | What can be written at the cursor. After a dot: the fields of a record and the functions that are called on the value, the functions and types of a module, the cases of a variant. Elsewhere: the names that are in reach there, the functions and types of the file, the modules it imports, and the words of the language. After `import`: the modules there are. |
+| Signature help | While a call is written, after its `(` or a `,`: the signature of the function, with the parameter being written marked, and what the comment above it says. |
+| Find every use | Every place where the name under the cursor is used, in the file and in the modules it imports, and where it is declared if the editor asks for that. |
+| Rename | Every use of the name under the cursor, and its declaration, changed to the new name, in every file it is in. The new name must be made of letters, digits and `_`, and not begin with a digit. It is not checked against the keywords or the names already in use: `primer check` says so afterwards. |
 | Format | The file in the layout of [`primer format`](#the-layout). |
 
 The editor has to be told once that files ending in `.primer` are Primer, and to start
@@ -2966,11 +2973,10 @@ have not been.
 | Which program | Each open file is checked as `primer check FILE` checks it: as a program of its own, with the modules it imports. A module that is open in the editor is read as it is there, the others from their files. |
 | Another file's problem | A problem in a module that the file imports is shown on the `import` line, with the file and line it is in, since the program does not build until it is gone. |
 | When | The problems are looked for when the editor has been quiet for a fifth of a second, or asks a question. A file that cannot be read as a program still gets completion, from the last time it could be. |
-| Nothing is written | The server reads files and writes none. `Format` gives the editor the new text, and the editor changes the file. |
+| Nothing is written | The server reads files and writes none. `Format` and `Rename` give the editor the new text, and the editor changes the files. |
 
 `primer language-server` is written in Primer, like the rest of the compiler: one task reads what the
-editor says and another answers, with a [channel](#channels) between them. Not built: renaming, finding
-every use of a name, the parameters of a call as it is written, and colours from the meaning of a name.
+editor says and another answers, with a [channel](#channels) between them. Not built: colours from the meaning of a name.
 
 ### Packages
 
@@ -3121,7 +3127,7 @@ already built.
 | The runtime kept for `primer run`, `test`, `replay` and `build` | The first program made natively for a system has the kernel and the platform compiled whole, and the code kept in `cache/`, in Primer's own folder: an index of the functions, with what each calls, and their code, one for each system and processor, so `--target` keeps its own. Each program after it is lowered alone, and has of the kept code the functions it reaches; the small functions of the kernel are kept too, so that they are still put in the program's code where it calls them. A new compiler, kernel or platform makes the runtime again, and what was kept before goes. A program that calls C is made whole each time, and so is one made with `--debug` or `--check-encoding`; one made with `--check-memory` keeps a runtime of its own. With `PRIMER_RUNTIME_CACHE=0`, nothing is kept. |
 | `primer format` | Writes each file again in the layout (`compiler/format.primer`), or with `--check` names the files that are not in it. |
 | `primer fix` | Checks the program, and mends the first lines of its functions where the checker attached a fix to a problem, again until nothing more can be mended (`compiler/fix.primer`). |
-| `primer doc` | Prints the page of each module (`compiler/document.primer`), or with `-o` writes the pages to a folder. |
+| `primer doc` | Prints the page of each module (`compiler/document.primer`), or with `-o` writes the pages to a folder, as HTML with `--html`. |
 | `primer add`, `get`, `remove`, `publish` | Fetch the [packages](#packages) of the program in this folder, or put one on a shelf (`compiler/packages.primer`). |
 | `primer language-server` | Answers [an editor](#in-an-editor) until it says to stop (`compiler/editor.primer`). |
 
