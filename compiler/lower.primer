@@ -3078,6 +3078,9 @@ end
 // `line` when the map does not have it.
 function key_position(change state: Lowering, map: Integer, key: Integer, t: types.Type, stop: Boolean, line: Integer) returns Integer
     const key_t = key_type(t)
+    if not stop and key_t == types.Type.text and hash_name(change state, t: key_t) == kernel_function("text_hash")  // the usual key
+        return called(change state, name: kernel_function("text_map_find"), arguments: [map, key])
+    end
     const hash = code_of(change state, name: hash_name(change state, t: key_t))
     const equal = code_of(change state, name: equality_name(change state, t: key_t))
     if stop
@@ -4205,6 +4208,21 @@ function for_loop(change state: Lowering, s: tree.Stmt, name: Text, items: tree.
         channel_loop(change state, s: s, name: name, items: items, body: body, position: position)
         return
     end
+    match items.kind
+        case call(callee, arguments)
+            const fact = fact_of(state, e: items)
+            if fact.kind == "method" and fact.name == "split" and arguments.length() == 1
+                match callee.kind
+                    case field(receiver, member, field_types)
+                        if type_of(state, e: receiver) == types.Type.text
+                            split_loop(change state, s: s, name: name, text_e: receiver, separator_e: arguments[0].value, body: body, position: position)
+                            return
+                        end
+                    else
+                end
+            end
+        else
+    end
     var first = -1
     var last = -1
     var count = -1                                               // for a collection: its length (0 to count - 1)
@@ -4227,6 +4245,37 @@ function for_loop(change state: Lowering, s: tree.Stmt, name: Text, items: tree.
                 else
                     last = hold(change state, e: arguments[1].value)
                     ranged = true
+                end
+            else if fact.kind == "user_method" and fact.module == "primer.json" and (fact.name == "items" or fact.name == "fields") and arguments.is_empty() and json_lendable(state, callee: callee, body: body)
+                // `for item in value.items()` and `for name, one in value.fields()`: the list or the map that
+                // the value holds, lent as a `match` would lend it, and not the copy that the function gives
+                match callee.kind
+                    case field(receiver, member, field_types)
+                        const held = json_held(change state, receiver: receiver, wanted: fact.name, line: s.line)
+                        first = whole(change state, number: 0)
+                        if fact.name == "items"
+                            data = fresh(change state)
+                            count = fresh(change state)
+                            const zero = whole(change state, number: 0)
+                            step(change state, made: ir.Step.copy(into: data, from: zero))
+                            step(change state, made: ir.Step.copy(into: count, from: zero))
+                            const none = fresh_label(change state)
+                            step(change state, made: ir.Step.jump_if_zero(value: held, target: none))
+                            step(change state, made: ir.Step.copy(into: data, from: word_at(change state, base: held, offset: 16, line: s.line)))
+                            step(change state, made: ir.Step.copy(into: count, from: word_at(change state, base: held, offset: 0, line: s.line)))
+                            step(change state, made: ir.Step.label(number: none))
+                        else
+                            collection = held
+                            is_map = true
+                            item_at = kernel_function("map_key")
+                            count = fresh(change state)
+                            step(change state, made: ir.Step.copy(into: count, from: whole(change state, number: 0)))
+                            const none = fresh_label(change state)
+                            step(change state, made: ir.Step.jump_if_zero(value: held, target: none))
+                            step(change state, made: ir.Step.copy(into: count, from: word_at(change state, base: held, offset: 0, line: s.line)))
+                            step(change state, made: ir.Step.label(number: none))
+                        end
+                    else
                 end
             else if fact.kind == "method" and fact.name == "bytes"
                 match callee.kind
@@ -6784,10 +6833,17 @@ function otherwise(change state: Lowering, e: tree.Expr, subject: tree.Expr, han
                             message_maker = kernel_function("float_not_number")
                             message_arguments = [text, comparison(change state, operator: "==", left: answer, right: whole(change state, number: 2))]
                         else if from == types.Type.bytes and fact.name == "to_text"
-                            const bytes = borrow(change state, e: receiver)
                             const into = fresh(change state)
                             step(change state, made: ir.Step.frame_address(into: into, of: made))
-                            ok = called(change state, name: kernel_function("bytes_to_text"), arguments: [bytes, into])
+                            if const part = slice_of_bytes(state, e: receiver)  // `data.slice(start, length: n).to_text()`: no Bytes between
+                                const bytes = borrow(change state, e: part.bytes)
+                                const start = borrow(change state, e: part.start)
+                                const length = borrow(change state, e: part.length)
+                                ok = called(change state, name: kernel_function("bytes_part_to_text"), arguments: [bytes, start, length, whole(change state, number: receiver.line), into])
+                            else
+                                const bytes = borrow(change state, e: receiver)
+                                ok = called(change state, name: kernel_function("bytes_to_text"), arguments: [bytes, into])
+                            end
                             message_maker = kernel_function("not_text_message")
                         end
                         if ok >= 0
@@ -7173,6 +7229,10 @@ function call(change state: Lowering, e: tree.Expr, callee: tree.Expr, arguments
             refuse(change state, line: e.line, what: "a call that can fail without `else` or `try`")
         end
         return user_call(change state, e: e, fact: fact, callee: callee, arguments: arguments)
+    end
+    if fact.kind == "bytes_zeros"  // `Bytes.zeros(count)`: that many bytes, each 0
+        const count = borrow(change state, e: arguments[0].value)
+        return new_value(called(change state, name: kernel_function("bytes_zeros"), arguments: [count, whole(change state, number: e.line)]))
     end
     if fact.kind == "channel"  // `Channel<T>(capacity: n)`
         const capacity = borrow(change state, e: arguments[0].value)
@@ -8747,6 +8807,126 @@ function give_connections(change state: Lowering, value: Integer, t: types.Type,
 end
 
 // `for value in channel`: each value received belongs to the loop, until the channel is closed and empty.
+// Whether the value of `value.items()` can be lent for a whole loop: a name that the body never mentions,
+// so that nothing in it can change or free what is lent, or a value that a function made, which the loop
+// holds. Otherwise the loop goes through the copy, as the function gives it.
+function json_lendable(state: Lowering, callee: tree.Expr, body: List<tree.Stmt>) returns Boolean
+    match callee.kind
+        case field(receiver, member, field_types)
+            match receiver.kind
+                case name(identifier, name_types)
+                    return not checker.mentions_block(body, name: identifier)
+                case call(inner_callee, inner_arguments)
+                    const made_by = fact_of(state, e: receiver).kind
+                    return made_by == "user" or made_by == "user_method"
+                else
+                    return false
+            end
+        else
+            return false
+    end
+end
+
+// The list (`items`) or the map (`fields`) that a json.Value holds, lent, or 0 when it is absent or of
+// another kind: what `for` goes through in place of the copy that `value.items()` and `value.fields()` give.
+function json_held(change state: Lowering, receiver: tree.Expr, wanted: Text, line: Integer) returns Integer
+    const t = type_of(state, e: receiver)
+    const value = hold(change state, e: receiver)
+    const held = fresh(change state)
+    step(change state, made: ir.Step.copy(into: held, from: whole(change state, number: 0)))
+    const none = fresh_label(change state)
+    if types.present(t) != t  // `nothing` is null
+        const absent = comparison(change state, operator: "==", left: value, right: nothing_value(change state, t: t))
+        step(change state, made: ir.Step.jump_if_not_zero(value: absent, target: none))
+    end
+    var case_name = "list"
+    if wanted == "fields"
+        case_name = "object"
+    end
+    const cases = checker.cases_of(state.context.world, type: types.present(t))
+    const same = comparison(change state, operator: "==", left: word_at(change state, base: value, offset: 0, line: line), right: whole(change state, number: checker.case_index(cases, name: case_name)))
+    step(change state, made: ir.Step.jump_if_zero(value: same, target: none))
+    step(change state, made: ir.Step.copy(into: held, from: word_at(change state, base: value, offset: 8, line: line)))
+    step(change state, made: ir.Step.label(number: none))
+    return held
+end
+
+// A call `data.slice(start, length: n)` on Bytes: its three parts, for `to_text` to read the bytes where
+// they are.
+record BytesPart
+    bytes: tree.Expr
+    start: tree.Expr
+    length: tree.Expr
+end
+
+function slice_of_bytes(state: Lowering, e: tree.Expr) returns BytesPart?
+    match e.kind
+        case call(callee, arguments)
+            if fact_of(state, e: e).kind != "method" or fact_of(state, e: e).name != "slice" or arguments.length() != 2 or arguments[1].name != "length"
+                return nothing
+            end
+            match callee.kind
+                case field(receiver, member, field_types)
+                    if type_of(state, e: receiver) != types.Type.bytes
+                        return nothing
+                    end
+                    return BytesPart(bytes: receiver.copy(), start: arguments[0].value.copy(), length: arguments[1].value.copy())
+                else
+                    return nothing
+            end
+        else
+            return nothing
+    end
+end
+
+// `for word in text.split(separator)`: no list, and no text of its own for each piece. One text holds each
+// piece in turn (`split_next`), lent to the body, which cannot keep it or give it away, as with any item
+// of a loop; so a piece is needed only until the next one. The loop owns that text, and gives it back
+// however it ends.
+function split_loop(change state: Lowering, s: tree.Stmt, name: Text, text_e: tree.Expr, separator_e: tree.Expr, body: List<tree.Stmt>, position: Text)
+    state.scopes.add(Scope(names: [:], owned: [], loop: false))
+    const text = hold(change state, e: text_e)
+    const separator = hold(change state, e: separator_e)
+    const piece = called(change state, name: kernel_function("split_piece"), arguments: [separator, whole(change state, number: s.line)])
+    const piece_at = fresh(change state)
+    step(change state, made: ir.Step.frame_address(into: piece_at, of: piece))
+    state.scopes[state.scopes.length() - 1].owned.add(Owned(value: piece, type: types.Type.text))
+    const from = whole(change state, number: 0)
+    const from_at = fresh(change state)
+    step(change state, made: ir.Step.frame_address(into: from_at, of: from))
+    const counted = whole(change state, number: 0)  // `for count, word in ...`: how many came before
+    const top = fresh_label(change state)
+    const next = fresh_label(change state)
+    const done = fresh_label(change state)
+    step(change state, made: ir.Step.label(number: top))
+    const got = called(change state, name: kernel_function("split_next"), arguments: [text, separator, piece_at, from_at])
+    step(change state, made: ir.Step.jump_if_zero(value: got, target: done))
+    state.scopes.add(Scope(names: [:], owned: [], loop: true))
+    const value = fresh(change state)
+    step(change state, made: ir.Step.copy(into: value, from: piece))
+    declare(change state, name: name, value: value)
+    if not position.is_empty()
+        const number = fresh(change state)
+        step(change state, made: ir.Step.copy(into: number, from: counted))
+        declare(change state, name: position, value: number)
+    end
+    state.loops.add(Loop(next: next, done: done, temps: state.temps.length(), flying: state.flying.length()))
+    for one in body
+        statement(change state, s: one)
+    end
+    state.loops.remove_at(state.loops.length() - 1)
+    if not checker.terminates(body)
+        free_owned(change state, items: state.scopes[state.scopes.length() - 1].owned.copy())
+    end
+    state.scopes.remove_at(state.scopes.length() - 1)
+    step(change state, made: ir.Step.label(number: next))
+    step(change state, made: ir.Step.arithmetic(into: counted, operator: "+", left: counted, right: whole(change state, number: 1), line: s.line))
+    step(change state, made: ir.Step.jump(target: top))
+    step(change state, made: ir.Step.label(number: done))
+    free_owned(change state, items: state.scopes[state.scopes.length() - 1].owned.copy())
+    state.scopes.remove_at(state.scopes.length() - 1)
+end
+
 function channel_loop(change state: Lowering, s: tree.Stmt, name: Text, items: tree.Expr, body: List<tree.Stmt>, position: Text)
     const item = channel_item(type_of(state, e: items))
     state.scopes.add(Scope(names: [:], owned: [], loop: false))
@@ -9602,6 +9782,14 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
             const key = consume_as(change state, e: arguments[0].value, t: key_t)
             const value = consume_as(change state, e: arguments[1].value, t: held)
             put(change state, map: map, key: key, value: value, t: receiver_type)
+            return plain(-1)
+        else if name == "add_to"  // `counts.add_to(word, amount: 1)`: one lookup, and a copy of the key only when it is new
+            const key = borrow_as(change state, e: arguments[0].value, t: key_t)
+            const amount = borrow(change state, e: arguments[1].value)
+            const hash = code_of(change state, name: hash_name(change state, t: key_t))
+            const equal = code_of(change state, name: equality_name(change state, t: key_t))
+            const copy_key = code_of(change state, name: copier_name(change state, t: key_t))
+            step(change state, made: ir.Step.call(into: -1, name: kernel_function("map_add_to"), arguments: [map, key, amount, hash, equal, copy_key, whole(change state, number: e.line)]))
             return plain(-1)
         else if name == "get_or_set"
             const key = consume_as(change state, e: arguments[0].value, t: key_t)

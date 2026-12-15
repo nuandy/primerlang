@@ -716,15 +716,41 @@ end
 // its size (32). What a key and a value are, the backend says with the functions it gives: how to hash and
 // compare a key, and how to free, copy and compare one.
 
+// A map: how many entries (at 0), room for how many (8), the entries (16), each its key, value and hash,
+// in the order they came, and the table that finds them by hash (24), of a size (32). A map of up to
+// `small_map()` entries has no table, and its entries no hash: a key is found by comparing it with each,
+// which costs less than its hash. The ninth entry gives every key its hash, and the map its table.
 public function map_new() returns memory.Address
     uses hardware
     const made = block(40)
     memory.write_integer(made, at: 0, value: 0)
     memory.write_integer(made, at: 8, value: 4)
     memory.write_address(made, at: 16, value: block(4 * 24))
-    memory.write_address(made, at: 24, value: zeroed(8))
-    memory.write_integer(made, at: 32, value: 8)
+    memory.write_integer(made, at: 24, value: 0)
+    memory.write_integer(made, at: 32, value: 0)
     return made
+end
+
+function small_map() returns Integer
+    return 8
+end
+
+// Whether the map has no table yet.
+function is_small_map(map: memory.Address) returns Boolean
+    return memory.read_integer(map, at: 32) == 0
+end
+
+// The position of `key` in a map with no table, or -1: each key compared in turn.
+function small_find(map: memory.Address, key: Integer, equal: function(Integer, Integer) returns Boolean) returns Integer
+    const count = memory.read_integer(map, at: 0)
+    var position = 0
+    while position < count
+        if equal(memory.read_integer(entry_at(map, position: position), at: 0), key)
+            return position
+        end
+        position = position + 1
+    end
+    return -1
 end
 
 function zeroed(count: Integer) returns memory.Address
@@ -758,7 +784,14 @@ end
 
 // The position of the entry of `key`, or -1.
 public function map_find(map: memory.Address, key: Integer, hash_of: function(Integer) returns Integer, equal: function(Integer, Integer) returns Boolean) returns Integer
-    const hash = hash_of(key)
+    if is_small_map(map)
+        return small_find(map, key: key, equal: equal)
+    end
+    return map_find_hashed(map, key: key, hash: hash_of(key), equal: equal)
+end
+
+// The same, for a key whose hash is known already: `map_put` works it out once, for the entry it adds too.
+function map_find_hashed(map: memory.Address, key: Integer, hash: Integer, equal: function(Integer, Integer) returns Boolean) returns Integer
     const table = memory.read_address(map, at: 24)
     const mask = memory.read_integer(map, at: 32) - 1
     var place = hash.bit_and(mask)
@@ -776,8 +809,76 @@ public function map_find(map: memory.Address, key: Integer, hash_of: function(In
     return -1
 end
 
+// `map_find` for a key that is a text, the most usual: its hash and its comparison are called as they
+// are, and not as function values, so the comparison can be put here.
+public function text_map_find(map: memory.Address, key: Integer) returns Integer
+    uses hardware
+    if is_small_map(map)
+        const count = memory.read_integer(map, at: 0)
+        var position = 0
+        while position < count
+            if text_equal(memory.as_address(memory.read_integer(entry_at(map, position: position), at: 0)), second: memory.as_address(key))
+                return position
+            end
+            position = position + 1
+        end
+        return -1
+    end
+    const hash = text_hash(memory.as_address(key))
+    const table = memory.read_address(map, at: 24)
+    const mask = memory.read_integer(map, at: 32) - 1
+    var place = hash.bit_and(mask)
+    while true
+        const held = memory.read_integer(memory.offset_words(table, count: place), at: 0)
+        if held == 0
+            return -1
+        end
+        const one = entry_at(map, position: held - 1)
+        if memory.read_integer(one, at: 16) == hash and text_equal(memory.as_address(memory.read_integer(one, at: 0)), second: memory.as_address(key))
+            return held - 1
+        end
+        place = (place + 1).bit_and(mask)
+    end
+    return -1
+end
+
 // A new entry, last, for a key that the map does not have; both are the map's now.
 public function map_add(map: memory.Address, key: Integer, value: Integer, hash: Integer)
+    uses hardware
+    const count = memory.read_integer(map, at: 0)
+    map_append(map, key: key, value: value, hash: hash)
+    if (count + 1) * 2 > memory.read_integer(map, at: 32)
+        build_table(map)
+    else
+        place_in_table(map, position: count)
+    end
+end
+
+// A new entry, for a key that the map does not have, whatever it has for a table: `map_add` with a hash
+// that is worked out only when the map has a table, or is to have one, with this entry.
+public function map_insert(map: memory.Address, key: Integer, value: Integer, hash_of: function(Integer) returns Integer)
+    uses hardware
+    if not is_small_map(map)
+        map_add(map, key: key, value: value, hash: hash_of(key))
+        return
+    end
+    const count = memory.read_integer(map, at: 0)
+    if count < small_map()
+        map_append(map, key: key, value: value, hash: 0)
+        return
+    end
+    var position = 0  // the ninth: every key its hash, and the map its table
+    while position < count
+        const one = entry_at(map, position: position)
+        memory.write_integer(one, at: 16, value: hash_of(memory.read_integer(one, at: 0)))
+        position = position + 1
+    end
+    map_append(map, key: key, value: value, hash: hash_of(key))
+    build_table(map)
+end
+
+// The entry written last, with room made for it; the table is the caller's.
+function map_append(map: memory.Address, key: Integer, value: Integer, hash: Integer)
     uses hardware
     const count = memory.read_integer(map, at: 0)
     const room = memory.read_integer(map, at: 8)
@@ -793,11 +894,6 @@ public function map_add(map: memory.Address, key: Integer, value: Integer, hash:
     memory.write_integer(one, at: 8, value: value)
     memory.write_integer(one, at: 16, value: hash)
     memory.write_integer(map, at: 0, value: count + 1)
-    if (count + 1) * 2 > memory.read_integer(map, at: 32)
-        rebuild(map)
-    else
-        place_in_table(map, position: count)
-    end
 end
 
 function copy_words(from: memory.Address, into: memory.Address, count: Integer)
@@ -818,8 +914,16 @@ function place_in_table(map: memory.Address, position: Integer)
     memory.write_integer(memory.offset_words(table, count: place), at: 0, value: position + 1)
 end
 
-// A table again, of a size for the entries there are: when they grow, and when one is taken out.
+// A table again, of a size for the entries there are, when one is taken out; none for a map that has none.
 function rebuild(map: memory.Address)
+    uses hardware
+    if not is_small_map(map)
+        build_table(map)
+    end
+end
+
+// A table of a size for the entries there are, each placed by its hash: when they grow.
+function build_table(map: memory.Address)
     uses hardware
     const count = memory.read_integer(map, at: 0)
     var size = 8
@@ -840,15 +944,54 @@ end
 // with the value it had.
 public function map_put(map: memory.Address, key: Integer, value: Integer, hash_of: function(Integer) returns Integer, equal: function(Integer, Integer) returns Boolean, drop_key: function(Integer), drop_value: function(Integer))
     uses hardware
-    const at = map_find(map, key: key, hash_of: hash_of, equal: equal)
-    if at < 0
-        map_add(map, key: key, value: value, hash: hash_of(key))
-        return
+    var at = -1
+    if is_small_map(map)
+        at = small_find(map, key: key, equal: equal)
+        if at < 0
+            map_insert(map, key: key, value: value, hash_of: hash_of)
+            return
+        end
+    else
+        const hash = hash_of(key)  // once, for finding it and for adding it
+        at = map_find_hashed(map, key: key, hash: hash, equal: equal)
+        if at < 0
+            map_add(map, key: key, value: value, hash: hash)
+            return
+        end
     end
     const one = entry_at(map, position: at)
     drop_value(memory.read_integer(one, at: 8))
     memory.write_integer(one, at: 8, value: value)
     drop_key(key)
+end
+
+// `counts.add_to(key, amount: n)`: the amount added to the key's value, or the key's value when it is new;
+// one lookup. The key is lent: a copy of it is the map's only when it is new. A sum outside an Integer
+// stops the program at `line`, as `+` does.
+public function map_add_to(map: memory.Address, key: Integer, amount: Integer, hash_of: function(Integer) returns Integer, equal: function(Integer, Integer) returns Boolean, copy_key: function(Integer) returns Integer, line: Integer)
+    uses hardware
+    var at = -1
+    if is_small_map(map)
+        at = small_find(map, key: key, equal: equal)
+        if at < 0
+            map_insert(map, key: copy_key(key), value: amount, hash_of: hash_of)
+            return
+        end
+    else
+        const hash = hash_of(key)
+        at = map_find_hashed(map, key: key, hash: hash, equal: equal)
+        if at < 0
+            map_add(map, key: copy_key(key), value: amount, hash: hash)
+            return
+        end
+    end
+    const one = entry_at(map, position: at)
+    const before = memory.read_integer(one, at: 8)
+    const most = 9223372036854775807
+    if (amount > 0 and before > most - amount) or (amount < 0 and before < 0 - most - amount)
+        stop(line, reason: 1, detail: 0, other: 0)
+    end
+    memory.write_integer(one, at: 8, value: before + amount)
 end
 
 // `entries.remove(key)`: the entries after it move up, so the order stays.
@@ -965,12 +1108,29 @@ end
 // A map of its own with copies of the keys and the values, in the same order.
 public function map_copy(map: memory.Address, copy_key: function(Integer) returns Integer, copy_value: function(Integer) returns Integer) returns memory.Address
     uses hardware
-    const made = map_new()
+    const count = memory.read_integer(map, at: 0)
+    const room = memory.read_integer(map, at: 8)
+    const made = block(40)
+    memory.write_integer(made, at: 0, value: count)
+    memory.write_integer(made, at: 8, value: room)
+    memory.write_address(made, at: 16, value: block(room * 24))
     var position = 0
-    while position < memory.read_integer(map, at: 0)
+    while position < count  // each key and value copied, and its hash, which is the same
         const one = entry_at(map, position: position)
-        map_add(made, key: copy_key(memory.read_integer(one, at: 0)), value: copy_value(memory.read_integer(one, at: 8)), hash: memory.read_integer(one, at: 16))
+        const other = entry_at(made, position: position)
+        memory.write_integer(other, at: 0, value: copy_key(memory.read_integer(one, at: 0)))
+        memory.write_integer(other, at: 8, value: copy_value(memory.read_integer(one, at: 8)))
+        memory.write_integer(other, at: 16, value: memory.read_integer(one, at: 16))
         position = position + 1
+    end
+    const size = memory.read_integer(map, at: 32)
+    memory.write_integer(made, at: 32, value: size)
+    if size == 0
+        memory.write_integer(made, at: 24, value: 0)
+    else
+        const table = block(size * 8)
+        copy_words(memory.read_address(map, at: 24), into: table, count: size)
+        memory.write_address(made, at: 24, value: table)
     end
     return made
 end
@@ -1105,19 +1265,53 @@ public function text_hash(text: memory.Address) returns Integer
     sip_start(change v0, v1: change v1, v2: change v2, v3: change v3)
     const bytes = text_bytes(text)
     const length = text_length(text)
-    var at = 0
-    while at + 8 <= length
-        sip_block(change v0, v1: change v1, v2: change v2, v3: change v3, piece: memory.read_word(bytes, at: at))
-        at = at + 8
-    end
+    // the last block: the bytes after the last 8, and the count in its top byte
     var last = word_of(length % 256).wrapping_shifted_left(56)
     var shift = 0
+    var at = length - length % 8
     while at < length
         last = last.bit_or(word_of(memory.read_byte(bytes, at: at).to_integer()).wrapping_shifted_left(shift))
         shift = shift + 8
         at = at + 1
     end
-    return sip_finish(change v0, v1: change v1, v2: change v2, v3: change v3, last: last)
+    // SipHash-1-3 as `sip_block` and `sip_finish` do it: a round for each block and for the last, then
+    // three. The round is written out here once, so that the four words stay in registers.
+    at = 0
+    var done = false  // the last block is taken in
+    var left = 3      // the rounds after it
+    while left > 0
+        var piece = word_of(0)
+        const taking = not done
+        if taking
+            if at + 8 <= length
+                piece = memory.read_word(bytes, at: at)
+                at = at + 8
+            else
+                piece = last
+                done = true
+            end
+            v3 = v3.bit_xor(piece)
+        else
+            left = left - 1
+        end
+        v0 = v0.wrapping_add(v1)
+        v1 = v1.wrapping_shifted_left(13).bit_or(v1.shifted_right(51)).bit_xor(v0)
+        v0 = v0.wrapping_shifted_left(32).bit_or(v0.shifted_right(32))
+        v2 = v2.wrapping_add(v3)
+        v3 = v3.wrapping_shifted_left(16).bit_or(v3.shifted_right(48)).bit_xor(v2)
+        v0 = v0.wrapping_add(v3)
+        v3 = v3.wrapping_shifted_left(21).bit_or(v3.shifted_right(43)).bit_xor(v0)
+        v2 = v2.wrapping_add(v1)
+        v1 = v1.wrapping_shifted_left(17).bit_or(v1.shifted_right(47)).bit_xor(v2)
+        v2 = v2.wrapping_shifted_left(32).bit_or(v2.shifted_right(32))
+        if taking
+            v0 = v0.bit_xor(piece)
+            if done
+                v2 = v2.bit_xor(word_of(255))
+            end
+        end
+    end
+    return integer_of(v0.bit_xor(v1).bit_xor(v2).bit_xor(v3).shifted_right(1))
 end
 
 // The hash of a record or a variant: its fields' hashes in turn, each a block.
@@ -1156,7 +1350,7 @@ public function set_add(set: memory.Address, item: Integer, hash_of: function(In
         drop(item)
         return
     end
-    map_add(set, key: item, value: 0, hash: hash_of(item))
+    map_insert(set, key: item, value: 0, hash_of: hash_of)
 end
 
 // A set of copies of a list's items, each once: `items.to_set()`.
@@ -1167,7 +1361,7 @@ public function set_from(list: memory.Address, hash_of: function(Integer) return
     while at < memory.read_integer(list, at: 0)
         const item = memory.read_integer(memory.offset_words(memory.read_address(list, at: 16), count: at), at: 0)
         if map_find(made, key: item, hash_of: hash_of, equal: equal) < 0
-            map_add(made, key: copied(item), value: 0, hash: hash_of(item))
+            map_insert(made, key: copied(item), value: 0, hash_of: hash_of)
         end
         at = at + 1
     end
@@ -1182,7 +1376,7 @@ public function blist_set_from(list: memory.Address, hash_of: function(Integer) 
     while at < memory.read_integer(list, at: 0)
         const item = memory.read_byte(data, at: at).to_integer()
         if map_find(made, key: item, hash_of: hash_of, equal: equal) < 0
-            map_add(made, key: item, value: 0, hash: hash_of(item))
+            map_insert(made, key: item, value: 0, hash_of: hash_of)
         end
         at = at + 1
     end
@@ -1197,7 +1391,7 @@ public function set_union(first: memory.Address, second: memory.Address, hash_of
     while position < memory.read_integer(second, at: 0)
         const item = map_key(second, position: position)
         if map_find(made, key: item, hash_of: hash_of, equal: equal) < 0
-            map_add(made, key: copied(item), value: 0, hash: hash_of(item))
+            map_insert(made, key: copied(item), value: 0, hash_of: hash_of)
         end
         position = position + 1
     end
@@ -1213,7 +1407,7 @@ public function set_pick(first: memory.Address, second: memory.Address, kept: Bo
     while position < memory.read_integer(first, at: 0)
         const item = map_key(first, position: position)
         if (map_find(second, key: item, hash_of: hash_of, equal: equal) >= 0) == kept
-            map_add(made, key: copied(item), value: 0, hash: hash_of(item))
+            map_insert(made, key: copied(item), value: 0, hash_of: hash_of)
         end
         position = position + 1
     end
@@ -1602,6 +1796,21 @@ public function text_split(text: memory.Address, separator: memory.Address, line
     if size == 0
         stop_split(line)
     end
+    if size == 1  // the usual separator: one byte, ASCII, which is never inside a character of more
+        const data = text_bytes(text)
+        const length = text_length(text)
+        const mark = memory.read_byte(text_bytes(separator), at: 0)
+        const parts = list_new(4)
+        var start = 0
+        var found = next_mark(data, length: length, from: 0, mark: mark)
+        while found < length
+            list_add(parts, value: memory.as_integer(text_from(memory.offset(data, by: start), length: found - start)))
+            start = found + 1
+            found = next_mark(data, length: length, from: start, mark: mark)
+        end
+        list_add(parts, value: memory.as_integer(text_from(memory.offset(data, by: start), length: length - start)))
+        return parts
+    end
     const made = list_new(4)
     var from = 0
     var at = find(text, part: separator, from: 0)
@@ -1614,24 +1823,111 @@ public function text_split(text: memory.Address, separator: memory.Address, line
     return made
 end
 
+// Where the next byte `mark` of `data` is, from `from`, or `length` if none is: eight bytes are looked at
+// together, as one word, and only the eight that have it one by one. `pattern` is the byte eight times;
+// a byte of the word that is the same becomes 0, and `(v - ones) & ~v & highs` is not 0 when one is.
+function next_mark(data: memory.Address, length: Integer, from: Integer, mark: Byte) returns Integer
+    const ones = word_of(72340172838076673)         // 0x0101010101010101
+    const highs = word_of(0 - 9187201950435737472)  // 0x8080808080808080
+    const pattern = ones.wrapping_multiply(word_of(mark.to_integer()))
+    var at = from
+    while at + 8 <= length
+        const v = memory.read_word(data, at: at).bit_xor(pattern)
+        if v.wrapping_subtract(ones).bit_and(v.bit_not()).bit_and(highs) != word_of(0)
+            break
+        end
+        at = at + 8
+    end
+    while at < length
+        if memory.read_byte(data, at: at) == mark
+            return at
+        end
+        at = at + 1
+    end
+    return length
+end
+
+// `for word in text.split(separator)`: the one text that the loop lends its body each piece in, made once
+// and again only for a piece larger than its room. Its length (at 0) and where its bytes are (8) are those
+// of any text, then come its room (16) and its bytes (24), with a zero after them; `text_free` gives it
+// back.
+public function split_piece(separator: memory.Address, line: Integer) returns memory.Address
+    uses hardware
+    if text_length(separator) == 0
+        stop_split(line)
+    end
+    return piece_of_room(16)
+end
+
+function piece_of_room(room: Integer) returns memory.Address
+    uses hardware
+    const made = block(24 + room + 1)
+    memory.write_integer(made, at: 0, value: 0)
+    memory.write_address(made, at: 8, value: memory.offset(made, by: 24))
+    memory.write_integer(made, at: 16, value: room)
+    return made
+end
+
+// The next piece of `text` into the piece at `piece_at`, and true; false after the last. `from_at` holds
+// where the next piece begins, and -1 once the last is taken. The pieces are those of `text_split`.
+public function split_next(text: memory.Address, separator: memory.Address, piece_at: memory.Address, from_at: memory.Address) returns Boolean
+    uses hardware
+    const from = memory.read_integer(from_at, at: 0)
+    if from < 0
+        return false
+    end
+    const data = text_bytes(text)
+    const length = text_length(text)
+    const size = text_length(separator)
+    var at = length
+    var found = false
+    if size == 1  // one byte, ASCII, which is never inside a character of more
+        at = next_mark(data, length: length, from: from, mark: memory.read_byte(text_bytes(separator), at: 0))
+        found = at < length
+    else
+        const place = find(text, part: separator, from: from)
+        if place >= 0
+            at = place
+            found = true
+        end
+    end
+    const count = at - from
+    var piece = memory.read_address(piece_at, at: 0)
+    const room = memory.read_integer(piece, at: 16)
+    if count > room
+        give_back(piece)
+        piece = piece_of_room(count.maximum(room * 2))
+        memory.write_address(piece_at, at: 0, value: piece)
+    end
+    const bytes = memory.read_address(piece, at: 8)
+    copy_bytes(memory.offset(data, by: from), into: bytes, count: count)
+    memory.write_byte(bytes, at: count, value: 0)
+    memory.write_integer(piece, at: 0, value: count)
+    if found
+        memory.write_integer(from_at, at: 0, value: at + size)
+    else
+        memory.write_integer(from_at, at: 0, value: -1)
+    end
+    return true
+end
+
 // `text.lines()`: without their line ends, "\n" or "\r\n"; one at the very end begins no other line.
 public function text_lines(text: memory.Address) returns memory.Address
     uses hardware
     const data = text_bytes(text)
     const length = text_length(text)
     const made = list_new(4)
+    const line_end: Byte = 10
     var from = 0
-    var position = 0
+    var position = next_mark(data, length: length, from: 0, mark: line_end)
     while position < length
-        if memory.read_byte(data, at: position).to_integer() == 10
-            var end_of_line = position
-            if position > from and memory.read_byte(data, at: position - 1).to_integer() == 13
-                end_of_line = position - 1
-            end
-            list_add(made, value: memory.as_integer(text_from(memory.offset(data, by: from), length: end_of_line - from)))
-            from = position + 1
+        var end_of_line = position
+        if position > from and memory.read_byte(data, at: position - 1).to_integer() == 13
+            end_of_line = position - 1
         end
-        position = position + 1
+        list_add(made, value: memory.as_integer(text_from(memory.offset(data, by: from), length: end_of_line - from)))
+        from = position + 1
+        position = next_mark(data, length: length, from: from, mark: line_end)
     end
     if from < length
         list_add(made, value: memory.as_integer(text_from(memory.offset(data, by: from), length: length - from)))
@@ -2602,6 +2898,28 @@ public function bytes_new(room: Integer) returns memory.Address
     return made
 end
 
+// `Bytes.zeros(count)`: that many bytes, each 0, in room made for them at once.
+public function bytes_zeros(count: Integer, line: Integer) returns memory.Address
+    uses hardware
+    if count < 0
+        stopped(line, message: "Bytes.zeros expects a count of 0 or more, not {count}.")
+    end
+    const made = bytes_new(count)
+    const data = memory.read_address(made, at: 16)
+    const words = count - count.bit_and(7)  // a block begins at a multiple of 8
+    var at = 0
+    while at < words
+        memory.write_integer(data, at: at, value: 0)
+        at = at + 8
+    end
+    while at < count
+        memory.write_byte(data, at: at, value: 0)
+        at = at + 1
+    end
+    memory.write_integer(made, at: 0, value: count)
+    return made
+end
+
 function bytes_data(bytes: memory.Address) returns memory.Address
     return memory.read_address(bytes, at: 16)
 end
@@ -2610,30 +2928,35 @@ public function bytes_item(bytes: memory.Address, index: Integer) returns Intege
     return memory.read_byte(bytes_data(bytes), at: index).to_integer()
 end
 
-// `data.add(byte)`: bytes that are full get room for twice as many.
+// `data.add(byte)`: small enough to be put in its caller, as `list_add` is, with growing apart.
 public function bytes_add(bytes: memory.Address, byte: Integer)
     uses hardware
     const count = memory.read_integer(bytes, at: 0)
-    const room = memory.read_integer(bytes, at: 8)
-    if count == room
-        const data = block(room * 2)
-        copy_bytes(bytes_data(bytes), into: data, count: count)
-        give_back(bytes_data(bytes))
-        memory.write_address(bytes, at: 16, value: data)
-        memory.write_integer(bytes, at: 8, value: room * 2)
+    if count == memory.read_integer(bytes, at: 8)
+        bytes_grow(bytes)
     end
     memory.write_byte(bytes_data(bytes), at: count, value: byte.to_byte() else 0)
     memory.write_integer(bytes, at: 0, value: count + 1)
 end
 
+// Bytes that are full get room for twice as many.
+function bytes_grow(bytes: memory.Address)
+    uses hardware
+    const count = memory.read_integer(bytes, at: 0)
+    const room = memory.read_integer(bytes, at: 8)
+    const data = block(room * 2)
+    copy_bytes(bytes_data(bytes), into: data, count: count)
+    give_back(bytes_data(bytes))
+    memory.write_address(bytes, at: 16, value: data)
+    memory.write_integer(bytes, at: 8, value: room * 2)
+end
+
 public function bytes_add_all(bytes: memory.Address, more: memory.Address)
     uses hardware
-    var at = 0
-    const count = memory.read_integer(more, at: 0)  // the same bytes may be added to themselves
-    while at < count
-        bytes_add(bytes, byte: bytes_item(more, index: at))
-        at = at + 1
-    end
+    const count = memory.read_integer(more, at: 0)     // the same bytes may be added to themselves: counted first,
+    const before = bytes_room_for(bytes, more: count)  // and where they are read after the room is made
+    copy_bytes(bytes_data(more), into: memory.offset(bytes_data(bytes), by: before), count: count)
+    memory.write_integer(bytes, at: 0, value: before + count)
 end
 
 // Where the byte at `index` is, or the program stops at `line`: `data[index]`.
@@ -2697,13 +3020,29 @@ end
 
 public function bytes_add_text(bytes: memory.Address, text: memory.Address)
     uses hardware
-    const data = text_bytes(text)
     const count = text_length(text)
-    var at = 0
-    while at < count
-        bytes_add(bytes, byte: memory.read_byte(data, at: at).to_integer())
-        at = at + 1
+    const before = bytes_room_for(bytes, more: count)
+    copy_bytes(text_bytes(text), into: memory.offset(bytes_data(bytes), by: before), count: count)
+    memory.write_integer(bytes, at: 0, value: before + count)
+end
+
+// Room for `more` bytes after those there are, made at once, as `add` would make it one by one: twice
+// the room as often as it takes. Gives back how many there are.
+function bytes_room_for(bytes: memory.Address, more: Integer) returns Integer
+    uses hardware
+    const count = memory.read_integer(bytes, at: 0)
+    var room = memory.read_integer(bytes, at: 8)
+    if count + more > room
+        while count + more > room
+            room = room * 2
+        end
+        const data = block(room)
+        copy_bytes(bytes_data(bytes), into: data, count: count)
+        give_back(bytes_data(bytes))
+        memory.write_address(bytes, at: 16, value: data)
+        memory.write_integer(bytes, at: 8, value: room)
     end
+    return count
 end
 
 public function bytes_index_of(bytes: memory.Address, byte: Integer) returns Integer
@@ -2747,6 +3086,22 @@ public function bytes_to_text(bytes: memory.Address, into: memory.Address) retur
     return true
 end
 
+// `data.slice(start, length: n).to_text()`, with no Bytes made between: the range is checked as `slice`
+// checks it, and the text is made from the bytes where they are.
+public function bytes_part_to_text(bytes: memory.Address, start: Integer, length: Integer, line: Integer, into: memory.Address) returns Boolean
+    uses hardware
+    const count = memory.read_integer(bytes, at: 0)
+    if start < 0 or length < 0 or start > count or length > count - start
+        stop_slice(line, start: start, length: length, count: count)
+    end
+    const data = memory.offset(bytes_data(bytes), by: start)
+    if not utf8_valid(data, length: length)
+        return false
+    end
+    memory.write_address(into, at: 0, value: text_from(data, length: length))
+    return true
+end
+
 public function not_text_message() returns memory.Address
     uses hardware
     return text_copy(memory.address_of("These bytes are not UTF-8 text"))
@@ -2754,8 +3109,13 @@ end
 
 // Well-formed UTF-8: no overlong forms, no surrogates, nothing above U+10FFFF.
 public function utf8_valid(data: memory.Address, length: Integer) returns Boolean
+    const highs = word_of(0 - 9187201950435737472)  // 0x8080808080808080: the top bit of each of eight bytes
     var at = 0
     while at < length
+        if at + 8 <= length and memory.read_word(data, at: at).bit_and(highs) == word_of(0)  // eight ASCII bytes
+            at = at + 8
+            continue
+        end
         const first = memory.read_byte(data, at: at).to_integer()
         var more = -1
         if first < 128

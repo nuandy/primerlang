@@ -326,6 +326,83 @@ function main()
  console.print("{data} {data[1]} {data == [74, 105, 33]} {data.copy() == none}")
 end
 --- check
+=== low level: a slice of bytes made into text at once, as the slice and then the text would be
+--- file main.primer
+module test
+
+import primer.console
+
+function main()
+    uses console
+    const data: Bytes = [104, 105, 0xC3, 0xA9, 33, 0xFF]
+    console.print(data.slice(0, length: 2).to_text() else "bad")
+    console.print(data.slice(2, length: 3).to_text() else "bad")
+    console.print(data.slice(4, length: 2).to_text() else "bad")
+    console.print(data.slice(3, length: 1).to_text() else "bad")
+    console.print(data.slice(6, length: 0).to_text() else "bad")
+    console.print(data.slice(5, length: 3).to_text() else "bad")
+end
+--- run
+--- prints
+hi
+é!
+bad
+bad
+
+--- stops 13
+slice(5, length: 3) reaches outside a value of length 6.
+=== low level: bytes made as zeros
+--- file main.primer
+module test
+import primer.console
+function main()
+ uses console
+ var data = Bytes.zeros(13)
+ const none = Bytes.zeros(0)
+ data[12] = 7
+ data.add(1)
+ console.print("{data.length()} {data[0]} {data[12]} {data[13]} {none.is_empty()}")
+ var total = 0
+ for byte in Bytes.zeros(100000)
+   total = total + byte.to_integer()
+ end
+ console.print("{total}")
+end
+--- run
+--- prints
+14 0 7 1 true
+0
+=== low level: bytes made as zeros, of a count below 0
+--- file main.primer
+module test
+import primer.console
+function main()
+ uses console
+ const count = 0 - 3
+ const data = Bytes.zeros(count)
+ console.print("{data.length()}")
+end
+--- run
+--- stops 6
+Bytes.zeros expects a count of 0 or more, not -3.
+=== low level checker: bytes made as zeros, by another name
+--- file main.primer
+module test
+function f() returns Bytes
+ return Bytes.ones(3)
+end
+--- check
+--- problems
+main.primer:3:15 `Bytes` has `Bytes.zeros(count)`, which makes that many bytes, each 0. `Bytes.ones` is not one.
+=== low level checker: bytes made as zeros, of a count that is not an Integer
+--- file main.primer
+module test
+function f() returns Bytes
+ return Bytes.zeros("three")
+end
+--- check
+--- problems
+main.primer:3:21 `Bytes.zeros` expects Integer for `count`, but this is Text.
 === low level checker: bytes follow the ownership rules
 --- file main.primer
 module test

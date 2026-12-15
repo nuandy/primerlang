@@ -4013,7 +4013,7 @@ function mentions_all(items: List<tree.Expr>, name: Text) returns Boolean
     return false
 end
 
-function mentions_block(statements: List<tree.Stmt>, name: Text) returns Boolean
+public function mentions_block(statements: List<tree.Stmt>, name: Text) returns Boolean
     for statement in statements
         if mentions_statement(statement, name: name)
             return true
@@ -6179,6 +6179,16 @@ function holds_layout(world: World, current: Text, wanted: Text, depth: Integer)
     return false
 end
 
+// Whether `node` is the type `Bytes` itself, as in `Bytes.zeros(count)`, and not a value of that name.
+function names_bytes(state: State, node: tree.Expr) returns Boolean
+    match node.kind
+        case name(identifier, name_types)
+            return identifier == "Bytes" and name_types.is_empty() and not is_variable(state, name: identifier)
+        else
+            return false
+    end
+end
+
 // The full name of the record with a layout that `node` names, as `Header` or `module.Header`, or empty
 // text: for `Header.size` and `Header.read(data, at: 0)`.
 function layout_ref(state: State, world: World, node: tree.Expr) returns Text
@@ -6756,6 +6766,15 @@ function check_call(change state: State, world: World, e: tree.Expr, expected: t
                     const standard = standard_name(state, world: world, node: target)
                     if not standard.is_empty()
                         return call_module(change state, world: world, e: e, module_name: standard, name: member, arguments: arguments, handled: handled)
+                    end
+                    if names_bytes(state, node: target)  // `Bytes.zeros(count)`
+                        if member != "zeros"
+                            report(change state, line: e.line, column: e.column, message: "`Bytes` has `Bytes.zeros(count)`, which makes that many bytes, each 0. `Bytes.{member}` is not one.")
+                            check_all(change state, world: world, arguments: arguments)
+                            return no_result()
+                        end
+                        const infos = check_args(change state, world: world, line: e.line, column: e.column, arguments: arguments, parameters: [library.Parameter(name: "count", type: types.Type.integer)], what: "`Bytes.zeros`", all_positional: false, modes: [])
+                        return finish(change state, e: e, kind: "bytes_zeros", module_name: "", name: "zeros", result: types.Type.bytes, failure: [], what: "`Bytes.zeros`", handled: handled)
                     end
                     const layout_name = layout_ref(state, world: world, node: target)
                     if not layout_name.is_empty()  // `Header.read(data, at: 14)`
@@ -7549,6 +7568,8 @@ function other_word(receiver: types.Type, name: Text) returns Text
         return " A {kind.to_lower()} is asked with `contains`."
     else if name == "contains" and kind == "Map"
         return " A map is asked for a key with `has`."
+    else if name == "add_to" and kind == "Map"
+        return " `add_to` adds to a value that is an Integer, and the values of this map are not."
     else if receiver == types.Type.decimal and library.method(types.Type.float, name: name) != nothing
         return " A Decimal keeps exact digits, and the result of `{name}` rarely has them: `.to_float().{name}()` works it out as a Float."
     else if receiver == types.Type.decimal and library.method(types.Type.integer, name: name) != nothing

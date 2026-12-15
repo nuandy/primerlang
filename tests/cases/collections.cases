@@ -928,6 +928,219 @@ end
 [5, 30, 40] [5, 30, 40] [1, 2] [true, false] true
 --- stops 56
 Index 100 is outside the list, which has 70 item(s).
+=== map: `add_to` adds to an entry, or makes it, with one lookup
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    var counts: Map<Text, Integer> = [:]
+    const word = "apple"
+    for one in ["apple", "pear", "apple", "fig", "apple"]
+        counts.add_to(one, amount: 1)
+    end
+    counts.add_to(word, amount: 10)
+    counts.add_to("pear", amount: -3)
+    console.print("{counts} {word}")
+    var by_number: Map<Integer, Integer> = [:]
+    by_number.add_to(7, amount: 2)
+    by_number.add_to(7, amount: 2)
+    console.print("{by_number}")
+end
+--- run
+--- prints
+["apple": 13, "pear": -2, "fig": 1] apple
+[7: 4]
+=== map: `add_to` stops the program when the sum does not fit an Integer
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    var big: Map<Text, Integer> = ["x": 9223372036854775800]
+    big.add_to("x", amount: 7)
+    console.print("{big}")
+    big.add_to("x", amount: 1)
+end
+--- run
+--- prints
+["x": 9223372036854775807]
+--- stops 10
+Integer overflow.
+=== map: `add_to` is for a map of Integers
+--- file main.primer
+module main
+
+function f()
+    var names: Map<Text, Text> = [:]
+    names.add_to("a", amount: 1)
+end
+--- check
+--- problems
+main.primer:5:11 Map<Text, Text> has no function `add_to`. `add_to` adds to a value that is an Integer, and the values of this map are not.
+=== loops: `for` over `text.split`, each piece lent in turn, as the list of them would have it
+--- file main.primer
+module main
+
+import primer.console
+
+function first_long(text: Text) returns Text
+    for word in text.split(" ")
+        if word.length() > 5
+            return word.copy()
+        end
+    end
+    return "none"
+end
+
+function main()
+    uses console
+    for sample in ["", "a", ",", "a,b", ",a,,b,", "abcdefghij,klmnopqrstuvwxyzabcdefghijklmnop,0123456789abcdef,", "żółw,語,x"]
+        var pieces: List<Text> = []
+        for piece in sample.split(",")
+            pieces.add(piece.copy())
+        end
+        console.print("{pieces} {pieces == sample.split(",")}")
+    end
+    for position, part in "a::b::c".split("::")
+        console.print("{position} {part}")
+    end
+    var seen = 0
+    for word in "one two three four".split(" ")
+        if word == "two"
+            continue
+        end
+        if word == "four"
+            break
+        end
+        seen = seen + word.length()
+    end
+    console.print("{seen} {first_long("a bb ccccccc dd")} {first_long("x y")}")
+    for line in "a=1;b=2".split(";")
+        for half in line.split("=")
+            console.print(half)
+        end
+    end
+    var counts: Map<Text, Integer> = [:]
+    for word in "the cat and the hat and the bat".split(" ")
+        counts.add_to(word, amount: 1)
+    end
+    console.print("{counts}")
+end
+--- run
+--- prints
+[""] true
+["a"] true
+["", ""] true
+["a", "b"] true
+["", "a", "", "b", ""] true
+["abcdefghij", "klmnopqrstuvwxyzabcdefghijklmnop", "0123456789abcdef", ""] true
+["żółw", "語", "x"] true
+0 a
+1 b
+2 c
+8 ccccccc none
+a
+1
+b
+2
+["the": 3, "cat": 1, "and": 2, "hat": 1, "bat": 1]
+=== map: a map that grows past eight entries and shrinks again finds what a list of its entries would
+--- file main.primer
+module main
+
+import primer.console
+
+function model_index(keys: List<Text>, key: Text) returns Integer
+    for position, one in keys
+        if one == key
+            return position
+        end
+    end
+    return -1
+end
+
+function main()
+    uses console
+    var seed = 7
+    var failures = 0
+    for round in range(0, below: 200)
+        var map: Map<Text, Integer> = [:]
+        var keys: List<Text> = []
+        var values: List<Integer> = []
+        var set: Set<Text> = []
+        for step in range(0, below: 100)
+            seed = (seed * 1103515245 + 12345) % 2147483648
+            const key = "k{seed % 14}"
+            const what = seed.divided_by(16384) % 6
+            const at = model_index(keys, key: key)
+            if what <= 1
+                map.set(key.copy(), value: step)
+                set.add(key.copy())
+                if at >= 0
+                    values[at] = step
+                else
+                    keys.add(key.copy())
+                    values.add(step)
+                end
+            else if what == 2
+                map.add_to(key, amount: 3)
+                if at >= 0
+                    values[at] = values[at] + 3
+                else
+                    keys.add(key.copy())
+                    values.add(3)
+                end
+            else if what == 3
+                map.remove(key)
+                set.remove(key)
+                if at >= 0
+                    keys.remove_at(at)
+                    values.remove_at(at)
+                end
+            else if what == 4
+                const taken = map.take(key)
+                if at >= 0
+                    if taken != values[at]
+                        failures = failures + 1
+                    end
+                    keys.remove_at(at)
+                    values.remove_at(at)
+                else if taken != nothing
+                    failures = failures + 1
+                end
+            else
+                map = map.copy()
+            end
+            if map.length() != keys.length()
+                failures = failures + 1
+            end
+            for position, one in keys
+                if (map.get(one) else -1) != values[position] or not map.has(one)
+                    failures = failures + 1
+                end
+            end
+            var order: List<Text> = []
+            for one in map
+                order.add(one.copy())
+            end
+            if order != keys
+                failures = failures + 1
+            end
+            if map.has("absent") or map.get("k99") != nothing
+                failures = failures + 1
+            end
+        end
+    end
+    console.print("failures {failures}")
+end
+--- run
+--- prints
+failures 0
 === map: `for k, v in map` and `for k in map` iterate entries in order without allocation
 --- file main.primer
 module main
