@@ -1,0 +1,71 @@
+// Running other programs.
+//
+// `primer.process` starts a program, waits until it is over, and gives back its exit code, what it
+// wrote, and what it wrote as errors. A function says which programs it may run:
+// `uses process running "sh", "grep"`.
+//
+// Run with:  ./primer run examples/process.primer
+module process_example
+
+import primer.console
+import primer.process
+
+// What a program wrote, as text with no line end after it.
+function text_of(done: ProcessResult) returns Text
+    return (done.output.to_text() else "").trim()
+end
+
+// The lines of `text` that have `word` in them, sorted, found by two programs. `grep` is given the
+// text to read, and its exit code says whether it found anything.
+function lines_with(word: Text, text: Text) returns List<Text> fails ProcessError
+    uses process running "grep", "sort"
+    const found = try process.run_with_input("grep", arguments: [word.copy()], input: text.to_bytes())
+    if found.exit_code == 1
+        return []  // grep says 1 for "no such line", which is no failure here
+    else if found.exit_code != 0
+        fail ProcessError(message: "grep said: {(found.errors.to_text() else "").trim()}")
+    end
+    const sorted = try process.run_with_input("sort", arguments: [], input: found.output)
+    return text_of(sorted).split("\n")
+end
+
+// May list files and nothing else. The scope is checked when a program is about to be run, so the
+// second call fails and removes nothing.
+function tidy() returns Text
+    uses process running "ls"
+    const listed = process.run("ls", arguments: ["examples/process.primer"]) else return error.message.copy()
+    const removed = process.run("rm", arguments: ["-rf", "build"]) else return "{text_of(listed)} is there. {error.message}"
+    return "removed: {removed.exit_code}"
+end
+
+function main()
+    uses console, process
+    const hello = process.run("sh", arguments: ["-c", "echo hello from another program"]) else
+        console.print(error.message)
+        return
+    end
+    console.print("sh says: {text_of(hello)}")
+
+    // An exit code that is not 0 is not a failure: the program ran, and this is what it said.
+    const careful = process.run("sh", arguments: ["-c", "echo careful >&2; exit 3"]) else
+        console.print(error.message)
+        return
+    end
+    console.print("exit code {careful.exit_code}, and as errors: {(careful.errors.to_text() else "").trim()}")
+
+    const text = "pear\nbanana\nfig\napple\n"
+    const found = lines_with("a", text: text) else
+        console.print(error.message)
+        return
+    end
+    console.print("{text.lines().length()} lines, {found.length()} of them with an `a`")
+    console.print(found.join(", "))
+
+    // A program that a function may not run, and one that is not there.
+    console.print(tidy())
+    const missing = process.run("a-program-that-is-not-there", arguments: []) else
+        console.print(error.message)
+        return
+    end
+    console.print("{missing.exit_code}")
+end

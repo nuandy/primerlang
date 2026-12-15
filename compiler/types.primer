@@ -1,0 +1,986 @@
+// The types the checker reasons about.
+module types
+
+import scoped
+
+public variant Type
+    integer
+    decimal
+    boolean
+    text
+    float                // a 64-bit floating-point number: fast, but not exact
+    byte                 // a whole number from 0 to 255
+    sized(name: Text)    // a whole number of a fixed size, by its name, such as "Int32"
+    bytes                // a run of bytes, stored one byte each
+    list(item: Type)
+    channel(item: Type)  // carries values from one task to another
+    map(key: Type, value: Type)
+    set(item: Type)      // holds each value once
+    queue(item: Type)    // items leave in the order they came
+    optional(inner: Type)
+    // A function value: what it is given, what it returns, what it may fail with, and what it may use.
+    callable(parameters: List<Type>, result: Type, fails: List<Type>, effects: List<Uses>)
+    // A record, variant or interface by its full name, such as "lexer.Token", with its type arguments.
+    // A type parameter is written the same way: its name, such as "T", and no type arguments.
+    named(name: Text, arguments: List<Type>)
+    no_value  // what a function without `returns` gives back
+    absent    // the type of the literal `nothing`
+    unknown   // used after a mistake, so that one mistake gives one message
+end
+
+// An effect that the functions of a function type may use, as in `uses clock, files under "public/"`: its
+// name, and what it may touch. `entries` is empty for an effect written without a scope. A type keeps
+// them in the order of their names, so that two types that allow the same are equal.
+public record Uses
+    effect: Text
+    entries: List<Text>
+end
+
+// What the function given to `filter`, `map` and the like may use: anything, since they call it at once,
+// as part of the call, and the function that calls them declares what it uses. It is not shown.
+public function any_effects() returns List<Uses>
+    return [Uses(effect: "*", entries: [])]
+end
+
+// The effects of a parameter named in a `uses what answer uses` line: anything, which whoever calls the
+// function declares, as the effects of the function it gives there. It is not shown either.
+public function passed_effects() returns List<Uses>
+    return [Uses(effect: "*", entries: ["given"])]
+end
+
+// True for the type of a parameter named in a `uses what answer uses` line.
+public function is_passed(type: Type) returns Boolean
+    for one in uses_of(type)
+        if one.effect == "*" and not one.entries.is_empty()
+            return true
+        end
+    end
+    return false
+end
+
+// True for the type of a function given to `filter`, `map` and the like.
+public function takes_any_effects(type: Type) returns Boolean
+    for one in uses_of(type)
+        if one.effect == "*"
+            return true
+        end
+    end
+    return false
+end
+
+// The effects of a function type as they are written after `uses`.
+public function show_uses(effects: List<Uses>) returns Text
+    var shown: List<Text> = []
+    for one in effects
+        if one.effect == "*"
+            continue
+        else if one.entries.is_empty()
+            shown.add(one.effect.copy())
+        else
+            shown.add(scoped.describe(one.effect, entries: one.entries))
+        end
+    end
+    return shown.join(", ")
+end
+
+// True if everything `inner` allows, `outer` allows too: each effect is there, and an effect with a scope
+// fits within the scope there, or is there without one.
+public function uses_fit(inner: List<Uses>, outer: List<Uses>) returns Boolean
+    for any in outer
+        if any.effect == "*"
+            return true
+        end
+    end
+    for one in inner
+        var found = false
+        for other in outer
+            if other.effect == one.effect
+                found = true
+                if not other.entries.is_empty()
+                    if one.entries.is_empty()
+                        return false
+                    end
+                    for entry in one.entries
+                        var fits = false
+                        for wider in other.entries
+                            if scoped.entry_fits(one.effect, inner: entry, outer: wider)
+                                fits = true
+                            end
+                        end
+                        if not fits
+                            return false
+                        end
+                    end
+                end
+            end
+        end
+        if not found
+            return false
+        end
+    end
+    return true
+end
+
+// The effects of a function type `found` that a function type `wanted` with the same parameters and result
+// does not allow. Empty when the two differ in more than that, or when everything fits.
+public function uses_beyond(found: Type, wanted: Type) returns List<Uses>
+    var beyond: List<Uses> = []
+    match found
+        case callable(parameters, result, failures, allowed)
+            match wanted
+                case callable(wanted_parameters, wanted_result, wanted_fails, wanted_allowed)
+                    if parameters == wanted_parameters and result == wanted_result and failures == wanted_fails
+                        for one in allowed
+                            if not uses_fit([one.copy()], outer: wanted_allowed)
+                                beyond.add(one.copy())
+                            end
+                        end
+                    end
+                else
+            end
+        else
+    end
+    return beyond
+end
+
+// What the functions of a function type may use, or nothing for any other type.
+public function uses_of(type: Type) returns List<Uses>
+    match type
+        case callable(parameters, result, failures, allowed)
+            return allowed.copy()
+        else
+            return []
+    end
+end
+
+// The whole numbers of a fixed size. The unsigned one of 8 bits is `Byte`, and the signed one of 64
+// bits is `Integer`.
+public function sized_names() returns List<Text>
+    return ["Int8", "Int16", "Int32", "UInt16", "UInt32", "UInt64", "Int128", "UInt128"]
+end
+
+// True for an Int128 or a UInt128: the whole numbers of 128 bits, which do not fit in the machine word
+// that the others are kept in. `lowest` and `highest` do not hold their range: `lowest_text` does.
+public function is_wide(type: Type) returns Boolean
+    const name = sized_name(present(type))
+    return name == "Int128" or name == "UInt128"
+end
+
+// The smallest and the largest value of a whole-number type of a fixed size, written out.
+public function lowest_text(name: Text) returns Text
+    if name == "Int128"
+        return "-170141183460469231731687303715884105728"
+    end
+    return lowest(name).to_text()
+end
+
+public function highest_text(name: Text) returns Text
+    if name == "Int128"
+        return "170141183460469231731687303715884105727"
+    else if name == "UInt128"
+        return "340282366920938463463374607431768211455"
+    else if name == "UInt64"
+        return "18446744073709551615"
+    end
+    return highest(name).to_text()
+end
+
+// True if a number written with these digits, without zeros in front, is more than `limit`, which is
+// written the same way.
+public function digits_above(written: Text, limit: Text) returns Boolean
+    if written.length() != limit.length()
+        return written.length() > limit.length()
+    end
+    return written > limit
+end
+
+// The smallest value of the whole-number type with this name. `Byte` is one of them here.
+public function lowest(name: Text) returns Integer
+    if name == "Int8"
+        return -128
+    else if name == "Int16"
+        return -32768
+    else if name == "Int32"
+        return -2147483648
+    end
+    return 0
+end
+
+// The largest value of the whole-number type with this name.
+public function highest(name: Text) returns Integer
+    if name == "Byte"
+        return 255
+    else if name == "Int8"
+        return 127
+    else if name == "Int16"
+        return 32767
+    else if name == "Int32"
+        return 2147483647
+    else if name == "UInt16"
+        return 65535
+    else if name == "UInt64"
+        return 9223372036854775807  // the most an Integer, and so a number written out, can be
+    end
+    return 4294967295
+end
+
+// True for a UInt64: the one whole-number type whose values do not all fit in an Integer. It is kept
+// as its 64 bits, and compared, shown and calculated with as a number without a sign.
+public function is_uint64(type: Type) returns Boolean
+    return sized_name(type) == "UInt64"
+end
+
+// True for the whole-number types that cannot be negative: Byte, UInt16, UInt32 and UInt64.
+public function is_unsigned(name: Text) returns Boolean
+    return name == "Byte" or name == "UInt16" or name == "UInt32" or name == "UInt64" or name == "UInt128"
+end
+
+// The name of a whole-number type of a fixed size, or empty text for any other type.
+public function sized_name(type: Type) returns Text
+    match type
+        case sized(name)
+            return name.copy()
+        else
+            return ""
+    end
+end
+
+public function is_sized(type: Type) returns Boolean
+    return not sized_name(type).is_empty()
+end
+
+// The name of a whole-number type that is smaller than an Integer: "Byte", or that of a whole number
+// of a fixed size. Empty text for any other type.
+public function small_name(type: Type) returns Text
+    if type == Type.byte
+        return "Byte"
+    end
+    return sized_name(type)
+end
+
+public function is_small(type: Type) returns Boolean
+    return not small_name(type).is_empty()
+end
+
+// How many bits a value of the whole-number type with this name has.
+public function bits_of(name: Text) returns Integer
+    if name == "Byte" or name == "Int8"
+        return 8
+    else if name == "Int16" or name == "UInt16"
+        return 16
+    else if name == "UInt64"
+        return 64
+    else if name == "Int128" or name == "UInt128"
+        return 128
+    end
+    return 32
+end
+
+// `an Int8`, `a UInt16`.
+public function a_sized(name: Text) returns Text
+    if name.starts_with("I")
+        return "an {name}"
+    end
+    return "a {name}"
+end
+
+// The same as the first words of a sentence: `An Int8`, `A UInt16`.
+public function first_sized(name: Text) returns Text
+    if name.starts_with("I")
+        return "An {name}"
+    end
+    return "A {name}"
+end
+
+public function show(type: Type) returns Text
+    match type
+        case integer
+            return "Integer"
+        case decimal
+            return "Decimal"
+        case boolean
+            return "Boolean"
+        case text
+            return "Text"
+        case float
+            return "Float"
+        case byte
+            return "Byte"
+        case sized(name)
+            return name.copy()
+        case bytes
+            return "Bytes"
+        case list(item)
+            return "List<{show(item)}>"
+        case channel(item)
+            return "Channel<{show(item)}>"
+        case map(key, value)
+            return "Map<{show(key)}, {show(value)}>"
+        case set(item)
+            return "Set<{show(item)}>"
+        case queue(item)
+            return "Queue<{show(item)}>"
+        case optional(inner)
+            return "{show(inner)}?"
+        case callable(parameters, result, failures, allowed)
+            var shown: List<Text> = []
+            for parameter in parameters
+                shown.add(show(parameter))
+            end
+            var whole = "function({shown.join(", ")})"
+            if result != Type.no_value
+                whole = "{whole} returns {show(result)}"
+            end
+            if not failures.is_empty()
+                whole = "{whole} fails {show(failures[0])}"
+            end
+            if not show_uses(allowed).is_empty()
+                whole = "{whole} uses {show_uses(allowed)}"
+            end
+            return whole
+        case named(name, arguments)
+            const parts = name.split(".")  // `inventory.Item` is shown as `Item`
+            const last = parts[parts.length() - 1].copy()
+            if arguments.is_empty()
+                return last
+            end
+            var inside: List<Text> = []
+            for argument in arguments
+                inside.add(show(argument))
+            end
+            if is_tuple_name(last) and arguments.length() >= 2 and last == "Tuple{arguments.length()}"
+                return "({inside.join(", ")})"
+            end
+            return "{last}<{inside.join(", ")}>"
+        case no_value
+            return "no value"
+        case absent
+            return "nothing"
+        case unknown
+            return "<unknown>"
+    end
+end
+
+// Can a value of type `source` be used where `target` is expected?
+public function assignable(source: Type, target: Type) returns Boolean
+    if source == Type.unknown or target == Type.unknown or source == target
+        return true
+    end
+    match target
+        case optional(inner)
+            return source == Type.absent or assignable(source, target: inner)
+        case callable(parameters, result, failures, allowed)
+            // A function that uses less than a function type allows is one of its functions.
+            match source
+                case callable(given_parameters, given_result, given_fails, given_allowed)
+                    return given_parameters == parameters and given_result == result and given_fails == failures and uses_fit(given_allowed, outer: allowed)
+                else
+                    return false
+            end
+        else
+            return false
+    end
+end
+
+// Small values are copied when used. Every other value has one owner.
+public function is_copy(found: Type) returns Boolean
+    if found == address_type() or is_place(found)  // an address is one machine word, which nothing frees
+        return true
+    end
+    match found
+        case optional(inner)
+            return is_copy(inner)
+        case integer
+            return true
+        case decimal
+            return true
+        case boolean
+            return true
+        case float
+            return true
+        case byte
+            return true
+        case sized(name)
+            return true
+        case callable(parameters, result, failures, allowed)
+            return true
+        case no_value
+            return true
+        case absent
+            return true
+        case unknown
+            return true
+        else
+            return false
+    end
+end
+
+public function is_optional(type: Type) returns Boolean
+    match type
+        case optional(inner)
+            return true
+        else
+            return false
+    end
+end
+
+public function is_list(type: Type) returns Boolean
+    match type
+        case list(item)
+            return true
+        else
+            return false
+    end
+end
+
+public function is_map(type: Type) returns Boolean
+    match type
+        case map(key, value)
+            return true
+        else
+            return false
+    end
+end
+
+public function is_set(type: Type) returns Boolean
+    match type
+        case set(item)
+            return true
+        else
+            return false
+    end
+end
+
+public function is_queue(type: Type) returns Boolean
+    match type
+        case queue(item)
+            return true
+        else
+            return false
+    end
+end
+
+public function is_function(type: Type) returns Boolean
+    match type
+        case callable(parameters, result, failures, allowed)
+            return true
+        else
+            return false
+    end
+end
+
+public function optional_of(move inner: Type) returns Type
+    if is_optional(inner) or inner == Type.unknown
+        return inner
+    end
+    return Type.optional(inner: move inner)
+end
+
+// The full name of a record or variant type, or empty text for any other type.
+public function name_of(type: Type) returns Text
+    match type
+        case named(name, arguments)
+            return name.copy()
+        else
+            return ""
+    end
+end
+
+// A record, variant or interface type without type arguments, or a type parameter.
+public function plain(name: Text) returns Type
+    return Type.named(name: name.copy(), arguments: [])
+end
+
+// The name of the kind of type: "List" for every list, "Optional", "Function", or the full name of a
+// record.
+public function head(type: Type) returns Text
+    match type
+        case integer
+            return "Integer"
+        case decimal
+            return "Decimal"
+        case boolean
+            return "Boolean"
+        case text
+            return "Text"
+        case float
+            return "Float"
+        case byte
+            return "Byte"
+        case sized(name)
+            return name.copy()
+        case bytes
+            return "Bytes"
+        case list(item)
+            return "List"
+        case channel(item)
+            return "Channel"
+        case map(key, value)
+            return "Map"
+        case set(item)
+            return "Set"
+        case queue(item)
+            return "Queue"
+        case optional(inner)
+            return "Optional"
+        case callable(parameters, result, failures, allowed)
+            return "Function"
+        case named(name, arguments)
+            return name.copy()
+        case no_value
+            return "no value"
+        case absent
+            return "nothing"
+        case unknown
+            return "<unknown>"
+    end
+end
+
+// How many types a type may be made of, itself and every type inside it counted.
+public function most_parts() returns Integer
+    return 1000
+end
+
+// True if a type is made of more types than any type of a real program is. A few lines can make a type
+// that is twice as large with each line (`Pair<Pair<...>, Pair<...>>`), and a type is kept as a whole.
+public function too_large(type: Type) returns Boolean
+    example too_large(Type.list(item: Type.integer)) == false
+    example too_large(Type.named(name: "Pair", arguments: [Type.text, Type.optional(inner: Type.text)])) == false
+    return parts_within(type, most: most_parts() + 1) > most_parts()
+end
+
+// How many types a type is made of. The count goes no further than a little over `most`.
+function parts_within(type: Type, most: Integer) returns Integer
+    example parts_within(Type.integer, most: 10) == 1
+    example parts_within(Type.map(key: Type.text, value: Type.list(item: Type.integer)), most: 10) == 4
+    example parts_within(Type.list(item: Type.list(item: Type.list(item: Type.integer))), most: 1) == 2
+    if most < 1
+        return 1
+    end
+    var count = 1
+    match type
+        case list(item)
+            count = count + parts_within(item, most: most - 1)
+        case channel(item)
+            count = count + parts_within(item, most: most - 1)
+        case map(key, value)
+            count = count + parts_within(key, most: most - 1)
+            if count <= most
+                count = count + parts_within(value, most: most - count)
+            end
+        case set(item)
+            count = count + parts_within(item, most: most - 1)
+        case queue(item)
+            count = count + parts_within(item, most: most - 1)
+        case optional(inner)
+            count = count + parts_within(inner, most: most - 1)
+        case callable(parameters, result, failures, allowed)
+            count = count + parts_within(result, most: most - 1)
+            for fail_type in failures
+                if count > most
+                    break
+                end
+                count = count + parts_within(fail_type, most: most - count)
+            end
+            for parameter in parameters
+                if count > most
+                    break
+                end
+                count = count + parts_within(parameter, most: most - count)
+            end
+        case named(name, arguments)
+            for argument in arguments
+                if count > most
+                    break
+                end
+                count = count + parts_within(argument, most: most - count)
+            end
+        else
+            count = 1
+    end
+    return count
+end
+
+// The types written inside a type: what a list holds, a function's result and then its parameters,
+// the type arguments of a record.
+public function parts_of(type: Type) returns List<Type>
+    match type
+        case list(item)
+            return [item.copy()]
+        case channel(item)
+            return [item.copy()]
+        case map(key, value)
+            return [key.copy(), value.copy()]
+        case set(item)
+            return [item.copy()]
+        case queue(item)
+            return [item.copy()]
+        case optional(inner)
+            return [inner.copy()]
+        case callable(parameters, result, failures, allowed)
+            var parts = [result.copy()]
+            for fail_type in failures
+                parts.add(fail_type.copy())
+            end
+            for parameter in parameters
+                parts.add(parameter.copy())
+            end
+            return parts
+        case named(name, arguments)
+            return arguments.copy()
+        else
+            return []
+    end
+end
+
+public function is_channel(type: Type) returns Boolean
+    match type
+        case channel(item)
+            return true
+        else
+            return false
+    end
+end
+
+// True if a type is a channel, or has one somewhere inside it.
+public function holds_channel(type: Type) returns Boolean
+    if is_channel(type)
+        return true
+    end
+    for part in parts_of(type)
+        if holds_channel(part)
+            return true
+        end
+    end
+    return false
+end
+
+// What `primer.network` opens. Each has one owner, and is closed when that owner goes away. Their names
+// are written with the module in front, as in `network.Connection`.
+public function connection_type() returns Type
+    return Type.named(name: "primer.network.Connection", arguments: [])
+end
+
+public function listener_type() returns Type
+    return Type.named(name: "primer.network.Listener", arguments: [])
+end
+
+public function udp_socket_type() returns Type
+    return Type.named(name: "primer.network.UdpSocket", arguments: [])
+end
+
+public function file_type() returns Type
+    return Type.named(name: "primer.files.File", arguments: [])
+end
+
+public function child_type() returns Type
+    return Type.named(name: "primer.process.Child", arguments: [])
+end
+
+// An address in memory, of `primer.memory`: what only the kernel and the platforms can use.
+// `hardware.Place<T>`: a record with a layout where it is in memory, as a kernel reaches it.
+public function is_place(found: Type) returns Boolean
+    return name_of(found) == "primer.hardware.Place"
+end
+
+// The record with a layout that a place is of.
+public function placed(found: Type) returns Type
+    match found
+        case named(name, arguments)
+            if name == "primer.hardware.Place" and arguments.length() == 1
+                return arguments[0].copy()
+            end
+            return Type.unknown
+        else
+            return Type.unknown
+    end
+end
+
+public function place_of(laid_out: Type) returns Type
+    return Type.named(name: "primer.hardware.Place", arguments: [laid_out.copy()])
+end
+
+public function address_type() returns Type
+    return Type.named(name: "primer.memory.Address", arguments: [])
+end
+
+// "connection" or "listener" for one of those, or empty text for any other type.
+public function opened_word(type: Type) returns Text
+    match type  // asked of every value's type: by its name, with no type made to compare with
+        case named(name, arguments)
+            if not arguments.is_empty()
+                return ""
+            else if name == "primer.network.Connection"
+                return "connection"
+            else if name == "primer.network.Listener"
+                return "listener"
+            else if name == "primer.network.UdpSocket"
+                return "udp"
+            else if name == "primer.files.File"
+                return "file"
+            else if name == "primer.process.Child"
+                return "child"
+            end
+            return ""
+        else
+            return ""
+    end
+end
+
+// True for a connection or a listener: something that is open, and is closed with its owner.
+public function is_opened(type: Type) returns Boolean
+    return not opened_word(type).is_empty()
+end
+
+public function is_tuple_name(name: Text) returns Boolean
+    return ["Tuple2", "Tuple3", "Tuple4", "Tuple5", "Tuple6", "Tuple7", "Tuple8"].contains(name)
+end
+
+public function is_tuple(type: Type) returns Boolean
+    match type
+        case named(name, arguments)
+            return is_tuple_name(name) and arguments.length() >= 2 and name == "Tuple{arguments.length()}"
+        else
+            return false
+    end
+end
+
+// The word for what a type is, or has inside it, that only a variable or a parameter can hold: "channel",
+// "connection" or "listener". Empty text for every other type.
+public function held_alone(type: Type) returns Text
+    if is_channel(type)
+        return "channel"
+    end
+    if is_function(type)  // a function that takes or gives back one holds none: it is lent one for a call
+        return ""
+    end
+    const word = opened_word(type)
+    if not word.is_empty()
+        return word
+    end
+    for part in parts_of(type)
+        const inside = held_alone(part)
+        if not inside.is_empty()
+            return inside
+        end
+    end
+    return ""
+end
+
+// The type of the value that is there when an optional value is present, or the type itself.
+public function present(type: Type) returns Type
+    match type
+        case optional(inner)
+            return inner.copy()
+        else
+            return type.copy()
+    end
+end
+
+// The name of a type written as one word with no type arguments, which is how a type parameter
+// is written. Empty text for every other type.
+public function alone(type: Type) returns Text
+    match type
+        case named(name, arguments)
+            if arguments.is_empty()
+                return name.copy()
+            end
+            return ""
+        else
+            return ""
+    end
+end
+
+// Replaces the type parameters in a type by the types they stand for, as in `T -> Integer`.
+// A type with an unknown part is unknown, so that it is reported only once.
+public function substitute(type: Type, bindings: Map<Text, Type>) returns Type
+    if bindings.is_empty()
+        return type.copy()
+    end
+    match type
+        case list(item)
+            const new_item = substitute(item, bindings: bindings)
+            if new_item == Type.unknown
+                return Type.unknown
+            end
+            return Type.list(item: move new_item)
+        case channel(item)
+            const new_item = substitute(item, bindings: bindings)
+            if new_item == Type.unknown
+                return Type.unknown
+            end
+            return Type.channel(item: move new_item)
+        case map(key, value)
+            const new_key = substitute(key, bindings: bindings)
+            const new_value = substitute(value, bindings: bindings)
+            if new_key == Type.unknown or new_value == Type.unknown
+                return Type.unknown
+            end
+            return Type.map(key: move new_key, value: move new_value)
+        case set(item)
+            const new_item = substitute(item, bindings: bindings)
+            if new_item == Type.unknown
+                return Type.unknown
+            end
+            return Type.set(item: move new_item)
+        case queue(item)
+            const new_item = substitute(item, bindings: bindings)
+            if new_item == Type.unknown
+                return Type.unknown
+            end
+            return Type.queue(item: move new_item)
+        case optional(inner)
+            return optional_of(substitute(inner, bindings: bindings))
+        case callable(parameters, result, failures, allowed)
+            const new_result = substitute(result, bindings: bindings)
+            if new_result == Type.unknown
+                return Type.unknown
+            end
+            var new_fails: List<Type> = []
+            for fail_type in failures
+                const one = substitute(fail_type, bindings: bindings)
+                if one == Type.unknown
+                    return Type.unknown
+                end
+                new_fails.add(move one)
+            end
+            var new_parameters: List<Type> = []
+            for parameter in parameters
+                const one = substitute(parameter, bindings: bindings)
+                if one == Type.unknown
+                    return Type.unknown
+                end
+                new_parameters.add(move one)
+            end
+            return Type.callable(parameters: move new_parameters, result: move new_result, fails: move new_fails, effects: allowed.copy())
+        case named(name, arguments)
+            if arguments.is_empty()
+                return bindings.get(name) else type.copy()
+            end
+            var new_arguments: List<Type> = []
+            for argument in arguments
+                const one = substitute(argument, bindings: bindings)
+                if one == Type.unknown
+                    return Type.unknown
+                end
+                new_arguments.add(move one)
+            end
+            return Type.named(name: name.copy(), arguments: move new_arguments)
+        else
+            return type.copy()
+    end
+end
+
+// Works out what the type parameters in `pattern` must stand for, for `actual` to fit it.
+// `params` are the names of the type parameters. What is learned is added to `bindings`.
+public function unify(pattern: Type, actual: Type, params: List<Text>, change bindings: Map<Text, Type>)
+    if actual == Type.unknown or actual == Type.absent or actual == Type.no_value
+        return
+    end
+    const name = alone(pattern)
+    if not name.is_empty() and params.contains(name)
+        if not bindings.has(name)
+            bindings.set(name.copy(), value: actual.copy())
+        end
+        return
+    end
+    if is_optional(pattern) and not is_optional(actual)
+        unify(present(pattern), actual: actual, params: params, bindings: change bindings)
+        return
+    end
+    if head(pattern) != head(actual)
+        return
+    end
+    const wanted = parts_of(pattern)
+    const found = parts_of(actual)
+    if wanted.length() != found.length()
+        return
+    end
+    var index = 0
+    for part in wanted
+        unify(part, actual: found[index], params: params, bindings: change bindings)
+        index = index + 1
+    end
+end
+
+// True if a type is, or contains, one of the type parameters named in `params`.
+public function mentions_any(type: Type, params: List<Text>) returns Boolean
+    if params.is_empty()
+        return false
+    end
+    const name = alone(type)
+    if not name.is_empty() and params.contains(name)
+        return true
+    end
+    for part in parts_of(type)
+        if mentions_any(part, params: params)
+            return true
+        end
+    end
+    return false
+end
+
+// Integer, Decimal and Text can be put in order with `<`.
+public function is_ordered(type: Type) returns Boolean
+    return type == Type.integer or type == Type.decimal or type == Type.text or type == Type.float or type == Type.byte or is_sized(type)
+end
+
+// Text and Integer can be the keys of a map.
+function is_key(type: Type) returns Boolean
+    return type == Type.integer or type == Type.text
+end
+
+// A Decimal that is written out, as a compiled program holds it: its digits as one whole number, and the
+// power of ten they are multiplied by. 12.50 is the digits 1250 with the power -2.
+public record Written
+    digits: Text
+    exponent: Integer
+end
+
+// How a Decimal holds the number written as `written` ("12.50"), or nothing if it cannot. A Decimal holds
+// 34 digits, as an IEEE 754 decimal128 does. Zeros at the end are dropped to make a number fit.
+public function decimal_parts(written: Text) returns Written?
+    const point = written.index_of(".") else written.length()
+    var digits = written.slice(0, length: point).characters()
+    var places = 0
+    if point < written.length()
+        const after = written.slice(point + 1, length: written.length() - point - 1).characters()
+        places = after.length()
+        for digit in after
+            digits.add(digit.copy())
+        end
+    end
+    var first = 0  // the first digit that counts
+    while first < digits.length() and digits[first] == "0"
+        first = first + 1
+    end
+    if first == digits.length()  // zero, with the places it was written with
+        if places > 6176
+            places = 6176
+        end
+        return Written(digits: "0", exponent: 0 - places)
+    end
+    var last = digits.length()
+    var exponent = 0 - places
+    while last - first > 34 or exponent < -6176
+        if digits[last - 1] != "0"
+            return nothing
+        end
+        last = last - 1
+        exponent = exponent + 1
+    end
+    if exponent + last - first - 1 > 6144
+        return nothing
+    end
+    var kept = digits.slice(first, length: last - first)
+    var zeros = 0  // a number with no places is kept with all its digits when there is room for them
+    if exponent > 0 and kept.length() + exponent <= 34
+        zeros = exponent
+    else if exponent > 6111
+        zeros = exponent - 6111
+    end
+    for zero in range(1, to: zeros)
+        kept.add("0")
+    end
+    return Written(digits: kept.join(""), exponent: exponent - zeros)
+end

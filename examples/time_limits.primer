@@ -1,0 +1,85 @@
+// Time limits: a block of tasks that gives up when it takes too long.
+//
+// `together within 0.5` gives the block half a second. If it has not ended by then, its tasks are
+// stopped, nothing is stored in the `into` list, and the `timeout` clause after the `end` runs.
+// A function that uses a time limit says `uses clock`.
+//
+// Run with:  ./primer run examples/time_limits.primer
+module time_limits
+
+import primer.console
+import primer.clock
+
+record Quote
+    shop: Text
+    price: Integer
+end
+
+record NoQuote
+    reason: Text
+end
+
+// Stands in for a call over the network: the shop takes `delay` seconds to answer.
+function ask(shop: Text, delay: Float, price: Integer) returns Quote fails NoQuote
+    uses clock
+    clock.sleep(delay)
+    if price == 0
+        fail NoQuote(reason: "{shop} has none left")
+    end
+    return Quote(shop: shop.copy(), price: price)
+end
+
+// Asks three shops at the same time, and waits at most `patience` seconds for all of them.
+// `try` passes on a shop's failure. `timeout fail` turns running out of time into a failure too.
+function cheapest(patience: Float, east_price: Integer) returns Quote fails NoQuote
+    uses clock
+    var quotes: List<Quote> = []
+    try together within patience
+        start ask("North", delay: 0.02, price: 120)
+        start ask("South", delay: 0.3, price: 95)
+        start ask("East", delay: 0.05, price: east_price)
+    end into quotes timeout fail NoQuote(reason: "no answer in {patience} seconds")
+
+    var best = 0
+    for index in range(1, to: quotes.length() - 1)
+        if quotes[index].price < quotes[best].price
+            best = index
+        end
+    end
+    return quotes[best].copy()
+end
+
+function report(patience: Float, east_price: Integer)
+    uses clock, console
+    const quote = cheapest(patience, east_price: east_price) else
+        console.print("No quote: {error.reason}")
+        return
+    end
+    console.print("{quote.shop} sells it for {quote.price}")
+end
+
+// A time limit also works without results: the `timeout` clause can be a block of its own.
+function wait_for_reply(patience: Float)
+    uses clock, console
+    const replies = Channel<Text>(capacity: 0)
+    var heard: List<Text> = []
+    together within patience
+        start listen(replies)
+    end into heard timeout
+        console.print("Nobody replied in {patience} seconds")
+        return
+    end
+    console.print("Heard: {heard[0]}")
+end
+
+function listen(replies: Channel<Text>) returns Text
+    return replies.receive() else "the channel was closed"
+end
+
+function main()
+    uses clock, console
+    report(5.0, east_price: 110)  // every shop answers in time
+    report(0.1, east_price: 110)  // South is too slow
+    report(5.0, east_price: 0)    // East fails, long before the time is up
+    wait_for_reply(0.1)
+end

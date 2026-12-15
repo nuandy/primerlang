@@ -1,0 +1,62 @@
+// `select`: waiting for the first of several channels to have a value.
+//
+// A kitchen takes orders from two channels. Orders from the counter are listed first, so they are
+// taken first whenever both channels have one. When no order comes for a while, the kitchen says so.
+// When both channels are closed, the `else` branch runs and the kitchen stops.
+//
+// Run with:  ./primer run examples/select.primer
+module select_example
+
+import primer.console
+import primer.clock
+
+record Order
+    dish: Text
+    table: Integer
+end
+
+// Takes orders until both channels are closed, and returns what was cooked, in order.
+function kitchen(counter: Channel<Order>, phone: Channel<Order>) returns List<Text>
+    uses clock
+    var cooked: List<Text> = []
+    while true
+        select
+            case order from counter
+                cooked.add("{order.dish} for table {order.table}")
+            case order from phone
+                cooked.add("{order.dish} to take away")
+            case timeout after 1.0
+                cooked.add("(a quiet moment)")
+            else
+                return cooked
+        end
+    end
+    return cooked
+end
+
+function main()
+    uses clock, console
+    const counter = Channel<Order>(capacity: 4)
+    const phone = Channel<Order>(capacity: 4)
+    var cooked: List<List<Text>> = []
+
+    // These orders are waiting before the kitchen opens: the counter's are cooked first.
+    phone.send(Order(dish: "noodles", table: 0))
+    counter.send(Order(dish: "soup", table: 4))
+    phone.send(Order(dish: "rice", table: 0))
+    counter.send(Order(dish: "salad", table: 2))
+
+    together
+        start kitchen(counter, phone: phone)
+        // The block's own code is the front of house. It waits, takes one more order, and closes: half a
+        // second after the kitchen's quiet moment, and half a second before it would have another.
+        clock.sleep(1.5)
+        counter.send(Order(dish: "cake", table: 4))
+        counter.close()
+        phone.close()
+    end into cooked
+
+    for line in cooked[0]
+        console.print(line)
+    end
+end

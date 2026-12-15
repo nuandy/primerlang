@@ -1,0 +1,159 @@
+// Interfaces: saying what a type can do, and writing code for every type that can do it.
+module interfaces
+
+import primer.console
+
+// Anything that can be put on an invoice. `self` stands for a value of whichever type implements it.
+interface Billable
+    function cost(self) returns Integer
+    function title(self) returns Text
+end
+
+// A type lists its interfaces where it is declared, so a reader sees them all in one place.
+// `Comparable` lets items be put in order, and `Hashable` lets them be used as map keys.
+record Item implements Billable, Comparable, Hashable
+    name: Text
+    pence: Integer
+end
+
+record Hours implements Billable
+    who: Text
+    hours: Integer
+    rate: Integer
+end
+
+variant Discount implements Billable
+    none
+    voucher(code: Text, pence: Integer)
+end
+
+// The same function name, once for each type. Which one runs depends on the type of `self`.
+function cost(self: Item) returns Integer
+    return self.pence
+end
+
+function title(self: Item) returns Text
+    return self.name.copy()
+end
+
+function cost(self: Hours) returns Integer
+    return self.hours * self.rate
+end
+
+function title(self: Hours) returns Text
+    return "{self.hours} hours of {self.who}"
+end
+
+function cost(self: Discount) returns Integer
+    match self
+        case none
+            return 0
+        case voucher(code, pence)
+            return -pence
+    end
+end
+
+function title(self: Discount) returns Text
+    match self
+        case none
+            return "no discount"
+        case voucher(code, pence)
+            return "voucher {code}"
+    end
+end
+
+// `Comparable` asks for this function: negative, zero or positive.
+function compare(self: Item, other: Item) returns Integer
+    return self.pence - other.pence
+end
+
+// Written once, for any type that is Billable. The `where` line is what allows `.cost()` and `.title()`.
+function line<T>(entry: T) returns Text
+    where T is Billable
+    return "{entry.title()}: {entry.cost()}"
+end
+
+function total<T>(entries: List<T>) returns Integer
+    where T is Billable
+    var sum = 0
+    for entry in entries
+        sum = sum + entry.cost()
+    end
+    return sum
+end
+
+// `<` and `sort` need Comparable. This works for numbers, text, and any type with a `compare`.
+function largest<T>(items: List<T>) returns T?
+    where T is Comparable
+    if items.is_empty()
+        return nothing
+    end
+    var best = items[0].copy()
+    for item in items
+        if item > best
+            best = item.copy()
+        end
+    end
+    return best
+end
+
+// Map keys need Hashable, and placing a value in text needs Showable.
+function counts<T>(items: List<T>) returns Text
+    where T is Hashable and Showable
+    var seen: Map<T, Integer> = [:]
+    for item in items
+        if seen.has(item)
+            seen[item] = seen[item] + 1
+        else
+            seen.set(item.copy(), value: 1)
+        end
+    end
+    return "{seen}"
+end
+
+// An interface is also a type. A `List<Billable>` holds items, hours and discounts side by side,
+// and each call goes to the function for whatever the value really is.
+record Invoice
+    customer: Text
+    lines: List<Billable>
+end
+
+function add(change self: Invoice, move entry: Billable)
+    self.lines.add(move entry)
+end
+
+function print(self: Invoice)
+    uses console
+    console.print("Invoice for {self.customer}")
+    var sum = 0
+    for entry in self.lines
+        console.print("  {entry.title()}: {entry.cost()}")
+        sum = sum + entry.cost()
+    end
+    console.print("  total: {sum}")
+end
+
+function main()
+    uses console
+
+    const pen = Item(name: "pen", pence: 120)
+    const ink = Item(name: "ink", pence: 450)
+    const work = Hours(who: "Ada", hours: 3, rate: 2000)
+
+    console.print(line(pen))
+    console.print(line(work))
+    console.print(line(Discount.voucher(code: "SPRING", pence: 100)))
+    console.print("{total([pen.copy(), ink.copy()])} {total([work.copy()])} {total([Discount.none])}")
+
+    const items = [ink.copy(), pen.copy(), ink.copy()]
+    console.print("{pen < ink} {items.sort()}")
+    console.print("{largest(items) else pen.copy()} {largest([3, 8, 5]) else 0} {largest(["pear", "fig"]) else ""}")
+    console.print(counts(items))
+    console.print(counts(["a", "b", "a"]))
+
+    var invoice = Invoice(customer: "Grace", lines: [pen.copy(), work.copy()])
+    invoice.add(move ink)                  // `ink` is given to the invoice
+    invoice.add(Discount.voucher(code: "SPRING", pence: 100))
+    invoice.print()
+    console.print(line(invoice.lines[0]))  // generic code takes a Billable too
+end

@@ -1,0 +1,125 @@
+// A server for the cases of primer.tls and primer.https. It answers over TLS, and how it ends an answer
+// depends on the path that is asked for. It is started with how many callers to serve, the file of its
+// certificate and the file of its key. It writes the port it listens on to `beside.port`, and prints a
+// line for each caller.
+module served
+
+import primer.console
+import primer.environment
+import primer.files
+import primer.network
+import primer.tls
+
+// A file of the folder the server runs in, if it is there.
+function contents_of(path: Text) returns Bytes?
+    uses files
+    const contents = files.read_bytes(path) else return nothing
+    return contents
+end
+
+function serve(connection: network.Connection, certificate: Text, key: Text) returns Text
+    uses clock, files, random
+    var secure = tls.accept(connection, certificate: certificate, key: key) else return error.message.copy()
+    var asked = ""
+    while not asked.contains("\r\n\r\n")
+        const more = secure.read(connection) else
+            secure.close(connection)
+            return error.message.copy()
+        end
+        if const data = more
+            asked = asked + (data.to_text() else "?")
+        else
+            break
+        end
+    end
+    // What follows the first lines, if they say how long it is.
+    var length = 0
+    const said_length = asked.to_lower().split("\r\ncontent-length: ")
+    if said_length.length() > 1
+        length = said_length[1].split("\r\n")[0].to_integer() else 0
+    end
+    while asked.contains("\r\n\r\n") and asked.to_bytes().length() < (asked.index_of("\r\n\r\n") else 0) + 4 + length
+        const more = secure.read(connection) else
+            secure.close(connection)
+            return error.message.copy()
+        end
+        if const data = more
+            asked = asked + (data.to_text() else "?")
+        else
+            break
+        end
+    end
+    const first = asked.split("\r\n")[0].copy()
+    const host = asked.to_lower().split("\r\nhost: ")
+    var named = "?"
+    if host.length() > 1
+        named = host[1].split("\r\n")[0].copy()
+    end
+    var answer = "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n"
+    var polite = true  // says that it is done before it closes
+    var file: Bytes = []
+    if first.contains(" /length ")
+        answer = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\ncontent-type: text/plain\r\n\r\nhello"
+    else if first.contains(" /pieces ")
+        answer = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n3\r\nhel\r\n2\r\nlo\r\n0\r\n\r\n"
+    else if first.contains(" /to-the-end ")
+        answer = "HTTP/1.1 200 OK\r\n\r\nhello to the end"
+    else if first.contains(" /cut ")
+        answer = "HTTP/1.1 200 OK\r\n\r\nhello to the"
+        polite = false
+    else if first.contains(" /cut-after-all ")
+        answer = "HTTP/1.1 200 OK\r\ncontent-length: 5\r\n\r\nhello"
+        polite = false
+    else if first.contains(" /agreed ")
+        const agreed = secure.agreed()
+        const said = "{agreed.version} {agreed.key_exchange}"
+        answer = "HTTP/1.1 200 OK\r\ncontent-length: {said.length()}\r\n\r\n{said}"
+    else if first.contains(" /echo ")
+        const begins = (asked.index_of("\r\n\r\n") else 0) + 4
+        const sent = asked.slice(begins, length: asked.length() - begins)
+        answer = "HTTP/1.1 200 OK\r\ncontent-length: {sent.to_bytes().length()}\r\n\r\n{sent}"
+    else if first.contains(" /shelf/") and not first.contains("..")  // a file of the folder `shelf`
+        const path = first.split(" ")[1].copy()
+        if const contents = contents_of(path.slice(1, length: path.length() - 1))
+            answer = "HTTP/1.1 200 OK\r\ncontent-length: {contents.length()}\r\n\r\n"
+            file = contents.copy()
+        end
+    else if first.contains(" /large ")
+        var body = ""
+        for one in range(1, to: 20000)
+            body = body + "line {one}\n"
+        end
+        answer = "HTTP/1.1 200 OK\r\ncontent-length: {body.to_bytes().length()}\r\n\r\n{body}"
+    end
+    var whole = answer.to_bytes()
+    whole.add_all(file)
+    secure.write(whole, over: connection) else
+        secure.close(connection)
+        return error.message.copy()
+    end
+    if polite
+        secure.close(connection)
+    end  // and if not, the connection is closed without saying so
+    return "{first} for {named}"
+end
+
+function main()
+    uses clock, console, environment, files, network, random
+    const given = environment.arguments()
+    if given.length() != 3
+        console.print("served CALLERS CERTIFICATE KEY")
+        return
+    end
+    const callers = given[0].to_integer() else 1
+    const certificate = files.read(given[1]) else ""
+    const key = files.read(given[2]) else ""
+    const listener = network.listen("localhost", port: 0) else
+        console.print(error.message)
+        return
+    end
+    files.write("beside.port", contents: "{listener.port()}\n") else return
+    for one in range(1, to: callers)
+        const connection = listener.accept() else return
+        console.print(serve(connection, certificate: certificate, key: key))
+    end
+end

@@ -1,0 +1,795 @@
+// `primer language-server`: answers an editor about the programs that are open in it, in the Language
+// Server Protocol. The editor starts this program and writes messages to it, and reads what it writes.
+//
+// What is answered:
+//   - the problems of each open file, as `primer check` finds them, a moment after it was changed
+//   - where a name is declared, and what it is declared as (`definition`, `hover`)
+//   - what can be written at the cursor (`completion`)
+//   - the file in the layout of `primer format` (`formatting`)
+//
+// A message is `Content-Length: 123`, an empty line, and then 123 bytes of JSON. One task reads the
+// messages and another answers them, with a channel between them, so that a file is not checked again
+// for every key that is pressed: the problems are looked for when the editor has been quiet for a
+// moment, or asks a question.
+//
+// What a name stands for is worked out in `insight.primer`. Here are the messages and the open files.
+module editor
+
+import primer.clock
+import primer.console
+import primer.files
+import primer.json
+import primer.url
+import checker
+import document
+import format
+import insight
+import library
+import project
+import tree
+
+// A message from the editor.
+record Message
+    method: Text    // what is asked or told, such as `textDocument/hover`
+    id: json.Value  // `null` for a message that wants no answer
+    params: json.Value
+    problem: Text   // why the message could not be read, or empty
+end
+
+// A program as it was the last time the file at `path` could be read.
+record Kept
+    path: Text
+    seen: List<insight.Seen>  // one
+end
+
+// What the server knows.
+record Desk
+    library_folder: Text
+    open: Map<Text, Text>       // the files that are open in the editor: a path -> the text as it is there now
+    addresses: Map<Text, Text>  // a path -> the address the editor calls that file by
+    kept: List<Kept>
+    stale: Boolean              // a file has changed since the problems were last told
+    told_to_stop: Boolean
+end
+
+// What looking at one file found.
+record Examined
+    problems: List<project.FileProblem>
+    warnings: List<project.FileProblem>
+    seen: List<insight.Seen>  // empty if a file of the program could not be read, or one
+end
+
+// The place a question is about.
+record Asked
+    path: Text
+    line: Integer    // as the compiler counts: from 1
+    column: Integer  // in characters, from 1
+    before: Text     // the line up to there, as it is in the editor now
+end
+
+// ----- reading messages -----
+
+// The text of the next message, or nothing when the editor sends no more. Line ends with or without a
+// carriage return are taken.
+function next_body() returns Text?
+    uses console
+
+    var length = -1
+    while true
+        const line = (console.read_line() else return nothing).trim()
+        if line.is_empty()
+            if length >= 0
+                break
+            end
+            continue
+        end
+        if const colon = line.index_of(":")
+            if line.slice(0, length: colon).to_lower() == "content-length"
+                length = line.slice(colon + 1, length: line.length() - colon - 1).trim().to_integer() else -1
+            end
+        end
+    end
+    const data = console.read_bytes(length) else return nothing
+    return data.to_text() else ""
+end
+
+// A message from its text.
+function message_of(body: Text) returns Message
+    example message_of('{"jsonrpc":"2.0","id":7,"method":"shutdown"}').method == "shutdown"
+    example message_of('{"jsonrpc":"2.0","id":7,"method":"shutdown"}').id == json.Value.integer(value: 7)
+    example message_of('{"jsonrpc":"2.0","method":"exit"}').id == json.Value.null
+    example not message_of("exit").problem.is_empty()
+
+    const read = json.parse(body) else return Message(method: "", id: json.Value.null, params: json.Value.null, problem: error.message.copy())
+    return Message(method: read.get("method").as_text() else "", id: read.get("id") else json.Value.null, params: read.get("params") else json.Value.null, problem: "")
+end
+
+// Reads the messages and hands them on, until the editor says `exit` or sends no more.
+function listen(inbox: Channel<Message>)
+    uses console
+
+    while true
+        if const body = next_body()
+            var message = message_of(body)
+            const last = message.method == "exit"
+            inbox.send(move message)
+            if last
+                break
+            end
+        else
+            break
+        end
+    end
+    inbox.close()
+end
+
+// ----- writing messages -----
+
+function text_of(written: Text) returns json.Value
+    return json.Value.text(value: written.copy())
+end
+
+function number_of(count: Integer) returns json.Value
+    return json.Value.integer(value: count)
+end
+
+function object_of(fields: Map<Text, json.Value>) returns json.Value
+    return json.Value.object(fields: fields.copy())
+end
+
+function send(message: json.Value)
+    uses console
+
+    const body = json.write(message)
+    console.write("Content-Length: {body.to_bytes().length()}\r\n\r\n{body}")
+end
+
+function answer(id: json.Value, result: json.Value) returns json.Value
+    return object_of(["jsonrpc": text_of("2.0"), "id": id.copy(), "result": result.copy()])
+end
+
+function refusal(id: json.Value, code: Integer, message: Text) returns json.Value
+    return object_of(["jsonrpc": text_of("2.0"), "id": id.copy(), "error": object_of(["code": number_of(code), "message": text_of(message)])])
+end
+
+function notice(method: Text, params: json.Value) returns json.Value
+    return object_of(["jsonrpc": text_of("2.0"), "method": text_of(method), "params": params.copy()])
+end
+
+// ----- places, as the compiler counts them and as an editor does -----
+
+// An editor counts lines from 0, and within a line the units of UTF-16: most characters are one, and
+// the ones beyond the first 65,536, such as 😀, are two. The compiler counts lines and characters from 1.
+
+// How many units of UTF-16 a piece of text is.
+function units_of(piece: Text) returns Integer
+    example units_of("abc") == 3
+    example units_of("é") == 1
+    example units_of("😀") == 2
+
+    var units = 0
+    for code in piece.to_bytes()
+        if code >= 240
+            units = units + 2
+        else if code < 128 or code >= 192
+            units = units + 1
+        end
+    end
+    return units
+end
+
+// Where a column is, as an editor counts.
+function units_before(written: Text, column: Integer) returns Integer
+    example units_before("a😀b", column: 3) == 3
+    example units_before("abc", column: 1) == 0
+    example units_before("abc", column: 9) == 3
+
+    var count = column - 1
+    if count > written.length()
+        count = written.length()
+    else if count < 0
+        count = 0
+    end
+    return units_of(written.slice(0, length: count))
+end
+
+// The column that an editor's count is at.
+function column_at(written: Text, units: Integer) returns Integer
+    example column_at("a😀b", units: 3) == 3
+    example column_at("abc", units: 0) == 1
+    example column_at("abc", units: 9) == 4
+
+    var passed = 0
+    var column = 1
+    for character in written.characters()
+        if passed >= units
+            break
+        end
+        passed = passed + units_of(character)
+        column = column + 1
+    end
+    return column
+end
+
+function is_word(character: Text) returns Boolean
+    return character.is_letter() or character.is_digit() or character == "_"
+end
+
+// How long the word is that begins at a column of a line. 1 if no word begins there, so that there
+// is something to underline, and 0 at the end of the line.
+function word_length(written: Text, column: Integer) returns Integer
+    example word_length("    total = 3", column: 5) == 5
+    example word_length("    total = 3", column: 11) == 1
+    example word_length("abc", column: 4) == 0
+
+    var length = 0
+    while column - 1 + length < written.length() and is_word(written.slice(column - 1 + length, length: 1))
+        length = length + 1
+    end
+    if length == 0 and column - 1 < written.length()
+        return 1
+    end
+    return length
+end
+
+function position_of(line: Integer, units: Integer) returns json.Value
+    return object_of(["line": number_of(line), "character": number_of(units)])
+end
+
+// The stretch of a file from a column of a line, `length` characters long, as an editor counts.
+// Line 0, which the compiler uses for a file it could not open, is the top of the file.
+function stretch_of(lines: List<Text>, line: Integer, column: Integer, length: Integer) returns json.Value
+    if line < 1 or line > lines.length()
+        return object_of(["start": position_of(0, units: 0), "end": position_of(0, units: 0)])
+    end
+    const written = lines[line - 1]
+    return object_of(["start": position_of(line - 1, units: units_before(written, column: column)), "end": position_of(line - 1, units: units_before(written, column: column + length))])
+end
+
+// The lines of a text. A carriage return before a line end is left at the end of its line, where
+// nothing is asked about.
+function lines_of(written: Text) returns List<Text>
+    return written.split("\n")
+end
+
+// ----- the open files -----
+
+function address_of(desk: Desk, path: Text) returns Text
+    if const known = desk.addresses.get(path)
+        return known.copy()
+    end
+    return url.from_path(path) else path.copy()
+end
+
+function kept_index(desk: Desk, path: Text) returns Integer
+    for position, one in desk.kept
+        if one.path == path
+            return position
+        end
+    end
+    return -1
+end
+
+function forget(change desk: Desk, path: Text)
+    const position = kept_index(desk, path: path)
+    if position >= 0
+        desk.kept.remove_at(position)
+    end
+end
+
+// Reads the program whose main file is at `path` and checks it, with the open files as they are in
+// the editor.
+function examine(path: Text, open: Map<Text, Text>, library_folder: Text) returns Examined
+    uses files
+
+    var sources: List<project.Source> = []
+    var problems: List<project.FileProblem> = []
+    const loaded = project.load_open(change sources, problems: change problems, folder: project.program_folder(path), library_folder: library_folder, path: path, expected: "", standard: false, owner: project.package_of(path), open: open)
+    if not loaded or not problems.is_empty()
+        return Examined(problems: move problems, warnings: [], seen: [])
+    end
+    var programs: List<tree.Program> = []
+    for source in sources
+        programs.add(source.program.copy())
+    end
+    var checked = checker.check(programs)
+    var warnings: List<project.FileProblem> = []
+    for position, source in sources
+        for problem in checked.problems[position]
+            problems.add(project.FileProblem(path: source.path.copy(), message: problem.message.copy(), line: problem.line, column: problem.column))
+        end
+        for warning in checked.warnings[position]
+            warnings.add(project.FileProblem(path: source.path.copy(), message: warning.message.copy(), line: warning.line, column: warning.column))
+        end
+    end
+    return Examined(problems: move problems, warnings: move warnings, seen: [insight.Seen(sources: move sources, checked: move checked)])
+end
+
+// The line of a file that imports the module of the file at `other`, or 1.
+function import_line(lines: List<Text>, other: Text) returns Integer
+    example import_line(["module main", "", "import primer.json", "import stock"], other: "/shop/stock.primer") == 4
+    example import_line(["module main", "", "import primer.json", "import stock"], other: "/primer/library/json.primer") == 3
+    example import_line(["module main"], other: "/shop/stock.primer") == 1
+
+    var name = project.file_name(other)
+    if name.ends_with(".primer")
+        name = name.slice(0, length: name.length() - 7)
+    end
+    for position, line in lines
+        const written = line.trim()
+        if written.starts_with("import ") and (written.ends_with(" {name}") or written.ends_with(".{name}"))
+            return position + 1
+        end
+    end
+    return 1
+end
+
+function problem_shown(lines: List<Text>, problem: project.FileProblem, severity: Integer) returns json.Value
+    var length = 0
+    if problem.line >= 1 and problem.line <= lines.length()
+        length = word_length(lines[problem.line - 1], column: problem.column)
+    end
+    return object_of(["range": stretch_of(lines, line: problem.line, column: problem.column, length: length), "severity": number_of(severity), "source": text_of("primer"), "message": text_of(problem.message)])
+end
+
+// The problems of the file at `path` as an editor shows them. A problem in another file of the
+// program is shown where that file is imported, and only the first one of each file.
+function problems_shown(path: Text, written: Text, examined: Examined) returns json.Value
+    const lines = lines_of(written)
+    var shown: List<json.Value> = []
+    var others: List<Text> = []
+    for problem in examined.problems
+        if problem.path == path
+            shown.add(problem_shown(lines, problem: problem, severity: 1))
+        else if not others.contains(problem.path)
+            others.add(problem.path.copy())
+            const line = import_line(lines, other: problem.path)
+            var where = "`{project.file_name(problem.path)}`"
+            if problem.line > 0
+                where = "{where}, line {problem.line}"
+            end
+            const moved = project.FileProblem(path: path.copy(), message: "{where}: {problem.message}", line: line, column: document.indent_of(lines[line - 1]) + 1)
+            shown.add(problem_shown(lines, problem: moved, severity: 1))
+        end
+    end
+    for warning in examined.warnings
+        if warning.path == path
+            shown.add(problem_shown(lines, problem: warning, severity: 2))
+        end
+    end
+    return json.Value.list(items: move shown)
+end
+
+// Looks at every open file again, and tells the editor the problems of each.
+function tell_problems(change desk: Desk)
+    uses console, files
+
+    for path in desk.open.keys()
+        const written = desk.open.get(path) else ""
+        var examined = examine(path, open: desk.open, library_folder: desk.library_folder)
+        send(notice("textDocument/publishDiagnostics", params: object_of(["uri": text_of(address_of(desk, path: path)), "diagnostics": problems_shown(path, written: written, examined: examined)])))
+        if not examined.seen.is_empty()
+            forget(change desk, path: path)
+            desk.kept.add(Kept(path: path.copy(), seen: move examined.seen))
+        end
+    end
+    desk.stale = false
+end
+
+// ----- questions -----
+
+// The place a question is about, if it is in a file that is open.
+function asked_in(desk: Desk, params: json.Value) returns Asked?
+    const address = params.get("textDocument").get("uri").as_text() else return nothing
+    const path = url.to_path(address) else return nothing
+    const written = desk.open.get(path) else return nothing
+    const lines = lines_of(written)
+    // An editor may send any number at all: the place is looked at before anything is worked out from it.
+    const row = params.get("position").get("line").as_integer() else return nothing
+    const units = params.get("position").get("character").as_integer() else return nothing
+    if row < 0 or row >= lines.length() or units < 0
+        return nothing
+    end
+    const line = row + 1
+    const column = column_at(lines[line - 1], units: units)
+    return Asked(path: move path, line: line, column: column, before: lines[line - 1].slice(0, length: column - 1))
+end
+
+// What the name at a place stands for, if the file is the same as when it was last read.
+function meaning_asked(desk: Desk, asked: Asked) returns insight.Meaning?
+    const position = kept_index(desk, path: asked.path)
+    if position < 0
+        return nothing
+    end
+    const now = desk.open.get(asked.path) else return nothing
+    if desk.kept[position].seen[0].sources[0].text != now
+        return nothing
+    end
+    return insight.meaning_at(desk.kept[position].seen[0], line: asked.line, column: asked.column)
+end
+
+// Where the name at the cursor is declared.
+function definition(desk: Desk, params: json.Value) returns json.Value
+    uses files
+
+    const asked = asked_in(desk, params: params) else return json.Value.null
+    const found = meaning_asked(desk, asked: asked) else return json.Value.null
+    if found.places.is_empty()
+        return json.Value.null
+    end
+    const place = found.places[0]
+    var written = ""
+    if const shown = desk.open.get(place.path)
+        written = shown.copy()
+    else
+        written = files.read(place.path) else ""
+    end
+    return object_of(["uri": text_of(address_of(desk, path: place.path)), "range": stretch_of(lines_of(written), line: place.line, column: place.column, length: place.length)])
+end
+
+// What the name at the cursor is declared as, and what the comment above that says.
+function hover(desk: Desk, params: json.Value) returns json.Value
+    const asked = asked_in(desk, params: params) else return json.Value.null
+    const found = meaning_asked(desk, asked: asked) else return json.Value.null
+    if found.shown.is_empty()
+        return json.Value.null
+    end
+    var shown = "```primer\n{found.shown}\n```"
+    if not found.said.is_empty()
+        shown = "{shown}\n\n{found.said.join("\n")}"
+    end
+    return object_of(["contents": object_of(["kind": text_of("markdown"), "value": text_of(shown)])])
+end
+
+// The number an editor has for a kind of thing that is offered.
+function kind_number(kind: Text) returns Integer
+    if kind == "function"
+        return 3
+    else if kind == "field"
+        return 5
+    else if kind == "variable"
+        return 6
+    else if kind == "module"
+        return 9
+    else if kind == "type"
+        return 22
+    else if kind == "case"
+        return 20
+    end
+    return 14
+end
+
+// The modules that can follow `import`: the standard ones, and the files beside this one.
+function modules_offered(path: Text, before: Text) returns List<insight.Offer>
+    uses files
+
+    var offers: List<insight.Offer> = []
+    if before.contains("primer.")
+        for one in library.module_names()
+            offers.add(insight.Offer(label: one.copy(), kind: "module", detail: "primer.{one}"))
+        end
+        for one in library.written_in_primer()
+            offers.add(insight.Offer(label: one.copy(), kind: "module", detail: "primer.{one}"))
+        end
+        return offers
+    else if before.contains(".")
+        return offers
+    end
+    offers.add(insight.Offer(label: "primer", kind: "module", detail: "the standard modules"))
+    const folder = project.folder_of(path)
+    for one in files.list(folder) else []
+        if one.ends_with(".primer") and "{folder}/{one}" != path
+            offers.add(insight.Offer(label: one.slice(0, length: one.length() - 7), kind: "module", detail: one.copy()))
+        end
+    end
+    return offers
+end
+
+// What can be written at the cursor. The line the cursor is on is seldom a whole line yet, so the
+// program is read without it. If it cannot be read even so, the program as it was last read is asked.
+function completion(desk: Desk, params: json.Value) returns json.Value
+    uses files
+
+    const asked = asked_in(desk, params: params) else return json.Value.null
+    var offers: List<insight.Offer> = []
+    if "{asked.before.trim()} ".starts_with("import ")
+        offers = modules_offered(asked.path, before: asked.before)
+    else
+        var lines = lines_of(desk.open.get(asked.path) else "")
+        lines[asked.line - 1] = ""
+        var without = desk.open.copy()
+        without.set(asked.path.copy(), value: lines.join("\n"))
+        const examined = examine(asked.path, open: without, library_folder: desk.library_folder)
+        const position = kept_index(desk, path: asked.path)
+        if not examined.seen.is_empty()
+            offers = insight.offers_at(examined.seen[0], line: asked.line, before: asked.before)
+        else if position >= 0
+            offers = insight.offers_at(desk.kept[position].seen[0], line: asked.line, before: asked.before)
+        else if not insight.in_words(asked.before) and not insight.typed_in(asked.before).dotted
+            offers = insight.offers_of_words()
+        end
+    end
+    var items: List<json.Value> = []
+    for one in offers
+        items.add(object_of(["label": text_of(one.label), "kind": number_of(kind_number(one.kind)), "detail": text_of(one.detail)]))
+    end
+    return json.Value.list(items: move items)
+end
+
+// The file in the layout: one change that puts the new text in place of the old. Nothing for a file
+// that is in the layout already, or that is not well formed and so has none.
+function formatting(desk: Desk, params: json.Value) returns json.Value
+    const address = params.get("textDocument").get("uri").as_text() else return json.Value.null
+    const path = url.to_path(address) else return json.Value.null
+    const written = desk.open.get(path) else return json.Value.null
+    const laid = format.formatted(written) else return json.Value.null
+    if laid == written
+        return json.Value.list(items: [])
+    end
+    const lines = lines_of(written)
+    const whole = object_of(["start": position_of(0, units: 0), "end": position_of(lines.length() - 1, units: units_of(lines[lines.length() - 1]))])
+    return json.Value.list(items: [object_of(["range": whole.copy(), "newText": text_of(laid)])])
+end
+
+function location_of(desk: Desk, place: insight.Place) returns json.Value
+    uses files
+    var written = ""
+    if const shown = desk.open.get(place.path)
+        written = shown.copy()
+    else
+        written = files.read(place.path) else ""
+    end
+    return object_of(["uri": text_of(address_of(desk, path: place.path)), "range": stretch_of(lines_of(written), line: place.line, column: place.column, length: place.length)])
+end
+
+function seen_for(desk: Desk, path: Text) returns insight.Seen?
+    const position = kept_index(desk, path: path)
+    if position < 0 or desk.kept[position].seen.is_empty()
+        return nothing
+    end
+    return desk.kept[position].seen[0].copy()
+end
+
+// Every place across the project where the symbol at the cursor is used (`textDocument/references`).
+function references(desk: Desk, params: json.Value) returns json.Value
+    uses files
+    const asked = asked_in(desk, params: params) else return json.Value.list(items: [])
+    const seen = seen_for(desk, path: asked.path) else return json.Value.list(items: [])
+    const include_decl = params.get("context").get("includeDeclaration").as_boolean() else true
+    const places = insight.references_at(seen, line: asked.line, column: asked.column, include_declaration: include_decl)
+    var items: List<json.Value> = []
+    for place in places
+        items.add(location_of(desk, place: place))
+    end
+    return json.Value.list(items: move items)
+end
+
+function valid_identifier(name: Text) returns Boolean
+    if name.is_empty()
+        return false
+    end
+    const chars = name.characters()
+    if chars[0].is_digit()
+        return false
+    end
+    for ch in chars
+        if not (ch.is_letter() or ch.is_digit() or ch == "_")
+            return false
+        end
+    end
+    return true
+end
+
+// Renames every occurrence of the symbol at the cursor across the project (`textDocument/rename`).
+function rename(desk: Desk, params: json.Value) returns json.Value
+    uses files
+    const asked = asked_in(desk, params: params) else return json.Value.null
+    const new_name = params.get("newName").as_text() else return json.Value.null
+    if not valid_identifier(new_name)
+        return json.Value.null
+    end
+    const seen = seen_for(desk, path: asked.path) else return json.Value.null
+    const places = insight.references_at(seen, line: asked.line, column: asked.column, include_declaration: true)
+    if places.is_empty()
+        return json.Value.null
+    end
+    var by_uri: Map<Text, List<json.Value>> = [:]
+    for place in places
+        const uri = address_of(desk, path: place.path)
+        var written = ""
+        if const shown = desk.open.get(place.path)
+            written = shown.copy()
+        else
+            written = files.read(place.path) else ""
+        end
+        const edit = object_of(["range": stretch_of(lines_of(written), line: place.line, column: place.column, length: place.length), "newText": text_of(new_name)])
+        var list = by_uri.get(uri) else []
+        list.add(move edit)
+        by_uri.set(uri.copy(), value: move list)
+    end
+    var changes: Map<Text, json.Value> = [:]
+    for uri, edits in by_uri
+        changes.set(uri.copy(), value: json.Value.list(items: edits.copy()))
+    end
+    return object_of(["changes": json.Value.object(fields: move changes)])
+end
+
+// Call parameter hints (`textDocument/signatureHelp`).
+function signature_help(desk: Desk, params: json.Value) returns json.Value
+    uses files
+    const asked = asked_in(desk, params: params) else return json.Value.null
+    var hint: insight.CallHint? = nothing
+    if const seen = seen_for(desk, path: asked.path)
+        hint = insight.signature_at(seen, line: asked.line, before: asked.before)
+    end
+    if hint == nothing
+        var lines = lines_of(desk.open.get(asked.path) else "")
+        lines[asked.line - 1] = ""
+        var without = desk.open.copy()
+        without.set(asked.path.copy(), value: lines.join("\n"))
+        const examined = examine(asked.path, open: without, library_folder: desk.library_folder)
+        if not examined.seen.is_empty()
+            hint = insight.signature_at(examined.seen[0], line: asked.line, before: asked.before)
+        end
+    end
+    const found = move hint else return json.Value.null
+    var param_items: List<json.Value> = []
+    for p in found.parameters
+        param_items.add(object_of(["label": text_of(p)]))
+    end
+    var active = found.active
+    if active < 0
+        active = 0
+    else if not found.parameters.is_empty() and active >= found.parameters.length()
+        active = found.parameters.length() - 1
+    end
+    var sig_fields: Map<Text, json.Value> = [
+        "label": text_of(found.label),
+        "parameters": json.Value.list(items: move param_items),
+    ]
+    if not found.said.is_empty()
+        sig_fields.set("documentation", value: text_of(found.said.join("\n")))
+    end
+    const sig = json.Value.object(fields: move sig_fields)
+    return object_of([
+        "signatures": json.Value.list(items: [move sig]),
+        "activeSignature": number_of(0),
+        "activeParameter": number_of(active),
+    ])
+end
+
+// What this server can do, as the answer to `initialize`.
+function abilities() returns json.Value
+    const sync = object_of(["openClose": json.Value.boolean(value: true), "change": number_of(1)])
+    const offered = object_of(["triggerCharacters": json.Value.list(items: [text_of(".")])])
+    const sig_help = object_of(["triggerCharacters": json.Value.list(items: [text_of("("), text_of(",")])])
+    const can = object_of([
+        "textDocumentSync": sync.copy(),
+        "definitionProvider": json.Value.boolean(value: true),
+        "hoverProvider": json.Value.boolean(value: true),
+        "completionProvider": offered.copy(),
+        "signatureHelpProvider": sig_help.copy(),
+        "referencesProvider": json.Value.boolean(value: true),
+        "renameProvider": json.Value.boolean(value: true),
+        "documentFormattingProvider": json.Value.boolean(value: true),
+    ])
+    return object_of(["capabilities": can.copy(), "serverInfo": object_of(["name": text_of("primer")])])
+end
+
+// ----- one message -----
+
+// Takes in what the editor says about a file: that it was opened, changed or closed.
+function note_file(change desk: Desk, method: Text, params: json.Value)
+    uses console
+
+    const address = params.get("textDocument").get("uri").as_text() else return
+    const path = url.to_path(address) else return
+    if method == "textDocument/didClose"
+        desk.open.remove(path)
+        desk.addresses.remove(path)
+        forget(change desk, path: path)
+        send(notice("textDocument/publishDiagnostics", params: object_of(["uri": text_of(address), "diagnostics": json.Value.list(items: [])])))
+    else if method == "textDocument/didOpen"
+        const written = params.get("textDocument").get("text").as_text() else return
+        desk.open.set(path.copy(), value: written.copy())
+        desk.addresses.set(path.copy(), value: address.copy())
+    else
+        const changes = params.get("contentChanges").items()
+        if changes.is_empty()
+            return
+        end
+        const written = changes[changes.length() - 1].get("text").as_text() else return
+        desk.open.set(path.copy(), value: written.copy())
+    end
+    desk.stale = true
+end
+
+// Does what one message asks. True when the editor has said `exit`.
+function handle(change desk: Desk, message: Message) returns Boolean
+    uses console, files
+
+    if not message.problem.is_empty()
+        send(refusal(json.Value.null, code: -32700, message: "This message is not JSON: {message.problem}"))
+        return false
+    else if message.method == "exit"
+        return true
+    else if ["textDocument/didOpen", "textDocument/didChange", "textDocument/didClose"].contains(message.method)
+        note_file(change desk, method: message.method, params: message.params)
+        return false
+    else if message.id.is_absent() or message.method.is_empty()
+        return false  // told something that needs nothing done, or an answer to a question that was never asked
+    end
+    if desk.stale
+        tell_problems(change desk)  // so that the answer is about the files as they are now
+    end
+    if message.method == "initialize"
+        send(answer(message.id, result: abilities()))
+    else if message.method == "shutdown"
+        desk.told_to_stop = true
+        send(answer(message.id, result: json.Value.null))
+    else if message.method == "textDocument/definition"
+        send(answer(message.id, result: definition(desk, params: message.params)))
+    else if message.method == "textDocument/hover"
+        send(answer(message.id, result: hover(desk, params: message.params)))
+    else if message.method == "textDocument/completion"
+        send(answer(message.id, result: completion(desk, params: message.params)))
+    else if message.method == "textDocument/signatureHelp"
+        send(answer(message.id, result: signature_help(desk, params: message.params)))
+    else if message.method == "textDocument/references"
+        send(answer(message.id, result: references(desk, params: message.params)))
+    else if message.method == "textDocument/rename"
+        send(answer(message.id, result: rename(desk, params: message.params)))
+    else if message.method == "textDocument/formatting"
+        send(answer(message.id, result: formatting(desk, params: message.params)))
+    else
+        send(refusal(message.id, code: -32601, message: "`primer language-server` does not answer `{message.method}`."))
+    end
+    return false
+end
+
+// How long the editor has to be quiet before the open files are checked again, in seconds.
+function quiet_time() returns Float
+    return 0.2
+end
+
+// Answers the messages as they come. Gives the status to end with: 0 if the editor said `shutdown`
+// before it said `exit`, as the protocol asks, and 1 otherwise.
+function answer_all(inbox: Channel<Message>, library_folder: Text) returns Text
+    uses clock, console, files
+
+    var desk = Desk(library_folder: library_folder.copy(), open: [:], addresses: [:], kept: [], stale: false, told_to_stop: false)
+    var done = false
+    while not done
+        if desk.stale
+            select
+                case message from inbox
+                    done = handle(change desk, message: message)
+                case timeout after quiet_time()
+                    tell_problems(change desk)
+                else
+                    done = true
+            end
+        else if const message = inbox.receive()
+            done = handle(change desk, message: message)
+        else
+            done = true
+        end
+    end
+    if desk.told_to_stop
+        return "0"
+    end
+    return "1"
+end
+
+// Runs the server until the editor says `exit` or sends no more, and gives the status to end with.
+public function serve(library_folder: Text) returns Text
+    uses clock, console, files
+
+    const inbox = Channel<Message>(capacity: 16)
+    var status = "1"
+    together
+        start listen(inbox)
+        status = answer_all(inbox, library_folder: library_folder)
+    end
+    return status
+end

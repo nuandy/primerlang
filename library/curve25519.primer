@@ -1,0 +1,294 @@
+// X25519 (RFC 7748): the key exchange on Curve25519 that TLS uses, and the classical half of the
+// hybrid X25519MLKEM768.
+//
+//     import primer.curve25519
+//
+//     const mine = random.secure_bytes(32)                          // a private key: any 32 bytes
+//     const public = try curve25519.public_key(mine)                 // 32 bytes to send
+//     const shared = try curve25519.x25519(mine, point: theirs)       // the same 32 bytes on both sides
+//
+// A program should use `crypto.new_exchange_keys`, which adds ML-KEM. This module is the building
+// block, as `primer.aead` is for encryption.
+//
+// Constant time (SECURITY.md): the private key decides nothing but the values: the ladder
+// swaps with masks, and every step does the same work.
+//
+// A number modulo p = 2^255 - 19 is kept in ten limbs of 26 and 25 bits by turns, in UInt64s, so that
+// a product of two limbs, times 38, and the sum of ten of them fit in 64 bits.
+module curve25519
+
+public record CurveError
+    message: Text
+end
+
+// How many bits limb `index` has: 26 for the even ones and 25 for the odd ones.
+function width(index: Integer) returns Integer
+    if index % 2 == 0
+        return 26
+    end
+    return 25
+end
+
+// The bits of limb `index` all set.
+function limb_mask(index: Integer) returns UInt64
+    if index % 2 == 0
+        return 0x3FFFFFF
+    end
+    return 0x1FFFFFF
+end
+
+// The bit of the number where limb `index` begins.
+function start_of(index: Integer) returns Integer
+    return (index * 51 + 1).divided_by(2)  // 0, 26, 51, 77, 102, ...
+end
+
+// Each limb brought back to its width, what was above it carried into the next, and what goes past
+// the last limb brought back in times 19 (since 2^255 is 19 modulo p). The value is unchanged.
+function carried(value: List<UInt64>) returns List<UInt64>
+    var limbs = value.copy()
+    for pass in range(1, to: 2)
+        for index in range(0, to: 9)
+            const carry = limbs[index].shifted_right(width(index))
+            limbs[index] = limbs[index].bit_and(limb_mask(index))
+            if index == 9
+                limbs[0] = limbs[0].wrapping_add(carry.wrapping_multiply(19))
+            else
+                limbs[index + 1] = limbs[index + 1].wrapping_add(carry)
+            end
+        end
+    end
+    return limbs
+end
+
+function add(a: List<UInt64>, b: List<UInt64>) returns List<UInt64>
+    var sum: List<UInt64> = []
+    for index in range(0, to: 9)
+        sum.add(a[index].wrapping_add(b[index]))
+    end
+    return carried(sum)
+end
+
+// a - b, with 2p added so that no limb goes below zero. Both have been carried.
+function subtract(a: List<UInt64>, b: List<UInt64>) returns List<UInt64>
+    var difference: List<UInt64> = []
+    for index in range(0, to: 9)
+        var twice_p: UInt64 = 0x7FFFFFE  // 2 (2^26 - 1)
+        if index == 0
+            twice_p = 0x7FFFFDA  // 2 (2^26 - 19)
+        else if index % 2 == 1
+            twice_p = 0x3FFFFFE  // 2 (2^25 - 1)
+        end
+        difference.add(a[index].wrapping_add(twice_p).wrapping_subtract(b[index]))
+    end
+    return carried(difference)
+end
+
+// a times b modulo p. A limb's product with one that is past the end comes back times 19, and the
+// product of two odd limbs, whose places add up to half a bit more, is doubled.
+function multiply(a: List<UInt64>, b: List<UInt64>) returns List<UInt64>
+    var product: List<UInt64> = []
+    for index in range(0, to: 9)
+        product.add(0)
+    end
+    for i in range(0, to: 9)
+        for j in range(0, to: 9)
+            var term = a[i].wrapping_multiply(b[j])
+            if i % 2 == 1 and j % 2 == 1
+                term = term.wrapping_multiply(2)
+            end
+            if i + j >= 10
+                product[i + j - 10] = product[i + j - 10].wrapping_add(term.wrapping_multiply(19))
+            else
+                product[i + j] = product[i + j].wrapping_add(term)
+            end
+        end
+    end
+    return carried(product)
+end
+
+function square(a: List<UInt64>) returns List<UInt64>
+    return multiply(a, b: a)
+end
+
+// a squared `count` times.
+function squared_times(a: List<UInt64>, count: Integer) returns List<UInt64>
+    var result = a.copy()
+    for round in range(1, to: count)
+        result = square(result)
+    end
+    return result
+end
+
+// 1 / z, as z^(p - 2), with the chain of squares and products of the reference code.
+function inverse(z: List<UInt64>) returns List<UInt64>
+    const z2 = square(z)
+    const z9 = multiply(squared_times(z2, count: 2), b: z)
+    const z11 = multiply(z9, b: z2)
+    const z_5_0 = multiply(square(z11), b: z9)                 // z^(2^5 - 1)
+    const z_10_0 = multiply(squared_times(z_5_0, count: 5), b: z_5_0)
+    const z_20_0 = multiply(squared_times(z_10_0, count: 10), b: z_10_0)
+    const z_40_0 = multiply(squared_times(z_20_0, count: 20), b: z_20_0)
+    const z_50_0 = multiply(squared_times(z_40_0, count: 10), b: z_10_0)
+    const z_100_0 = multiply(squared_times(z_50_0, count: 50), b: z_50_0)
+    const z_200_0 = multiply(squared_times(z_100_0, count: 100), b: z_100_0)
+    const z_250_0 = multiply(squared_times(z_200_0, count: 50), b: z_50_0)
+    return multiply(squared_times(z_250_0, count: 5), b: z11)  // z^(2^255 - 21)
+end
+
+// Swaps a and b when `swap` is 1, and not when it is 0, with the same work either way.
+function swapped(swap: UInt64, change a: List<UInt64>, change b: List<UInt64>)
+    const zero: UInt64 = 0
+    const mask = zero.wrapping_subtract(swap)
+    for index in range(0, to: 9)
+        const both = mask.bit_and(a[index].bit_xor(b[index]))
+        a[index] = a[index].bit_xor(both)
+        b[index] = b[index].bit_xor(both)
+    end
+end
+
+// The 32 bytes of a number, the lowest first, as four UInt64s.
+function words_of(data: Bytes) returns List<UInt64>
+    var words: List<UInt64> = []
+    for word in range(0, to: 3)
+        var value: UInt64 = 0
+        for place in range(0, to: 7)
+            value = value.bit_or(data[word * 8 + place].to_uint64().wrapping_shifted_left(place * 8))
+        end
+        words.add(value)
+    end
+    return words
+end
+
+// The limbs of the number in 32 bytes, the lowest first, without its top bit (RFC 7748, section 5).
+function decoded(data: Bytes) returns List<UInt64>
+    const words = words_of(data)
+    var limbs: List<UInt64> = []
+    for index in range(0, to: 9)
+        const from = start_of(index)
+        const word = from.divided_by(64)
+        const offset = from % 64
+        var value = words[word].shifted_right(offset)
+        if offset + width(index) > 64 and word < 3
+            value = value.bit_or(words[word + 1].wrapping_shifted_left(64 - offset))
+        end
+        limbs.add(value.bit_and(limb_mask(index)))
+    end
+    return limbs
+end
+
+// The 32 bytes of a number, reduced modulo p, the lowest first.
+function encoded(value: List<UInt64>) returns Bytes
+    var h = carried(value)
+    // Once more without the wrap, so that limbs 0 to 8 are within their widths. Only the last may still be
+    // over, and then h is at least 2^255, and so at least p, which g below takes care of.
+    for index in range(0, to: 8)
+        h[index + 1] = h[index + 1].wrapping_add(h[index].shifted_right(width(index)))
+        h[index] = h[index].bit_and(limb_mask(index))
+    end
+    // g = h + 19. When h is at least p, g reaches 2^255, and g without that bit is h - p.
+    var g = h.copy()
+    g[0] = g[0].wrapping_add(19)
+    for index in range(0, to: 8)
+        g[index + 1] = g[index + 1].wrapping_add(g[index].shifted_right(width(index)))
+        g[index] = g[index].bit_and(limb_mask(index))
+    end
+    const zero: UInt64 = 0
+    const take = zero.wrapping_subtract(g[9].shifted_right(25))  // all ones when g reached 2^255
+    g[9] = g[9].bit_and(0x1FFFFFF)
+    var limbs: List<UInt64> = []
+    for index in range(0, to: 9)
+        limbs.add(g[index].bit_and(take).bit_or(h[index].bit_and(take.bit_not())))
+    end
+    var words: List<UInt64> = [0, 0, 0, 0]
+    for index in range(0, to: 9)
+        const from = start_of(index)
+        const word = from.divided_by(64)
+        const offset = from % 64
+        words[word] = words[word].bit_or(limbs[index].wrapping_shifted_left(offset))
+        if offset + width(index) > 64
+            words[word + 1] = words[word + 1].bit_or(limbs[index].shifted_right(64 - offset))
+        end
+    end
+    var out: Bytes = []
+    for word in words
+        for place in range(0, to: 7)
+            out.add(word.shifted_right(place * 8).wrapping_to_byte())
+        end
+    end
+    return out
+end
+
+function one() returns List<UInt64>
+    return [1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+end
+
+function zero_limbs() returns List<UInt64>
+    return [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+end
+
+// The scalar multiplication of RFC 7748, section 5: 32 bytes, from a private key of 32 bytes and the
+// u-coordinate of a point, 32 bytes. Fails when the result is zero, which a point of small order gives:
+// RFC 7748 says to check for it, and TLS 1.3 requires it.
+public function x25519(scalar: Bytes, point: Bytes) returns Bytes fails CurveError
+    if scalar.length() != 32 or point.length() != 32
+        fail CurveError(message: "X25519 takes a private key and a point of 32 bytes each")
+    end
+    const shared = ladder(scalar, point: point)
+    // Whether the result is zero is the one thing about it that is decided with a branch: it is not
+    // secret, since the exchange stops when it is.
+    var all_zero: Byte = 0
+    for byte in shared
+        all_zero = all_zero.bit_or(byte)
+    end
+    if all_zero == 0
+        fail CurveError(message: "The other side's key is a point of small order, which gives no secret")
+    end
+    return shared
+end
+
+// X25519 itself, for a scalar and a point of 32 bytes each, without the check for zero.
+public function ladder(scalar: Bytes, point: Bytes) returns Bytes
+    var k = scalar.copy()
+    k[0] = k[0].bit_and(248)
+    k[31] = k[31].bit_and(127).bit_or(64)
+    const x1 = decoded(point)
+    var x2 = one()
+    var z2 = zero_limbs()
+    var x3 = x1.copy()
+    var z3 = one()
+    var swap: UInt64 = 0
+    var bit = 254
+    while bit >= 0
+        const k_bit = k[bit.divided_by(8)].shifted_right(bit % 8).bit_and(1).to_uint64()
+        swap = swap.bit_xor(k_bit)
+        swapped(swap, a: change x2, b: change x3)
+        swapped(swap, a: change z2, b: change z3)
+        swap = k_bit
+        const a = add(x2, b: z2)
+        const aa = square(a)
+        const b = subtract(x2, b: z2)
+        const bb = square(b)
+        const e = subtract(aa, b: bb)
+        const c = add(x3, b: z3)
+        const d = subtract(x3, b: z3)
+        const da = multiply(d, b: a)
+        const cb = multiply(c, b: b)
+        x3 = square(add(da, b: cb))
+        z3 = multiply(x1, b: square(subtract(da, b: cb)))
+        x2 = multiply(aa, b: bb)
+        z2 = multiply(e, b: add(aa, b: multiply(e, b: [121665, 0, 0, 0, 0, 0, 0, 0, 0, 0])))
+        bit = bit - 1
+    end
+    swapped(swap, a: change x2, b: change x3)
+    swapped(swap, a: change z2, b: change z3)
+    return encoded(multiply(x2, b: inverse(z2)))
+end
+
+// The public key of a private key: X25519 with the base point, u = 9.
+public function public_key(scalar: Bytes) returns Bytes fails CurveError
+    var base: Bytes = [9]
+    while base.length() < 32
+        base.add(0)
+    end
+    return try x25519(scalar, point: base)
+end

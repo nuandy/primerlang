@@ -1,0 +1,2729 @@
+=== within: a block that ends in time keeps its results
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ var times: List<Float> = []
+ together within 5.0
+   start nap(3.0)
+   start nap(1.0)
+   start nap(2.0)
+ end into times timeout return
+ console.print("{times} at {clock.now()}")
+end
+--- run no-waiting
+--- prints
+[3.0, 1.0, 2.0] at 3.0
+=== within: a block that runs out of time stops its tasks and stores nothing
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ var names = ["kept"]
+ together within 2.0
+   start loud(1.0, name: "quick")
+   start loud(3.0, name: "slow")
+ end into names timeout
+   console.print("timed out at {clock.now()} with {names}")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+quick at 1.0
+timed out at 2.0 with ["kept"]
+=== within: a failure and a timeout whichever comes first
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ var times: List<Float> = []
+ together within 5.0
+   start risky(2.0)
+   start nap(9.0)
+ end into times else
+   console.print("failed after {error.after} at {clock.now()}")
+   return
+ end timeout
+   console.print("timed out at {clock.now()}")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+failed after 2.0 at 2.0
+=== within: a failure and a timeout whichever comes first (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ var times: List<Float> = []
+ together within 1.0
+   start risky(2.0)
+   start nap(9.0)
+ end into times else
+   console.print("failed after {error.after} at {clock.now()}")
+   return
+ end timeout
+   console.print("timed out at {clock.now()}")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+timed out at 1.0
+=== within: a failure and a timeout whichever comes first (3)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function both(limit: Float) returns Float fails Late
+ uses clock
+ var times: List<Float> = []
+ try together within limit
+  start risky(2.0)
+ end into times timeout fail Late(after: 100.0)
+ return times[0]
+end
+function main()
+ uses clock, console
+ console.print("{both(5.0) else error.after}")
+ console.print("{both(1.0) else error.after}")
+end
+--- run no-waiting
+--- prints
+2.0
+100.0
+=== within: a program that stops inside a timed block
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function broken(n: Integer) returns Integer
+ uses clock
+ clock.sleep(1.0)
+ return n.divided_by(0)
+end
+function main()
+ uses clock
+ together within 5.0
+  start broken(1)
+  start nap(9.0)
+ end timeout return
+end
+--- run no-waiting
+--- stops 53
+Division by zero.
+=== within: a sleeping task is stopped by a failure
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ var times: List<Float> = []
+ together
+   start nap(60.0)
+   start risky(1.0)
+ end into times else
+   console.print("failed at {clock.now()}")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+failed at 1.0
+=== within: a timeout block has to leave
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ together within 1.0
+   start nap(1.0)
+ end timeout
+   console.print("late")
+ end
+end
+--- check
+--- problems
+main.primer:55:4 This `timeout` block must leave: end it with `return`, `fail`, `break` or `continue`.
+=== within: a timeout block has to leave (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ const limits: List<Float> = [1.0, 3.0]
+ for limit in limits
+   together within limit
+     start nap(2.0)
+   end timeout
+     console.print("{limit} was too short")
+     continue
+   end
+   console.print("{limit} was enough")
+ end
+end
+--- run no-waiting
+--- prints
+1.0 was too short
+3.0 was enough
+=== within: at most and within in either order
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ var times: List<Float> = []
+ together at most 1 within 2.5
+   start nap(1.0)
+   start nap(1.0)
+   start nap(1.0)
+ end into times timeout
+   console.print("late at {clock.now()}")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+late at 2.5
+=== within: at most and within in either order (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ var times: List<Float> = []
+ together within 2.5 at most 1
+   start nap(1.0)
+   start nap(1.0)
+   start nap(1.0)
+ end into times timeout
+   console.print("late at {clock.now()}")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+late at 2.5
+=== within: at most and within in either order (3)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ var times: List<Float> = []
+ together at most 1 within 3.5
+   start nap(1.0)
+   start nap(1.0)
+   start nap(1.0)
+ end into times timeout return
+ console.print("{times}")
+end
+--- run no-waiting
+--- prints
+[1.0, 2.0, 3.0]
+=== within: tasks that sleep wake in order of time
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ var names: List<Text> = []
+ together
+   start loud(2.0, name: "a")
+   start loud(1.0, name: "b")
+   start loud(1.5, name: "c")
+ end into names
+ console.print("{names}")
+end
+--- run no-waiting
+--- prints
+b at 1.0
+c at 1.5
+a at 2.0
+["a", "b", "c"]
+=== within: tasks that wait for a channel are stopped too
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ const quiet = Channel<Integer>(capacity: 0)
+ var heard: List<Float> = []
+ together within 2.0
+   start listen(quiet)
+   start listen(quiet)
+ end into heard timeout
+   console.print("nothing came by {clock.now()}")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+nothing came by 2.0
+=== within: the block around stops the blocks inside
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ var times: List<Float> = []
+ together within 2.0
+   start inner(9.0)
+ end into times timeout
+   console.print("outer timed out at {clock.now()}")
+   return
+ end
+ console.print("{times}")
+end
+--- run no-waiting
+--- prints
+outer timed out at 2.0
+=== within: the block around stops the blocks inside (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ var times: List<Float> = []
+ together within 9.0
+   start inner(3.0)
+ end into times timeout
+   console.print("outer timed out at {clock.now()}")
+   return
+ end
+ console.print("{times}")
+end
+--- run no-waiting
+--- prints
+inner timed out at 3.0
+[-1.0]
+=== within: the block around stops the blocks inside (3)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ var times: List<Float> = []
+ together within 9.0
+   start inner(5.0)
+ end into times timeout
+   console.print("outer timed out at {clock.now()}")
+   return
+ end
+ console.print("{times}")
+end
+--- run no-waiting
+--- prints
+[4.0]
+=== within: the blocks own code runs on to the end
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ together within 1.0
+   start nap(9.0)
+   clock.sleep(3.0)
+   console.print("own code at {clock.now()}")
+ end timeout
+   console.print("timed out at {clock.now()}")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+own code at 3.0
+timed out at 3.0
+=== within: the blocks own code runs on to the end (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ var times: List<Float> = []
+ together within 2.0
+   start nap(1.0)
+   clock.sleep(3.0)
+ end into times timeout
+   console.print("timed out with {times}")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+timed out with []
+=== within: the clock counts in floats
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock
+ clock.sleep(1)
+end
+--- check
+--- problems
+main.primer:52:14 `clock.sleep` expects Float for `seconds`, but this is Integer.
+=== within: the clock counts in floats (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock
+ const later = clock.now() + 1
+end
+--- check
+--- problems
+main.primer:52:28 `+` needs both sides to be the same type, but these are Float and Integer. Convert the Integer with `.to_float()`.
+=== within: the clock counts in floats (3)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ const begun = clock.now()
+ clock.sleep(1.5)
+ clock.sleep(-2.0)
+ console.print("{clock.now() - begun}")
+end
+--- run no-waiting
+--- prints
+1.5
+=== within: the real clock
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ const begun = clock.now()
+ var times: List<Float> = []
+ together within 0.05
+   start nap(30.0)
+ end into times timeout
+   console.print("{clock.now() - begun >= 0.05} {begun > 1500000000.0}")
+   return
+ end
+end
+--- run
+--- prints
+true true
+=== within: the words are not reserved
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ const within: Float = 2.0
+ const timeout = 3
+ var times: List<Float> = []
+ together within (within)
+   start nap(1.0)
+ end into times timeout return
+ console.print("{within} {timeout} {times}")
+end
+--- run no-waiting
+--- prints
+2.0 3 [1.0]
+=== within: the words are not reserved (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function late() returns Float
+ uses clock
+ const timeout: Float = 9.0
+ var times: List<Float> = []
+ together
+  start risky(1.0)
+ end into times else return timeout
+ return 0.0
+end
+function main()
+ uses clock, console
+ console.print("{late()}")
+end
+--- run no-waiting
+--- prints
+9.0
+=== within: timeout cannot leave a block around it
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock
+ together
+   start nap(1.0)
+   together within 1.0
+     start nap(2.0)
+   end timeout return
+ end
+end
+--- check
+--- problems
+main.primer:54:4 `return` would leave this `together` block while its tasks are still running. The block is only left at its `end`. Do this before the block, or in a function that the block starts.
+=== within: timeout fail and return are checked like any other
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock
+ var times: List<Float> = []
+ together within 1.0
+   start nap(2.0)
+ end into times timeout fail Late(after: 1.0)
+end
+--- check
+--- problems
+main.primer:53:2 Function `main` does not declare `fails`, so it cannot fail. Add `fails Late` to its signature.
+=== within: timeout fail and return are checked like any other (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main() fails Late
+ uses clock
+ var times: List<Float> = []
+ together within 1.0
+   start nap(2.0)
+ end into times timeout fail "late"
+end
+--- check
+--- problems
+main.primer:55:30 Function `main` fails with Late, but this value is Text.
+=== within: timeout fail and return are checked like any other (3)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock
+ var times: List<Float> = []
+ together within 1.0
+   start nap(2.0)
+ end into times timeout return 1
+end
+--- check
+--- problems
+main.primer:53:2 Function `main` has no `returns`, so `return` cannot give a value.
+=== within: timeout fail and return are checked like any other (4)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function f() returns Integer
+ uses clock
+ together within 1.0
+  start nap(2.0)
+ end timeout return "late"
+ return 1
+end
+--- check
+--- problems
+main.primer:54:21 Function `f` returns Integer, but this value is Text.
+=== within: timeout fail and return are checked like any other (5)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock
+ const limit = 2.0
+ together within limit
+   start nap(1.0)
+ end timeout return
+end
+--- check
+--- problems
+main.primer:53:18 `within` takes a number of seconds, a Float, but this is Decimal. Declare it as a Float, as in `const seconds: Float = 5.0`, or convert it with `.to_float()`.
+=== within: timeout fail fails the function
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function fetch(limit: Float) returns Float fails Late
+ uses clock
+ var times: List<Float> = []
+ together within limit
+  start nap(2.0)
+ end into times timeout fail Late(after: limit)
+ return times[0]
+end
+function main()
+ uses clock, console
+ console.print("{fetch(3.0) else -1.0}")
+ console.print("{fetch(1.0) else error.after}")
+end
+--- run no-waiting
+--- prints
+2.0
+1.0
+=== within: waiting for ever is still found once the time is up
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock
+ const quiet = Channel<Integer>(capacity: 0)
+ together within 2.0
+   start listen(quiet)
+   const value = quiet.receive()
+ end timeout return
+end
+--- run no-waiting
+--- stops 55
+Every task is waiting, so the program cannot go on.\n    line 55 is waiting to receive from a channel
+=== within: with no time at all the tasks never begin
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ together within 0.0
+   start loud(0.0, name: "never")
+ end timeout
+   console.print("no time at {clock.now()}")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+no time at 0.0
+=== within: with no time at all the tasks never begin (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ together within -1.0
+   start loud(0.0, name: "never")
+ end timeout
+   console.print("no time at {clock.now()}")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+no time at 0.0
+=== within: within and timeout go together
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock
+ together within 1.0
+   start nap(1.0)
+ end
+end
+--- check
+--- problems
+main.primer:54:5 A `together within` block says what happens when the time is up. After its `end`, write `timeout return`, `timeout fail ...`, or `timeout` with a block on the following lines.
+=== within: within and timeout go together (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock
+ together
+   start nap(1.0)
+ end timeout return
+end
+--- check
+--- problems
+main.primer:54:6 `timeout` says what happens when a `together within` block runs out of time, but this block has no time limit. Give it one, as in `together within 5.0`.
+=== within: within and timeout go together (3)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock, console
+ together within 1.0
+   start nap(1.0)
+ end timeout console.print("late")
+end
+--- check
+--- problems
+main.primer:54:14 After a `together` block, `timeout` is followed by `return`, by `fail`, or by a block on the following lines.
+=== within: within takes seconds as a float
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock
+ var times: List<Float> = []
+ together within 0.5 * 3.0
+   start nap(1.0)
+ end into times timeout return
+end
+--- check
+=== within: within takes seconds as a float (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock
+ var times: List<Float> = []
+ together within 5
+   start nap(1.0)
+ end into times timeout return
+end
+--- check
+--- problems
+main.primer:53:18 `within` takes a number of seconds, a Float, but this is Integer. Write it with a decimal point, as in `within 5.0`.
+=== within: within takes seconds as a float (3)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock
+ var times: List<Float> = []
+ together within "soon"
+   start nap(1.0)
+ end into times timeout return
+end
+--- check
+--- problems
+main.primer:53:18 `within` takes a number of seconds, a Float, but this is Text.
+=== within: within takes seconds as a float (4)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function main()
+ uses clock
+ var times: List<Float> = []
+ together within
+   start nap(1.0)
+ end into times timeout return
+end
+--- check
+--- problems
+main.primer:53:17 `within` is followed by a number of seconds, as in `together within 5.0`.
+=== within: within uses the clock
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float) returns Float
+    uses clock
+    clock.sleep(seconds)
+    return clock.now()
+end
+
+function loud(seconds: Float, name: Text) returns Text
+    uses clock, console
+    clock.sleep(seconds)
+    console.print("{name} at {clock.now()}")
+    return name.copy()
+end
+
+function risky(seconds: Float) returns Float fails Late
+    uses clock
+    clock.sleep(seconds)
+    fail Late(after: seconds)
+end
+
+function listen(quiet: Channel<Integer>) returns Float
+    if const value = quiet.receive()
+        return 1.0
+    end
+    return 0.0
+end
+
+function inner(limit: Float) returns Float
+    uses clock, console
+    var times: List<Float> = []
+    together within limit
+        start nap(4.0)
+    end into times timeout
+        console.print("inner timed out at {clock.now()}")
+        return -1.0
+    end
+    return times[0]
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+function f()
+ together within 1.0
+  start square(2)
+ end timeout return
+end
+--- check
+--- problems
+main.primer:51:2 `together within` uses `clock`, but function `f` does not declare it. Add `uses clock` under its signature.

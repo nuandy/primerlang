@@ -1,0 +1,694 @@
+=== doc: the page of a module
+--- file shop.primer
+// A small shop: what it sells and what an order costs.
+//
+//     import shop
+//
+//     const order = shop.Order(item: "tea", quantity: 2)
+//
+// Prices are in pence, in a Map<Text, Integer>. See `price_of`.
+
+module shop
+
+import primer.console
+import primer.files
+
+// What can go wrong with an order.
+public variant Problem
+    unknown(item: Text)  // not sold here
+    too_many(asked: Integer, most: Integer)
+end
+
+// Anything with a price.
+public interface Priced
+    function price(self) returns Integer
+    function saved(self) fails FileError
+        uses files
+end
+
+// One line of an order.
+// It names the item and says how many.
+public record Order implements Priced
+    item: Text
+    quantity: Integer  // at least 1
+end
+
+public record Box<T>
+    held: T
+end
+
+// What the whole order costs, in pence.
+public function price(self: Order) returns Integer
+    example Order(item: "tea", quantity: 2).price() == 300
+    example Order(
+        item: "cake",
+        quantity: 1
+    ).price() == 0
+
+    // tea is the only thing with a price
+    if self.item == "tea"
+        return 150 * self.quantity
+    end
+    return 0
+end
+
+public function saved(self: Order) fails FileError
+    uses files under "orders/"
+    try files.write("orders/{self.item}.txt", contents: "{self.quantity}")
+end
+
+// The price of one item. Fails if it is not sold: a List<Text> of what is sold is in `sold`.
+public function price_of(
+    item: Text,
+    prices: Map<Text, Integer>
+) returns Integer fails Problem
+    example (price_of("tea", prices: ["tea": 150]) else 0) == 150
+    return prices.get(item) else fail Problem.unknown(item: item.copy())
+end
+
+// Whether one of the names has a bracket in it.
+public function bracketed(names: List<Text>) returns Boolean
+    example bracketed(["a(", "b"])  // one (
+    example not bracketed(["a", "b"].filter(function(name)
+        return name != ")"
+    end))
+    return names.any(function(name) name.contains("(") or name.contains(")"))
+end
+
+public function largest<T>(items: List<T>) returns T?
+    where T is Comparable
+    return items.maximum()
+end
+
+// Prints the order, and writes it down.
+public function main()
+    uses console
+    uses files under "orders/"
+    const order = Order(item: "tea", quantity: 2)
+    console.print("{order.price()}")
+    order.saved() else return
+end
+--- primer check shop.primer
+--- prints
+shop.primer: no errors.
+--- primer doc shop.primer
+--- prints
+# Module `shop`
+
+A small shop: what it sells and what an order costs.
+
+```
+import shop
+
+const order = shop.Order(item: "tea", quantity: 2)
+```
+
+Prices are in pence, in a Map\<Text, Integer>. See `price_of`.
+
+Its functions use `console`, `files`.
+
+Types: `Problem`, `Priced`, `Order`, `Box`
+
+Functions: `price_of`, `bracketed`, `largest`, `main`
+
+## Types
+
+### variant `Problem`
+
+```
+variant Problem
+    unknown(item: Text)  // not sold here
+    too_many(asked: Integer, most: Integer)
+end
+```
+
+What can go wrong with an order.
+
+### interface `Priced`
+
+```
+interface Priced
+    function price(self) returns Integer
+    function saved(self) fails FileError
+        uses files
+end
+```
+
+Anything with a price.
+
+### record `Order`
+
+```
+record Order implements Priced
+    item: Text
+    quantity: Integer  // at least 1
+end
+```
+
+One line of an order.
+It names the item and says how many.
+
+#### `price`
+
+```
+function price(self: Order) returns Integer
+```
+
+What the whole order costs, in pence.
+
+Examples:
+
+```
+Order(item: "tea", quantity: 2).price() == 300
+Order(
+    item: "cake",
+    quantity: 1
+).price() == 0
+```
+
+#### `saved`
+
+```
+function saved(self: Order) fails FileError
+    uses files under "orders/"
+```
+
+### record `Box`
+
+```
+record Box<T>
+    held: T
+end
+```
+
+## Functions
+
+### `price_of`
+
+```
+function price_of(
+    item: Text,
+    prices: Map<Text, Integer>
+) returns Integer fails Problem
+```
+
+The price of one item. Fails if it is not sold: a List\<Text> of what is sold is in `sold`.
+
+Examples:
+
+```
+(price_of("tea", prices: ["tea": 150]) else 0) == 150
+```
+
+### `bracketed`
+
+```
+function bracketed(names: List<Text>) returns Boolean
+```
+
+Whether one of the names has a bracket in it.
+
+Examples:
+
+```
+bracketed(["a(", "b"])  // one (
+not bracketed(["a", "b"].filter(function(name)
+    return name != ")"
+end))
+```
+
+### `largest`
+
+```
+function largest<T>(items: List<T>) returns T?
+    where T is Comparable
+```
+
+### `main`
+
+```
+function main()
+    uses console
+    uses files under "orders/"
+```
+
+Prints the order, and writes it down.
+=== doc: the layout of the file does not matter, and the file is left as it is
+--- file shop.primer
+// A small shop: what it sells and what an order costs.
+//
+//     import shop
+//
+//     const order = shop.Order(item: "tea", quantity: 2)
+//
+// Prices are in pence, in a Map<Text, Integer>. See `price_of`.
+
+module shop
+
+import primer.console
+import primer.files
+
+// What can go wrong with an order.
+public variant Problem
+unknown( item:Text)  // not sold here
+too_many(asked: Integer, most: Integer)
+end
+
+// Anything with a price.
+public interface Priced
+function price(self) returns Integer
+function saved(self) fails FileError
+    uses files
+end
+
+// One line of an order.
+// It names the item and says how many.
+public record Order implements Priced
+item: Text
+quantity: Integer  // at least 1
+end
+public record Box<T>
+held: T
+end
+
+// What the whole order costs, in pence.
+public function price(self: Order) returns Integer
+example Order(item: "tea", quantity: 2).price() == 300
+example Order(
+    item: "cake",
+    quantity: 1
+).price() == 0
+
+// tea is the only thing with a price
+if self.item == "tea"
+    return 150 * self.quantity
+end
+return 0
+end
+
+public function saved(self: Order) fails FileError
+uses files under "orders/"
+try files.write("orders/{self.item}.txt", contents: "{self.quantity}")
+end
+
+// The price of one item. Fails if it is not sold: a List<Text> of what is sold is in `sold`.
+public function price_of(
+item: Text,
+prices: Map<Text, Integer>
+) returns Integer fails Problem
+example (price_of("tea", prices: ["tea": 150]) else 0) == 150
+return prices.get(item) else fail Problem.unknown(item: item.copy())
+end
+
+// Whether one of the names has a bracket in it.
+public function bracketed(names: List<Text>) returns Boolean
+example bracketed(["a(", "b"])  // one (
+example not bracketed(["a", "b"].filter(function(name)
+    return name != ")"
+end))
+return names.any(function(name) name.contains("(") or name.contains(")"))
+end
+
+public function largest<T>(items: List<T>) returns T?
+where T is Comparable
+return items.maximum()
+end
+
+// Prints the order, and writes it down.
+public function main()
+uses console
+uses files under "orders/"
+const order = Order(item: "tea", quantity: 2)
+console.print("{order.price()}")
+order.saved() else return
+end
+--- primer doc shop.primer
+--- prints
+# Module `shop`
+
+A small shop: what it sells and what an order costs.
+
+```
+import shop
+
+const order = shop.Order(item: "tea", quantity: 2)
+```
+
+Prices are in pence, in a Map\<Text, Integer>. See `price_of`.
+
+Its functions use `console`, `files`.
+
+Types: `Problem`, `Priced`, `Order`, `Box`
+
+Functions: `price_of`, `bracketed`, `largest`, `main`
+
+## Types
+
+### variant `Problem`
+
+```
+variant Problem
+    unknown(item: Text)  // not sold here
+    too_many(asked: Integer, most: Integer)
+end
+```
+
+What can go wrong with an order.
+
+### interface `Priced`
+
+```
+interface Priced
+    function price(self) returns Integer
+    function saved(self) fails FileError
+        uses files
+end
+```
+
+Anything with a price.
+
+### record `Order`
+
+```
+record Order implements Priced
+    item: Text
+    quantity: Integer  // at least 1
+end
+```
+
+One line of an order.
+It names the item and says how many.
+
+#### `price`
+
+```
+function price(self: Order) returns Integer
+```
+
+What the whole order costs, in pence.
+
+Examples:
+
+```
+Order(item: "tea", quantity: 2).price() == 300
+Order(
+    item: "cake",
+    quantity: 1
+).price() == 0
+```
+
+#### `saved`
+
+```
+function saved(self: Order) fails FileError
+    uses files under "orders/"
+```
+
+### record `Box`
+
+```
+record Box<T>
+    held: T
+end
+```
+
+## Functions
+
+### `price_of`
+
+```
+function price_of(
+    item: Text,
+    prices: Map<Text, Integer>
+) returns Integer fails Problem
+```
+
+The price of one item. Fails if it is not sold: a List\<Text> of what is sold is in `sold`.
+
+Examples:
+
+```
+(price_of("tea", prices: ["tea": 150]) else 0) == 150
+```
+
+### `bracketed`
+
+```
+function bracketed(names: List<Text>) returns Boolean
+```
+
+Whether one of the names has a bracket in it.
+
+Examples:
+
+```
+bracketed(["a(", "b"])  // one (
+not bracketed(["a", "b"].filter(function(name)
+    return name != ")"
+end))
+```
+
+### `largest`
+
+```
+function largest<T>(items: List<T>) returns T?
+    where T is Comparable
+```
+
+### `main`
+
+```
+function main()
+    uses console
+    uses files under "orders/"
+```
+
+Prints the order, and writes it down.
+--- has shop.primer
+public record Order implements Priced
+item: Text
+=== doc: a module with nothing in it, and one without comments
+--- file empty.primer
+module empty
+--- file bare.primer
+module bare
+import primer.console
+
+public record Point
+    x: Integer
+end
+
+public function show(self: Point)
+    uses console
+    console.print("{self.x}")
+end
+
+public function other(self: Text) returns Text
+    return self.copy()
+end
+--- primer doc empty.primer bare.primer
+--- prints
+# Module `empty`
+
+Its functions use no effects.
+
+# Module `bare`
+
+Its functions use `console`.
+
+Types: `Point`
+
+Functions: `other`
+
+## Types
+
+### record `Point`
+
+```
+record Point
+    x: Integer
+end
+```
+
+#### `show`
+
+```
+function show(self: Point)
+    uses console
+```
+
+## Functions
+
+### `other`
+
+```
+function other(self: Text) returns Text
+```
+=== doc: pages written to a folder, with an index
+--- file src/zebra.primer
+// Stripes.
+// Black and white.
+module zebra
+--- file src/deep/ant.primer
+
+//   An ant: small, and has a List<Leg>.
+
+module ant
+--- file src/bare.primer
+module bare
+--- file src/notes.txt
+not a module
+--- file src/.hidden.primer
+module hidden
+--- primer doc src -o made/pages
+--- prints
+Wrote 3 page(s) and index.md to made/pages.
+--- leaves made/pages/index.md
+# Modules
+
+- [`ant`](ant.md): An ant: small, and has a List\<Leg>.
+- [`bare`](bare.md)
+- [`zebra`](zebra.md): Stripes.
+--- leaves made/pages/zebra.md
+# Module `zebra`
+
+Stripes.
+Black and white.
+
+Its functions use no effects.
+--- leaves made/pages/ant.md
+# Module `ant`
+
+  An ant: small, and has a List\<Leg>.
+
+Its functions use no effects.
+--- gone made/pages/hidden.md
+--- gone made/pages/notes.md
+=== doc: files that have no page
+--- file good.primer
+// A good one.
+module good
+--- file broken.primer
+module broken
+function ( )
+--- file same/good.primer
+module good
+--- primer doc missing.primer broken.primer good.primer same
+--- prints
+# Module `good`
+
+A good one.
+
+Its functions use no effects.
+--- says
+Cannot read missing.primer: No such file or directory
+broken.primer:2:10: error: Expected a function name, but found `(`.
+    function ( )
+             ^
+same/good.primer and good.primer are both the module `good`. Only the first has a page.
+--- status 1
+--- primer doc missing.primer broken.primer good.primer same -o made
+--- says
+Cannot read missing.primer: No such file or directory
+broken.primer:2:10: error: Expected a function name, but found `(`.
+    function ( )
+             ^
+same/good.primer and good.primer are both the module `good`. Only the first has a page.
+--- status 1
+--- leaves made/good.md
+# Module `good`
+
+A good one.
+
+Its functions use no effects.
+=== doc: a folder with no module in it writes nothing
+--- file src/notes.txt
+not a module
+--- primer doc src -o made
+--- gone made/index.md
+=== doc: how it is used
+--- primer doc --help
+--- prints
+Usage: primer doc [OPTIONS] FILE...
+
+Prints what each module offers: what its comments say, with the signatures, effects, failures and examples as they are in the program.
+
+  FILE...              a file, or a folder: every Primer file in it and in the folders inside it
+
+Options:
+  -o, --output FOLDER  write a page for each module there (NAME.md) and an index.md, in place of printing
+      --html           write cross-linked HTML pages (NAME.html and index.html) in place of Markdown
+  -h, --help           show this help
+=== doc: the program in the README prints what the README says
+--- file readme.sh
+# The program in the README's "The language at a glance" is run in the folder that has `examples/`, and
+# what it prints is compared with the README. A second argument names another README, to try the check.
+primer=$1
+readme=${2:-$primer/README.md}
+awk '
+    /^## / { here = ($0 == "## The language at a glance") }
+    here && /^```/ { block++; inside = !inside; next }
+    here && inside && block == 1 { print > "glance.primer" }
+    here && inside && block == 3 { print > "glance.expected" }
+' "$readme"
+here=$(pwd)
+(cd "$primer" && ./primer run "$here/glance.primer" > "$here/printed" 2>&1)
+if diff glance.expected printed; then
+    echo "The program in the README prints what the README says."
+else
+    echo "The program in the README prints something else: the README or the program needs to change."
+fi
+--- start /bin/sh readme.sh $PRIMER
+--- prints
+The program in the README prints what the README says.
+=== doc: every program of the tutorial does what the tutorial says it does
+--- slow
+--- file tutorial.sh
+# Every whole program in docs/tutorial.md (a block that begins with `module`) is checked, and run when
+# "It prints:" follows it, and what it prints is compared with the block after that. A second argument
+# names another tutorial to read, to try the check itself.
+primer=$1
+tutorial=${2:-$primer/docs/tutorial.md}
+awk -v dir=. '
+    /^```/ {
+        if (inside) { inside = 0; if (kind == "program") close(file); if (kind == "prints") close(file); kind = ""; next }
+        inside = 1; first = 1; next
+    }
+    inside && first {
+        first = 0
+        if ($0 ~ /^module /) { count++; kind = "program"; file = dir "/" count ".primer"; wanted = 0 }
+        else if (wanted) { kind = "prints"; file = dir "/" count ".expected"; wanted = 0 }
+        else kind = ""
+    }
+    inside && kind != "" { print > file; next }
+    !inside && /^It prints:/ { wanted = 1 }
+    !inside && /^[^ ]/ && !/^It prints:/ { wanted = 0 }
+' "$tutorial"
+failed=0
+for program in $(ls *.primer | sort -n); do
+    number=${program%.primer}
+    mkdir -p "run$number"
+    if [ -f "$number.expected" ]; then
+        (cd "run$number" && "$primer/primer" run "../$program" > printed 2>&1)
+        if ! diff "$number.expected" "run$number/printed" > "run$number/difference"; then
+            echo "The program of the tutorial that begins \"$(head -1 "$program")\" prints something else:"
+            cat "run$number/difference"
+            failed=1
+        fi
+    elif ! "$primer/primer" check "$program" > /dev/null 2>&1; then
+        echo "The program of the tutorial that begins \"$(head -1 "$program")\" has errors."
+        failed=1
+    fi
+done
+[ $failed = 0 ] && echo "Every program of the tutorial does what it says, $(ls *.primer | wc -l | tr -d ' ') of them."
+--- start /bin/sh tutorial.sh $PRIMER
+--- prints
+Every program of the tutorial does what it says, 16 of them.
+=== doc: the pages of the standard library in docs/library are those of the library as it is
+--- file compare.sh
+# `primer doc library -o docs/library` writes them again after a change to the library.
+primer=$1
+"$primer/primer" doc "$primer/library" -o made > /dev/null && diff -r made "$primer/docs/library" && echo "The pages are up to date."
+--- start /bin/sh compare.sh $PRIMER
+--- prints
+The pages are up to date.

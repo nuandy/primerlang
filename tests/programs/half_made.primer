@@ -1,0 +1,231 @@
+// A value that is half made when `try` or `else return` leaves the function in the middle of it.
+// Everything that was already made for it must be freed: `sh tests/run.sh --check-memory` runs the
+// program with the memory checker, which says how many blocks were not (tests/cases/compiler.cases).
+module half_made
+
+import primer.console
+
+record Problem
+    message: Text
+end
+
+record Pair
+    first: List<Text>
+    second: Text
+end
+
+variant Shape
+    none
+    one(value: Text)
+    two(left: List<Text>, right: Text)
+end
+
+function words(count: Integer) returns List<Text>
+    var made: List<Text> = []
+    for number in range(1, to: count)
+        made.add("word {number}")
+    end
+    return made
+end
+
+function fails_at(count: Integer) returns Text fails Problem
+    if count > 2
+        fail Problem(message: "too many: {count}")
+    end
+    return "fine {count}"
+end
+
+function maybe(count: Integer) returns Text?
+    if count > 2
+        return nothing
+    end
+    return "some {count}"
+end
+
+function takes(move list: List<Text>, text: Text) returns Integer
+    return list.length() + text.length()
+end
+
+function keeps(move list: List<Text>, move text: Text) returns Integer
+    return list.length() + text.length()
+end
+
+function in_variant(count: Integer) returns Shape fails Problem
+    return Shape.one(value: try fails_at(count))
+end
+
+function in_variant_after(count: Integer) returns Shape fails Problem
+    return Shape.two(left: words(count), right: try fails_at(count))
+end
+
+function in_record(count: Integer) returns Pair fails Problem
+    return Pair(first: words(count), second: try fails_at(count))
+end
+
+function in_record_moved(count: Integer) returns Pair fails Problem
+    var mine = words(count)
+    mine.add("one more")
+    return Pair(first: move mine, second: try fails_at(count))
+end
+
+function in_list(count: Integer) returns List<Text> fails Problem
+    return ["first {count}", "second {count}", try fails_at(count)]
+end
+
+function in_nested_list(count: Integer) returns List<List<Text>> fails Problem
+    return [words(count), [try fails_at(count)]]
+end
+
+function in_map(count: Integer) returns Map<Text, Text> fails Problem
+    return ["a {count}": "one {count}", "b {count}": try fails_at(count)]
+end
+
+function in_map_key(count: Integer) returns Map<Text, List<Text>> fails Problem
+    return ["a {count}": words(count), try fails_at(count): words(count)]
+end
+
+function in_call(count: Integer) returns Integer fails Problem
+    return takes(words(count), text: try fails_at(count))
+end
+
+function in_call_moved(count: Integer) returns Integer fails Problem
+    var mine = words(count)
+    mine.add("one more")
+    return keeps(move mine, text: try fails_at(count))
+end
+
+function in_text(count: Integer) returns Text fails Problem
+    return "{words(count).join(" ")} and {try fails_at(count)}"
+end
+
+function in_method(count: Integer) returns Integer fails Problem
+    var all = words(count)
+    all.add(words(count).join(try fails_at(count)))
+    all.add("{words(count).length()}{try fails_at(count)}")
+    return all.length()
+end
+
+function with_else(count: Integer) returns Shape
+    return Shape.two(left: words(count), right: maybe(count) else return Shape.none)
+end
+
+function with_else_in_record(count: Integer) returns Pair?
+    return Pair(first: words(count), second: maybe(count) else return nothing)
+end
+
+function with_else_in_list(count: Integer) returns List<Text>
+    return ["first {count}", maybe(count) else return []]
+end
+
+function in_a_loop(count: Integer) returns Integer fails Problem
+    var total = 0
+    for number in range(1, to: count + 2)
+        const kept = words(number)
+        const pair = Pair(first: words(number), second: try fails_at(number))
+        total = total + pair.first.length() + kept.length()
+    end
+    return total
+end
+
+function nested(count: Integer) returns Shape fails Problem
+    return Shape.two(left: [try fails_at(1), "{count}", (try in_record(count)).second], right: (try in_record_moved(count)).second)
+end
+
+function in_bytes(count: Integer) returns Bytes fails Problem
+    return [1, 2, (try fails_at(count)).length().to_byte() else 0]
+end
+
+function in_set(count: Integer) returns Integer fails Problem
+    var held: Map<Text, List<Text>> = [:]
+    held.set("key {count}", value: [try fails_at(count)])
+    held.set(try fails_at(count), value: words(count))
+    return held.length()
+end
+
+interface Sink
+    function swallow(move self, move extra: List<Text>, text: Text) returns Integer
+end
+
+record Bin implements Sink
+    items: List<Text>
+end
+
+function swallow(move self: Bin, move extra: List<Text>, text: Text) returns Integer
+    return self.items.length() + extra.length() + text.length()
+end
+
+function in_interface(count: Integer) returns Integer fails Problem
+    const sink: Sink = Bin(items: words(count))
+    return sink.swallow(words(count), text: try fails_at(count))
+end
+
+function in_interface_made(count: Integer) returns Integer fails Problem
+    var sinks: List<Sink> = [Bin(items: words(count)), Bin(items: [try fails_at(count)])]
+    return sinks.length()
+end
+
+function in_text_in_text(count: Integer) returns Text fails Problem
+    return "a {"b {words(count)} {"c {try fails_at(count)}"}"} d"
+end
+
+function show(what: Text, count: Integer) returns Text fails Problem
+    if what == "variant"
+        return "{try in_variant(count)}"
+    else if what == "variant_after"
+        return "{try in_variant_after(count)}"
+    else if what == "record"
+        return "{try in_record(count)}"
+    else if what == "record_moved"
+        return "{try in_record_moved(count)}"
+    else if what == "list"
+        return "{try in_list(count)}"
+    else if what == "nested_list"
+        return "{try in_nested_list(count)}"
+    else if what == "map"
+        return "{try in_map(count)}"
+    else if what == "map_key"
+        return "{try in_map_key(count)}"
+    else if what == "call"
+        return "{try in_call(count)}"
+    else if what == "call_moved"
+        return "{try in_call_moved(count)}"
+    else if what == "text"
+        return try in_text(count)
+    else if what == "method"
+        return "{try in_method(count)}"
+    else if what == "else"
+        return "{with_else(count)}"
+    else if what == "else_record"
+        return "{with_else_in_record(count)}"
+    else if what == "else_list"
+        return "{with_else_in_list(count)}"
+    else if what == "loop"
+        return "{try in_a_loop(count)}"
+    else if what == "bytes"
+        return "{try in_bytes(count)}"
+    else if what == "set"
+        return "{try in_set(count)}"
+    else if what == "interface"
+        return "{try in_interface(count)}"
+    else if what == "interface_made"
+        return "{try in_interface_made(count)}"
+    else if what == "text_in_text"
+        return try in_text_in_text(count)
+    else if what == "nested"
+        return "{try nested(count)}"
+    end
+    return "?"
+end
+
+function main()
+    uses console
+    const forms = ["variant", "variant_after", "record", "record_moved", "list", "nested_list", "bytes", "map", "map_key",
+        "set", "call", "call_moved", "interface", "interface_made", "text", "text_in_text", "method", "else",
+        "else_record", "else_list", "loop", "nested"]
+    for what in forms
+        for count in [1, 3]
+            const shown = show(what, count: count) else "failed: {error.message}"
+            console.print("{what} {count}: {shown}")
+        end
+    end
+end

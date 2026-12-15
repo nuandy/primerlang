@@ -1,0 +1,46 @@
+// `primer.random`: whole numbers that cannot be predicted. What is printed is what must hold for any of them.
+module random_program
+
+import primer.console
+import primer.environment
+import primer.random
+
+function main()
+    uses console, environment, random
+    if not environment.arguments().is_empty()
+        console.print("{random.integer(2, to: 1)}")
+        return
+    end
+    var counts = [0, 0, 0, 0, 0, 0]
+    var index = 0
+    while index < 6000
+        const roll = random.integer(1, to: 6)
+        counts[roll - 1] = counts[roll - 1] + 1
+        index = index + 1
+    end
+    var fair = true
+    for count in counts
+        if count < 800 or count > 1200
+            fair = false
+        end
+    end
+    console.print("Every face of the die comes up about as often as the others: {fair}")
+    console.print("{random.integer(5, to: 5)} {random.integer(-7, to: -7)}")
+    var inside = true
+    var different = false
+    var last = 0
+    index = 0
+    while index < 1000
+        const wide = random.integer(-9223372036854775807, to: 9223372036854775807)
+        const narrow = random.integer(-3, to: 2)
+        if narrow < -3 or narrow > 2
+            inside = false
+        end
+        if index > 0 and wide != last
+            different = true
+        end
+        last = wide
+        index = index + 1
+    end
+    console.print("Every number is in its range: {inside}. They are not all the same: {different}.")
+end

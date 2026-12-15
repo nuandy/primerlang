@@ -1,0 +1,307 @@
+// What a debugger reads of a program made natively (`primer build --debug`), as DWARF 4 has it: where each
+// statement's code is (.debug_line), each function, with its name as written and where its code is
+// (.debug_info, with .debug_abbrev to say what its entries hold), and how to find the caller of the code
+// at any place in a function (.debug_frame). A debugger can then stop at a line, step from one to the
+// next, and say what called what.
+//
+// The backends say where things are with labels of no bytes (`ir.source_label`, `ir.frame_label`); their
+// places, once the code is made, are what this is given, from the start of the code. Every function begins
+// the same way, so its frame is described the same way: on ARM64 `stp x29, x30, [sp, #-16]!` then
+// `mov x29, sp`, and on x86-64 `push rbp` then `mov rbp, rsp`.
+module dwarf
+
+// A function: its name as written, and the places, from the start of the code, where it begins, where
+// the caller's frame has been kept (`kept`), where its own has been made (`made`), and where it ends.
+public record Function
+    name: Text
+    start: Integer
+    kept: Integer
+    made: Integer
+    finish: Integer
+end
+
+// Where a statement's code begins, from the start of the code, and its file (from 1) and line.
+public record Row
+    at: Integer
+    file: Integer
+    line: Integer
+end
+
+public record Sections
+    line: Bytes
+    info: Bytes
+    abbrev: Bytes
+    frame: Bytes
+    aranges: Bytes
+end
+
+// The four sections, for code that is loaded at `base` and is `size` bytes, made from `files` (each a
+// path) for `processor`: "arm64" or "x86_64".
+public function sections(files: List<Text>, rows: List<Row>, functions: List<Function>, base: Integer, size: Integer, processor: Text, name: Text, folder: Text) returns Sections
+    return Sections(line: line_section(files, rows: rows, base: base, size: size), info: info_section(functions, base: base, size: size, name: name, folder: folder), abbrev: abbrev_section(), frame: frame_section(functions, base: base, processor: processor), aranges: aranges_section(base, size: size))
+end
+
+// Which unit an address is in (.debug_aranges), which a debugger looks at first: the one, for all the code.
+function aranges_section(base: Integer, size: Integer) returns Bytes
+    var body: Bytes = []
+    little(change body, number: 2, size: 2)  // version 2
+    little(change body, number: 0, size: 4)  // the unit at 0 of .debug_info
+    body.add(8)                              // addresses of 8 bytes
+    body.add(0)                              // no segments
+    little(change body, number: 0, size: 4)  // up to 16 bytes, where the pairs begin
+    little(change body, number: base, size: 8)
+    little(change body, number: size, size: 8)
+    little(change body, number: 0, size: 8)
+    little(change body, number: 0, size: 8)
+    var made: Bytes = []
+    little(change made, number: body.length(), size: 4)
+    made.add_all(body)
+    return made
+end
+
+// ----- what each entry of .debug_info holds -----
+
+function abbrev_section() returns Bytes
+    var made: Bytes = []
+    unsigned(change made, number: 1)            // the program, as one unit
+    unsigned(change made, number: 17)           // DW_TAG_compile_unit
+    made.add(1)                                 // with entries inside
+    attribute(change made, name: 37, form: 8)   // DW_AT_producer, a string
+    attribute(change made, name: 19, form: 5)   // DW_AT_language, 2 bytes
+    attribute(change made, name: 3, form: 8)    // DW_AT_name
+    attribute(change made, name: 27, form: 8)   // DW_AT_comp_dir
+    attribute(change made, name: 16, form: 23)  // DW_AT_stmt_list, an offset in .debug_line
+    attribute(change made, name: 17, form: 1)   // DW_AT_low_pc, an address
+    attribute(change made, name: 18, form: 7)   // DW_AT_high_pc, 8 bytes: how many after low_pc
+    attribute(change made, name: 0, form: 0)
+    unsigned(change made, number: 2)            // a function
+    unsigned(change made, number: 46)           // DW_TAG_subprogram
+    made.add(0)
+    attribute(change made, name: 3, form: 8)
+    attribute(change made, name: 17, form: 1)
+    attribute(change made, name: 18, form: 7)
+    attribute(change made, name: 0, form: 0)
+    made.add(0)
+    return made
+end
+
+function attribute(change made: Bytes, name: Integer, form: Integer)
+    unsigned(change made, number: name)
+    unsigned(change made, number: form)
+end
+
+// ----- the unit and its functions -----
+
+function info_section(functions: List<Function>, base: Integer, size: Integer, name: Text, folder: Text) returns Bytes
+    var body: Bytes = []
+    little(change body, number: 4, size: 2)   // DWARF 4
+    little(change body, number: 0, size: 4)   // its entries are at 0 of .debug_abbrev
+    body.add(8)                               // addresses of 8 bytes
+    unsigned(change body, number: 1)
+    text(change body, value: "Primer")
+    little(change body, number: 12, size: 2)  // DW_LANG_C99: debuggers have nothing for a language they do not know, not even its functions
+    text(change body, value: name)
+    text(change body, value: folder)
+    little(change body, number: 0, size: 4)   // the lines at 0 of .debug_line
+    little(change body, number: base, size: 8)
+    little(change body, number: size, size: 8)
+    for one in functions
+        unsigned(change body, number: 2)
+        text(change body, value: one.name)
+        little(change body, number: base + one.start, size: 8)
+        little(change body, number: one.finish - one.start, size: 8)
+    end
+    body.add(0)  // no more inside the unit
+    var made: Bytes = []
+    little(change made, number: body.length(), size: 4)
+    made.add_all(body)
+    return made
+end
+
+// ----- the lines -----
+
+function line_section(files: List<Text>, rows: List<Row>, base: Integer, size: Integer) returns Bytes
+    var header: Bytes = []
+    header.add(1)                                    // the least an instruction is
+    header.add(1)                                    // one operation in each
+    header.add(1)                                    // a row begins a statement
+    header.add(251)                                  // line_base: -5
+    header.add(14)                                   // line_range
+    header.add(13)                                   // opcode_base
+    for one in [0, 1, 1, 1, 1, 0, 0, 0, 1, 0, 0, 1]  // how many operands each standard opcode takes
+        put(change header, number: one)
+    end
+    header.add(0)  // no folders: each file is a whole path
+    for path in files
+        text(change header, value: path)
+        unsigned(change header, number: 0)
+        unsigned(change header, number: 0)
+        unsigned(change header, number: 0)
+    end
+    header.add(0)
+    var program: Bytes = []
+    var file = 1
+    var line = 1
+    for one in rows
+        program.add(0)  // DW_LNE_set_address
+        unsigned(change program, number: 9)
+        program.add(2)
+        little(change program, number: base + one.at, size: 8)
+        if one.file != file
+            program.add(4)  // DW_LNS_set_file
+            unsigned(change program, number: one.file)
+            file = one.file
+        end
+        if one.line != line
+            program.add(3)  // DW_LNS_advance_line
+            signed(change program, number: one.line - line)
+            line = one.line
+        end
+        program.add(1)  // DW_LNS_copy: the row
+    end
+    program.add(0)                           // the end of the code, and of the sequence
+    unsigned(change program, number: 9)
+    program.add(2)
+    little(change program, number: base + size, size: 8)
+    program.add(0)
+    unsigned(change program, number: 1)
+    program.add(1)                           // DW_LNE_end_sequence
+    var body: Bytes = []
+    little(change body, number: 4, size: 2)  // DWARF 4
+    little(change body, number: header.length(), size: 4)
+    body.add_all(header)
+    body.add_all(program)
+    var made: Bytes = []
+    little(change made, number: body.length(), size: 4)
+    made.add_all(body)
+    return made
+end
+
+// ----- the frames -----
+
+// One entry common to all (a CIE): how the frame is as a function begins. Then one for each function
+// (an FDE): how it changes as the function keeps its caller's frame and makes its own.
+function frame_section(functions: List<Function>, base: Integer, processor: Text) returns Bytes
+    const arm = processor == "arm64"
+    var common: Bytes = []
+    little(change common, number: 4294967295, size: 4)  // a CIE
+    common.add(1)                                       // version 1
+    common.add(0)                                       // no augmentation
+    var alignment = 1
+    if arm
+        alignment = 4
+    end
+    unsigned(change common, number: alignment)  // how far apart instructions are
+    signed(change common, number: -8)           // and places on the stack
+    if arm
+        common.add(30)  // the return address is in x30
+        common.add(12)  // DW_CFA_def_cfa: sp, 0
+        unsigned(change common, number: 31)
+        unsigned(change common, number: 0)
+    else
+        common.add(16)   // the return address, which `call` pushed
+        common.add(12)   // DW_CFA_def_cfa: rsp, 8
+        unsigned(change common, number: 7)
+        unsigned(change common, number: 8)
+        common.add(144)  // DW_CFA_offset: the return address at CFA - 8
+        unsigned(change common, number: 1)
+    end
+    var made: Bytes = []
+    entry(change made, body: common)
+    for one in functions
+        var body: Bytes = []
+        little(change body, number: 0, size: 4)  // the CIE, at 0
+        little(change body, number: base + one.start, size: 8)
+        little(change body, number: one.finish - one.start, size: 8)
+        advance(change body, by: (one.kept - one.start).divided_by(alignment))
+        body.add(14)                             // DW_CFA_def_cfa_offset: 16
+        unsigned(change body, number: 16)
+        if arm
+            body.add(128 + 29)  // DW_CFA_offset: x29 at CFA - 16, x30 at CFA - 8
+            unsigned(change body, number: 2)
+            body.add(128 + 30)
+            unsigned(change body, number: 1)
+        else
+            body.add(128 + 6)  // rbp at CFA - 16
+            unsigned(change body, number: 2)
+        end
+        advance(change body, by: (one.made - one.kept).divided_by(alignment))
+        body.add(13)  // DW_CFA_def_cfa_register: the frame's own, x29 or rbp
+        if arm
+            unsigned(change body, number: 29)
+        else
+            unsigned(change body, number: 6)
+        end
+        entry(change made, body: body)
+    end
+    return made
+end
+
+// An entry of .debug_frame: its length, then it, filled up to 8 bytes with DW_CFA_nop.
+function entry(change made: Bytes, body: Bytes)
+    var whole = body.copy()
+    while (whole.length() + 4) % 8 != 0
+        whole.add(0)
+    end
+    little(change made, number: whole.length(), size: 4)
+    made.add_all(whole)
+end
+
+function advance(change made: Bytes, by: Integer)
+    if by < 64
+        put(change made, number: 64 + by)  // DW_CFA_advance_loc
+    else if by < 256
+        made.add(2)  // DW_CFA_advance_loc1
+        put(change made, number: by)
+    else
+        made.add(3)  // DW_CFA_advance_loc2
+        little(change made, number: by, size: 2)
+    end
+end
+
+// ----- numbers and texts, as DWARF writes them -----
+
+function little(change made: Bytes, number: Integer, size: Integer)
+    var left = number
+    var count = 0
+    while count < size
+        put(change made, number: left.bit_and(255))
+        left = left.shifted_right(8)
+        count = count + 1
+    end
+end
+
+// ULEB128: 7 bits at a time, the lowest first, each but the last with its high bit set.
+function unsigned(change made: Bytes, number: Integer)
+    var left = number
+    while left >= 128
+        put(change made, number: left.bit_and(127) + 128)
+        left = left.shifted_right(7)
+    end
+    put(change made, number: left)
+end
+
+// SLEB128, of a number that may be below 0.
+function signed(change made: Bytes, number: Integer)
+    var left = number
+    var going = true
+    while going
+        const piece = left.bit_and(127)
+        left = left.shifted_right(7)  // keeps the sign
+        if (left == 0 and piece.bit_and(64) == 0) or (left == -1 and piece.bit_and(64) != 0)
+            put(change made, number: piece)
+            going = false
+        else
+            put(change made, number: piece + 128)
+        end
+    end
+end
+
+function put(change made: Bytes, number: Integer)
+    made.add(number.to_byte() else 0)
+end
+
+function text(change made: Bytes, value: Text)
+    made.add_all(value.to_bytes())
+    made.add(0)
+end

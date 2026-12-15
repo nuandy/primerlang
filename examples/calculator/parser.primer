@@ -1,0 +1,91 @@
+// Builds a tree from a list of tokens.
+module parser
+
+import lexer
+
+public variant Expr
+    literal(value: Integer)
+    negate(operand: Expr)
+    add(left: Expr, right: Expr)
+    subtract(left: Expr, right: Expr)
+    multiply(left: Expr, right: Expr)
+    divide(left: Expr, right: Expr)
+end
+
+// The result of reading part of the token list: the tree, and where reading stopped.
+record Parsed
+    expr: Expr
+    next: Integer
+end
+
+public function parse(tokens: List<lexer.Token>) returns Expr fails lexer.SyntaxError
+    const parsed = try parse_expression(tokens, start: 0)
+    if parsed.next < tokens.length()
+        fail lexer.SyntaxError(message: "Unexpected input after the expression")
+    end
+    return parsed.expr
+end
+
+function is_additive(token: lexer.Token) returns Boolean
+    return token == lexer.Token.plus or token == lexer.Token.minus
+end
+
+function is_multiplicative(token: lexer.Token) returns Boolean
+    return token == lexer.Token.times or token == lexer.Token.divide
+end
+
+// expression := term (("+" | "-") term)*
+function parse_expression(tokens: List<lexer.Token>, start: Integer) returns Parsed fails lexer.SyntaxError
+    const first = try parse_term(tokens, start: start)
+    var left = move first.expr
+    var position = first.next
+    while position < tokens.length() and is_additive(tokens[position])
+        const right = try parse_term(tokens, start: position + 1)
+        if tokens[position] == lexer.Token.plus
+            left = Expr.add(left: move left, right: move right.expr)
+        else
+            left = Expr.subtract(left: move left, right: move right.expr)
+        end
+        position = right.next
+    end
+    return Parsed(expr: move left, next: position)
+end
+
+// term := factor (("*" | "/") factor)*
+function parse_term(tokens: List<lexer.Token>, start: Integer) returns Parsed fails lexer.SyntaxError
+    const first = try parse_factor(tokens, start: start)
+    var left = move first.expr
+    var position = first.next
+    while position < tokens.length() and is_multiplicative(tokens[position])
+        const right = try parse_factor(tokens, start: position + 1)
+        if tokens[position] == lexer.Token.times
+            left = Expr.multiply(left: move left, right: move right.expr)
+        else
+            left = Expr.divide(left: move left, right: move right.expr)
+        end
+        position = right.next
+    end
+    return Parsed(expr: move left, next: position)
+end
+
+// factor := number | "-" factor | "(" expression ")"
+function parse_factor(tokens: List<lexer.Token>, start: Integer) returns Parsed fails lexer.SyntaxError
+    if start >= tokens.length()
+        fail lexer.SyntaxError(message: "Expected a number, but the input ended")
+    end
+    match tokens[start]
+        case number(value)
+            return Parsed(expr: Expr.literal(value: value), next: start + 1)
+        case minus
+            const operand = try parse_factor(tokens, start: start + 1)
+            return Parsed(expr: Expr.negate(operand: move operand.expr), next: operand.next)
+        case open
+            const inside = try parse_expression(tokens, start: start + 1)
+            if inside.next >= tokens.length() or tokens[inside.next] != lexer.Token.close
+                fail lexer.SyntaxError(message: "Expected a closing bracket")
+            end
+            return Parsed(expr: move inside.expr, next: inside.next + 1)
+        else
+            fail lexer.SyntaxError(message: "Expected a number or an opening bracket")
+    end
+end

@@ -1,0 +1,1902 @@
+// Turns tokens into a syntax tree. This is Primer's own parser, written in Primer.
+// tests/cases/syntax.cases holds the trees of every kind of syntax, and the errors it reports.
+module parser
+
+import lexer
+import library
+import tree
+
+public record ParseError
+    message: Text
+    line: Integer
+    column: Integer
+end
+
+// The tokens being read, and how far reading has got.
+record Cursor
+    tokens: List<lexer.Token>
+    position: Integer
+    next_id: Integer     // the number the next expression will be given
+    base: Integer        // line ends inside more brackets than this are not the end of a statement
+    shape: Shape
+    body_begun: Boolean  // the block that is read next was already noted in `shape`
+    depth: Integer       // how deep what is being read is inside other things: see `deeper`
+end
+
+// How deep a program may go: a bracket, a block or a type inside another counts 10, and an operator
+// after another in one expression counts 1. The checker and the stage that writes C follow a program
+// as deep as it goes, so without a limit a file of brackets alone would end them with no room left.
+function deepest() returns Integer
+    return 2500
+end
+
+// Goes `cost` deeper, and fails if that is deeper than a program may go. Whoever calls it puts
+// `cursor.depth` back when the thing it reads has ended.
+function deeper(change cursor: Cursor, cost: Integer) fails ParseError
+    cursor.depth = cursor.depth + cost
+    if cursor.depth > deepest()
+        fail problem(cursor, message: "This is too deep for Primer to read: more than {deepest().divided_by(10)} brackets, blocks or types inside one another, or more than {deepest()} operators one after another. Give a part of it a name of its own.")
+    end
+end
+
+// What the layout of a program follows from, beside its tokens. `primer format` reads it (format.primer).
+public record Shape
+    deeper_after: List<Integer>  // a line after which a block begins, once for each block
+    back_at: List<Integer>       // a line that begins by ending a block, once for each block
+    // Symbols that are not what the symbol alone says, each by its place (`place_of`):
+    //     "apart"   a `(` or `[` that begins a value, as in `(a + b)` and `[1, 2]`, and not a call or an index
+    //     "alone"   a `-` with a value on one side only
+    //     "types"   a `<` or `>` around types, as in `List<Text>`
+    marks: Map<Integer, Text>
+end
+
+public function place_of(line: Integer, column: Integer) returns Integer
+    return line * 100000 + column
+end
+
+function no_shape() returns Shape
+    return Shape(deeper_after: [], back_at: [], marks: [:])
+end
+
+// A block begins after the line that was just read.
+function block_begins(change cursor: Cursor)
+    var line = 0
+    if cursor.position > 0
+        line = cursor.tokens[cursor.position - 1].line
+    end
+    cursor.shape.deeper_after.add(line)
+end
+
+// A block ends at the line that is read next.
+function block_ends(change cursor: Cursor)
+    cursor.shape.back_at.add(line_at(cursor))
+end
+
+function mark(change cursor: Cursor, what: Text)
+    cursor.shape.marks.set(place_of(line_at(cursor), column: column_at(cursor)), value: what.copy())
+end
+
+// A name taken from the source, with where it was.
+record Word
+    text: Text
+    line: Integer
+    column: Integer
+end
+
+public function parse(source: Text) returns tree.Program fails ParseError
+    const tokens = lexer.tokenize_soft(source) else fail ParseError(message: error.message, line: error.line, column: error.column)
+    var cursor = Cursor(tokens: move tokens, position: 0, next_id: 1, base: 0, shape: no_shape(), body_begun: false, depth: 0)
+    settle(change cursor)
+    const program = try parse_program(change cursor)
+    return program
+end
+
+// The shape of a program that is well formed. Its problems otherwise.
+public function shape_of(source: Text) returns Shape fails ParseError
+    const tokens = lexer.tokenize_soft(source) else fail ParseError(message: error.message, line: error.line, column: error.column)
+    var cursor = Cursor(tokens: move tokens, position: 0, next_id: 1, base: 0, shape: no_shape(), body_begun: false, depth: 0)
+    settle(change cursor)
+    const program = try parse_program(change cursor)
+    return cursor.shape.copy()
+end
+
+// Makes an expression, giving it the next number in this file.
+function node(change cursor: Cursor, move kind: tree.ExprKind, line: Integer, column: Integer) returns tree.Expr
+    const id = cursor.next_id
+    cursor.next_id = id + 1
+    return tree.Expr(kind: move kind, id: id, line: line, column: column)
+end
+
+// ----- looking at the current token -----
+
+function line_at(cursor: Cursor) returns Integer
+    return cursor.tokens[cursor.position].line
+end
+
+function column_at(cursor: Cursor) returns Integer
+    return cursor.tokens[cursor.position].column
+end
+
+function content_at(cursor: Cursor) returns Text
+    return cursor.tokens[cursor.position].content.copy()
+end
+
+function is_kind(cursor: Cursor, kind: lexer.Kind) returns Boolean
+    return cursor.tokens[cursor.position].kind == kind
+end
+
+function at_end(cursor: Cursor) returns Boolean
+    return is_kind(cursor, kind: lexer.Kind.end_of_file)
+end
+
+function at_line_end(cursor: Cursor) returns Boolean
+    return is_kind(cursor, kind: lexer.Kind.newline) or at_end(cursor)
+end
+
+// True if the current token is the keyword or operator `symbol`.
+function at(cursor: Cursor, symbol: Text) returns Boolean
+    match cursor.tokens[cursor.position].kind  // asked very often: a `match` makes no value to compare with
+        case keyword
+            return cursor.tokens[cursor.position].content == symbol
+        case operator
+            return cursor.tokens[cursor.position].content == symbol
+        else
+            return false
+    end
+end
+
+// True at a word that only has a meaning in this position, such as `interface`, `where` or `together`.
+// These are not reserved, so programs can still use them as names.
+function at_word(cursor: Cursor, word: Text) returns Boolean
+    match cursor.tokens[cursor.position].kind
+        case name
+            return cursor.tokens[cursor.position].content == word
+        else
+            return false
+    end
+end
+
+// The place of the token `ahead` of the current one, or of the last token if there are not that many.
+function place_ahead(cursor: Cursor, ahead: Integer) returns Integer
+    const place = cursor.position + ahead
+    if place < cursor.tokens.length()
+        return place
+    end
+    return cursor.tokens.length() - 1
+end
+
+// True if the token `ahead` of the current one is the name `word`, or any name if `word` is empty.
+function name_ahead(cursor: Cursor, ahead: Integer, word: Text) returns Boolean
+    const token = cursor.tokens[place_ahead(cursor, ahead: ahead)]
+    return token.kind == lexer.Kind.name and (word.is_empty() or token.content == word)
+end
+
+function keyword_ahead(cursor: Cursor, ahead: Integer, word: Text) returns Boolean
+    const token = cursor.tokens[place_ahead(cursor, ahead: ahead)]
+    return token.kind == lexer.Kind.keyword and token.content == word
+end
+
+function newline_ahead(cursor: Cursor, ahead: Integer) returns Boolean
+    return cursor.tokens[place_ahead(cursor, ahead: ahead)].kind == lexer.Kind.newline
+end
+
+function at_any(cursor: Cursor, symbols: List<Text>) returns Boolean
+    for symbol in symbols
+        if at(cursor, symbol: symbol)
+            return true
+        end
+    end
+    return false
+end
+
+function describe(cursor: Cursor) returns Text
+    const token = cursor.tokens[cursor.position]
+    match token.kind
+        case newline
+            return "the end of the line"
+        case end_of_file
+            return "the end of the file"
+        case text
+            return "a text literal"
+        else
+            return "`{token.content}`"
+    end
+end
+
+function problem(cursor: Cursor, move message: Text) returns ParseError
+    return ParseError(message: move message, line: line_at(cursor), column: column_at(cursor))
+end
+
+// ----- moving through the tokens -----
+
+// Steps over line ends that are inside brackets, where a line may be broken freely.
+function settle(change cursor: Cursor)
+    while cursor.tokens[cursor.position].kind == lexer.Kind.newline and cursor.tokens[cursor.position].depth > cursor.base
+        cursor.position = cursor.position + 1
+    end
+end
+
+function advance(change cursor: Cursor)
+    if not at_end(cursor)
+        cursor.position = cursor.position + 1
+        settle(change cursor)
+    end
+end
+
+function accept(change cursor: Cursor, symbol: Text) returns Boolean
+    if at(cursor, symbol: symbol)
+        advance(change cursor)
+        return true
+    end
+    return false
+end
+
+function expect(change cursor: Cursor, symbol: Text, context: Text) fails ParseError
+    if not at(cursor, symbol: symbol)
+        fail problem(cursor, message: "Expected `{symbol}`{context}, but found {describe(cursor)}.")
+    end
+    advance(change cursor)
+end
+
+function expect_name(change cursor: Cursor, what: Text) returns Word fails ParseError
+    if not is_kind(cursor, kind: lexer.Kind.name)
+        var hint = ""
+        if is_kind(cursor, kind: lexer.Kind.keyword)
+            hint = " (that word is reserved by the language)"
+        end
+        fail problem(cursor, message: "Expected {what}, but found {describe(cursor)}{hint}.")
+    end
+    const word = Word(text: content_at(cursor), line: line_at(cursor), column: column_at(cursor))
+    advance(change cursor)
+    return word
+end
+
+// A field name. A keyword is allowed, because a field is only written after `.` or before `:`.
+function expect_field_name(change cursor: Cursor, what: Text) returns Word fails ParseError
+    if is_kind(cursor, kind: lexer.Kind.keyword) and not at(cursor, symbol: "end")
+        const word = Word(text: content_at(cursor), line: line_at(cursor), column: column_at(cursor))
+        advance(change cursor)
+        return word
+    end
+    const word = try expect_name(change cursor, what: what)
+    return word
+end
+
+function skip_newlines(change cursor: Cursor)
+    while is_kind(cursor, kind: lexer.Kind.newline)
+        advance(change cursor)
+    end
+end
+
+function end_line(change cursor: Cursor) fails ParseError
+    if at_end(cursor)
+        return
+    end
+    if not is_kind(cursor, kind: lexer.Kind.newline)
+        fail problem(cursor, message: "Expected the end of the line, but found {describe(cursor)}.")
+    end
+    advance(change cursor)
+end
+
+// ----- declarations -----
+
+function parse_program(change cursor: Cursor) returns tree.Program fails ParseError
+    skip_newlines(change cursor)
+    const line = line_at(cursor)
+    const column = column_at(cursor)
+    try expect(change cursor, symbol: "module", context: " at the top of the file")
+    const name = try expect_name(change cursor, what: "a module name")
+    try end_line(change cursor)
+    var imports: List<tree.Import> = []
+    var records: List<tree.RecordDecl> = []
+    var variants: List<tree.VariantDecl> = []
+    var functions: List<tree.FunctionDecl> = []
+    var interfaces: List<tree.InterfaceDecl> = []
+    while true
+        skip_newlines(change cursor)
+        if at_end(cursor)
+            break
+        end
+        // `public` before a declaration: other modules may use it. Without it, a declaration is for its
+        // own module only.
+        var public = false
+        if at_word(cursor, word: "public") and not newline_ahead(cursor, ahead: 1)
+            public = true
+            advance(change cursor)
+            if at(cursor, symbol: "import")
+                fail problem(cursor, message: "`public` is written before a function, record, variant or interface, not before `import`.")
+            end
+        end
+        if at(cursor, symbol: "import")
+            imports.add(try parse_import(change cursor))
+        else if at(cursor, symbol: "record") or (at_word(cursor, word: "secret") and keyword_ahead(cursor, ahead: 1, word: "record"))
+            var declaration = try parse_record(change cursor)
+            declaration.public = public
+            records.add(move declaration)
+        else if at(cursor, symbol: "variant")
+            var declaration = try parse_variant(change cursor)
+            declaration.public = public
+            variants.add(move declaration)
+        else if at(cursor, symbol: "function")
+            var declaration = try parse_function(change cursor)
+            declaration.public = public
+            functions.add(move declaration)
+        else if at_word(cursor, word: "foreign") and keyword_ahead(cursor, ahead: 1, word: "function")
+            var declaration = try parse_foreign(change cursor)
+            declaration.public = public
+            functions.add(move declaration)
+        else if at_word(cursor, word: "interface") and name_ahead(cursor, ahead: 1, word: "")
+            var declaration = try parse_interface(change cursor)
+            declaration.public = public
+            interfaces.add(move declaration)
+        else if public
+            fail problem(cursor, message: "`public` is written before a function, record, variant or interface, but found {describe(cursor)}.")
+        else if at_word(cursor, word: "enum")  // the word most other languages have for it
+            fail problem(cursor, message: "Primer has no `enum`: a type that is one of several named cases is a `variant`. Write `variant` here.")
+        else
+            fail problem(cursor, message: "Expected `import`, `record`, `variant` or `function`, but found {describe(cursor)}.")
+        end
+    end
+    return tree.Program(name: move name.text, imports: move imports, records: move records, variants: move variants, functions: move functions, interfaces: move interfaces, line: line, column: column)
+end
+
+// One parameter after the first of a function in an interface: `name: Type`, with `change` or `move` before it.
+function parse_param(change cursor: Cursor) returns tree.Param fails ParseError
+    var mode = ""
+    if at(cursor, symbol: "change") or at(cursor, symbol: "move")
+        mode = content_at(cursor)
+        advance(change cursor)
+    end
+    const param = try expect_name(change cursor, what: "a parameter name")
+    try expect(change cursor, symbol: ":", context: " after the parameter name")
+    const type = try parse_type(change cursor)
+    return tree.Param(name: move param.text, type: move type, mode: move mode, line: param.line, column: param.column)
+end
+
+function parse_interface(change cursor: Cursor) returns tree.InterfaceDecl fails ParseError
+    const start_line = line_at(cursor)
+    const start_column = column_at(cursor)
+    advance(change cursor)
+    const name = try expect_name(change cursor, what: "an interface name")
+    const type_params = try parse_type_params(change cursor)
+    try end_line(change cursor)
+    block_begins(change cursor)
+    var functions: List<tree.InterfaceFunction> = []
+    while true
+        skip_newlines(change cursor)
+        if at(cursor, symbol: "end")
+            block_ends(change cursor)
+            break
+        end
+        if at_end(cursor)
+            fail ParseError(message: "Interface `{name.text}` is missing its `end`.", line: start_line, column: start_column)
+        end
+        try expect(change cursor, symbol: "function", context: " or `end` inside interface `{name.text}`")
+        const function_name = try expect_name(change cursor, what: "a function name")
+        try expect(change cursor, symbol: "(", context: " after the function name")
+        var mode = ""
+        if at(cursor, symbol: "change") or at(cursor, symbol: "move")
+            mode = content_at(cursor)
+            advance(change cursor)
+        end
+        if not at_word(cursor, word: "self")
+            fail problem(cursor, message: "A function in an interface starts with `self`, which stands for a value of whichever type implements it.")
+        end
+        const self_line = line_at(cursor)
+        const self_column = column_at(cursor)
+        advance(change cursor)
+        if at(cursor, symbol: ":")
+            fail problem(cursor, message: "In an interface, `self` is written without a type.")
+        end
+        var params = [tree.Param(name: "self", type: tree.no_type(), mode: move mode, line: self_line, column: self_column)]
+        while accept(change cursor, symbol: ",")
+            params.add(try parse_param(change cursor))
+        end
+        try expect(change cursor, symbol: ")", context: "")
+        var return_type: List<tree.TypeRef> = []
+        if accept(change cursor, symbol: "returns")
+            return_type.add(try parse_type(change cursor))
+        end
+        var fail_type: List<tree.TypeRef> = []
+        if accept(change cursor, symbol: "fails")
+            fail_type.add(try parse_type(change cursor))
+        end
+        try end_line(change cursor)
+        skip_newlines(change cursor)
+        var effects: List<tree.Effect> = []
+        var scopes: List<tree.Scope> = []
+        if at(cursor, symbol: "uses")
+            // The `uses` lines of a function are one level deeper than the function, up to the last of them.
+            block_begins(change cursor)
+            var passes: List<tree.Effect> = []
+            try parse_uses(change cursor, effects: change effects, scopes: change scopes, passes: change passes)
+            if not passes.is_empty()
+                fail ParseError(message: "A function of an interface names the effects it may use: `uses what {passes[0].name} uses` is for a function with a body.", line: passes[0].line, column: passes[0].column)
+            end
+            cursor.shape.back_at.add(cursor.tokens[cursor.position - 1].line + 1)
+        end
+        functions.add(tree.InterfaceFunction(name: move function_name.text, params: move params, returns: move return_type, fails: move fail_type, uses: move effects, scopes: move scopes, line: function_name.line, column: function_name.column))
+    end
+    try expect(change cursor, symbol: "end", context: "")
+    try end_line(change cursor)
+    return tree.InterfaceDecl(name: move name.text, public: false, type_params: move type_params, functions: move functions, line: name.line, column: name.column)
+end
+
+function parse_interface_ref(change cursor: Cursor) returns tree.InterfaceRef fails ParseError
+    const word = try expect_name(change cursor, what: "an interface name")
+    var name = word.text.copy()
+    if accept(change cursor, symbol: ".")
+        const second = try expect_name(change cursor, what: "an interface name")
+        name = "{name}.{second.text}"
+    end
+    var arguments: List<tree.TypeRef> = []  // `Container<Book>`
+    if at(cursor, symbol: "<")
+        mark(change cursor, what: "types")
+        advance(change cursor)
+        arguments.add(try parse_type(change cursor))
+        while accept(change cursor, symbol: ",")
+            arguments.add(try parse_type(change cursor))
+        end
+        mark(change cursor, what: "types")
+        try expect(change cursor, symbol: ">", context: " to close the type arguments")
+    end
+    return tree.InterfaceRef(name: move name, arguments: move arguments, line: word.line, column: word.column)
+end
+
+// The interfaces listed after a record's or variant's name: `implements Shape, Showable`.
+function parse_implements(change cursor: Cursor) returns List<tree.InterfaceRef> fails ParseError
+    var interfaces: List<tree.InterfaceRef> = []
+    if at_word(cursor, word: "implements")
+        advance(change cursor)
+        interfaces.add(try parse_interface_ref(change cursor))
+        while accept(change cursor, symbol: ",")
+            interfaces.add(try parse_interface_ref(change cursor))
+        end
+    end
+    return interfaces
+end
+
+// Lines such as `where T is Comparable and Showable`, one for each type parameter that needs them.
+function parse_constraints(change cursor: Cursor) returns List<tree.Constraint> fails ParseError
+    var constraints: List<tree.Constraint> = []
+    while true
+        skip_newlines(change cursor)
+        if not (at_word(cursor, word: "where") and name_ahead(cursor, ahead: 1, word: ""))
+            break
+        end
+        advance(change cursor)
+        const param = try expect_name(change cursor, what: "a type parameter name")
+        if not at_word(cursor, word: "is")
+            fail problem(cursor, message: "Expected `is` and an interface, as in `where {param.text} is Comparable`, but found {describe(cursor)}.")
+        end
+        advance(change cursor)
+        var interfaces: List<tree.InterfaceRef> = []
+        interfaces.add(try parse_interface_ref(change cursor))
+        while accept(change cursor, symbol: "and")
+            interfaces.add(try parse_interface_ref(change cursor))
+        end
+        try end_line(change cursor)
+        constraints.add(tree.Constraint(param: move param.text, interfaces: move interfaces, line: param.line, column: param.column))
+    end
+    return constraints
+end
+
+// The content of the text literal at the cursor, if it is plain text with no `\{...\}` in it.
+function plain_text_at(cursor: Cursor) returns Text?
+    const token = cursor.tokens[cursor.position]
+    if token.parts.length() != 1 or token.parts[0].is_code
+        return nothing
+    end
+    return token.parts[0].content.copy()
+end
+
+// The `uses` lines of a function: the effects it names, and the scopes written for them. A line is
+// `uses console, files`, or one effect with a scope: `uses files under "reports/", "config/"`, or says
+// that the function uses whatever a function it is given uses: `uses what answer uses`.
+function parse_uses(change cursor: Cursor, change effects: List<tree.Effect>, change scopes: List<tree.Scope>, change passes: List<tree.Effect>) fails ParseError
+    while at(cursor, symbol: "uses")
+        advance(change cursor)
+        if at_word(cursor, word: "what") and keyword_ahead(cursor, ahead: 2, word: "uses")
+            advance(change cursor)
+            const given = try expect_name(change cursor, what: "the name of a parameter")
+            passes.add(tree.Effect(name: given.text.copy(), line: given.line, column: given.column))
+            try expect(change cursor, symbol: "uses", context: " after the name of the parameter")
+            try end_line(change cursor)
+            skip_newlines(change cursor)
+            continue
+        end
+        const effect = try expect_name(change cursor, what: "an effect name")
+        effects.add(tree.Effect(name: effect.text.copy(), line: effect.line, column: effect.column))
+        if is_kind(cursor, kind: lexer.Kind.name) or is_kind(cursor, kind: lexer.Kind.text)
+            var word = ""  // the word that introduces a scope: `foreign` has none before its libraries
+            if is_kind(cursor, kind: lexer.Kind.name)
+                word = content_at(cursor)
+                advance(change cursor)
+            end
+            var entries: List<tree.ScopeEntry> = []
+            while true
+                if not is_kind(cursor, kind: lexer.Kind.text)
+                    fail problem(cursor, message: "`{word}` is followed by what `{effect.text}` may touch, written as text: `uses {effect.text} {word} \"...\"`.")
+                end
+                if word.is_empty() and effect.text != "foreign"
+                    fail problem(cursor, message: "What `{effect.text}` may touch comes after a word, as in `uses files under \"reports/\"`.")
+                end
+                const text = plain_text_at(cursor) else fail problem(cursor, message: "A scope is plain text with no `\{...\}` in it, so that it can be checked before the program runs.")
+                entries.add(tree.ScopeEntry(text: move text, line: line_at(cursor), column: column_at(cursor)))
+                advance(change cursor)
+                if not accept(change cursor, symbol: ",")
+                    break
+                end
+                if is_kind(cursor, kind: lexer.Kind.name)
+                    fail problem(cursor, message: "An effect with a scope has a `uses` line of its own. Start a new line: `uses {content_at(cursor)}`.")
+                end
+            end
+            scopes.add(tree.Scope(effect: effect.text.copy(), word: move word, entries: move entries, line: effect.line, column: effect.column))
+        else
+            var last = effect.text.copy()
+            while accept(change cursor, symbol: ",")
+                const next = try expect_name(change cursor, what: "an effect name")
+                last = next.text.copy()
+                effects.add(tree.Effect(name: move next.text, line: next.line, column: next.column))
+                if is_kind(cursor, kind: lexer.Kind.name)
+                    fail problem(cursor, message: "An effect with a scope has a `uses` line of its own. Start a new line: `uses {last} {content_at(cursor)} ...`.")
+                end
+            end
+        end
+        try end_line(change cursor)
+        skip_newlines(change cursor)
+    end
+end
+
+// The type parameters of a generic declaration, as in `<A, B>`, or an empty list.
+function parse_type_params(change cursor: Cursor) returns List<tree.TypeParam> fails ParseError
+    var params: List<tree.TypeParam> = []
+    if at(cursor, symbol: "<")
+        mark(change cursor, what: "types")
+        advance(change cursor)
+        while true
+            const name = try expect_name(change cursor, what: "a type parameter name")
+            params.add(tree.TypeParam(name: move name.text, line: name.line, column: name.column))
+            if not accept(change cursor, symbol: ",")
+                break
+            end
+        end
+        mark(change cursor, what: "types")
+        try expect(change cursor, symbol: ">", context: " to close the type parameters")
+    end
+    return params
+end
+
+// The type arguments after a name, as in `empty<Integer>()` or `Tree<Text>.leaf`, or an empty list.
+//
+// `<` after a name is read this way only if a list of types follows, closed by `>`, and what comes
+// next could not continue a comparison: `(`, `.`, `)`, `,`, `]` or the end of the line.
+// Otherwise it is the less-than sign.
+function try_type_arguments(change cursor: Cursor) returns List<tree.TypeRef> fails ParseError
+    var arguments: List<tree.TypeRef> = []
+    if not at(cursor, symbol: "<")
+        return arguments
+    end
+    var depth = 0
+    var index = cursor.position
+    while true
+        const token = cursor.tokens[index]
+        const is_operator = token.kind == lexer.Kind.operator
+        if not (token.kind == lexer.Kind.newline and token.depth > cursor.base)
+            if is_operator and token.content == "<"
+                depth = depth + 1
+            else if is_operator and token.content == ">"
+                depth = depth - 1
+                if depth == 0
+                    break
+                end
+            else if not (token.kind == lexer.Kind.name or (is_operator and [".", ",", "?"].contains(token.content)))
+                return arguments
+            end
+        end
+        index = index + 1
+    end
+    index = index + 1
+    while cursor.tokens[index].kind == lexer.Kind.newline and cursor.tokens[index].depth > cursor.base
+        index = index + 1
+    end
+    const after = cursor.tokens[index]
+    const closes = after.kind == lexer.Kind.operator and ["(", ".", ")", ",", "]"].contains(after.content)
+    if not (after.kind == lexer.Kind.newline or after.kind == lexer.Kind.end_of_file or closes)
+        return arguments
+    end
+    mark(change cursor, what: "types")
+    advance(change cursor)
+    arguments.add(try parse_type(change cursor))
+    while accept(change cursor, symbol: ",")
+        arguments.add(try parse_type(change cursor))
+    end
+    mark(change cursor, what: "types")
+    try expect(change cursor, symbol: ">", context: " to close the type arguments")
+    return arguments
+end
+
+function parse_import(change cursor: Cursor) returns tree.Import fails ParseError
+    const line = line_at(cursor)
+    const column = column_at(cursor)
+    try expect(change cursor, symbol: "import", context: "")
+    var path: List<Text> = []
+    const first = try expect_name(change cursor, what: "a module name")
+    path.add(move first.text)
+    while accept(change cursor, symbol: ".")
+        const next = try expect_name(change cursor, what: "a module name")
+        path.add(move next.text)
+    end
+    try end_line(change cursor)
+    return tree.Import(path: move path, line: line, column: column)
+end
+
+// One `name: Type` field of a record or of a variant case.
+function parse_field(change cursor: Cursor) returns tree.Param fails ParseError
+    const field = try expect_field_name(change cursor, what: "a field name")
+    try expect(change cursor, symbol: ":", context: " after the field name")
+    const type = try parse_type(change cursor)
+    return tree.Param(name: move field.text, type: move type, mode: "", line: field.line, column: field.column)
+end
+
+function parse_record(change cursor: Cursor) returns tree.RecordDecl fails ParseError
+    const start_line = line_at(cursor)
+    const start_column = column_at(cursor)
+    const secret = at_word(cursor, word: "secret")
+    if secret
+        advance(change cursor)
+    end
+    try expect(change cursor, symbol: "record", context: "")
+    const name = try expect_name(change cursor, what: "a record name")
+    const type_params = try parse_type_params(change cursor)
+    var layout = ""
+    if at_word(cursor, word: "layout")  // `record Header layout big_endian`: its fields as bytes, in order
+        advance(change cursor)
+        const order = try expect_name(change cursor, what: "`big_endian` or `little_endian`")
+        if order.text != "big_endian" and order.text != "little_endian"
+            fail ParseError(message: "A layout says the order of the bytes of each number: `layout big_endian` (the highest byte first, as networks have it) or `layout little_endian` (the lowest first). `{order.text}` is neither.", line: order.line, column: order.column)
+        end
+        layout = order.text.copy()
+    end
+    const implements = try parse_implements(change cursor)
+    try end_line(change cursor)
+    block_begins(change cursor)
+    const constraints = try parse_constraints(change cursor)
+    var fields: List<tree.Param> = []
+    var counts: List<Integer> = []
+    while true
+        skip_newlines(change cursor)
+        if at(cursor, symbol: "end")
+            block_ends(change cursor)
+            break
+        end
+        if at_end(cursor)
+            fail ParseError(message: "Record `{name.text}` is missing its `end`.", line: start_line, column: start_column)
+        end
+        const field = try parse_field(change cursor)
+        var count = -1
+        if not layout.is_empty() and field.type.name == "Bytes" and accept(change cursor, symbol: "(")  // `Bytes(6)`: so many bytes
+            const token = cursor.tokens[cursor.position].copy()
+            if token.kind != lexer.Kind.integer
+                fail ParseError(message: "`Bytes(...)` in a layout says how many bytes the field has, as a number written out: `Bytes(6)`.", line: token.line, column: token.column)
+            end
+            count = token.content.replace("_", with: "").to_integer() else -1
+            advance(change cursor)
+            try expect(change cursor, symbol: ")", context: " after the number of bytes")
+        end
+        fields.add(move field)
+        counts.add(count)
+        try end_line(change cursor)
+    end
+    try expect(change cursor, symbol: "end", context: "")
+    try end_line(change cursor)
+    return tree.RecordDecl(name: move name.text, public: false, secret: secret, layout: move layout, type_params: move type_params, fields: move fields, counts: move counts, implements: move implements, constraints: move constraints, line: name.line, column: name.column)
+end
+
+function parse_variant(change cursor: Cursor) returns tree.VariantDecl fails ParseError
+    const start_line = line_at(cursor)
+    const start_column = column_at(cursor)
+    try expect(change cursor, symbol: "variant", context: "")
+    const name = try expect_name(change cursor, what: "a variant name")
+    const type_params = try parse_type_params(change cursor)
+    const implements = try parse_implements(change cursor)
+    try end_line(change cursor)
+    block_begins(change cursor)
+    const constraints = try parse_constraints(change cursor)
+    var cases: List<tree.VariantCase> = []
+    while true
+        skip_newlines(change cursor)
+        if at(cursor, symbol: "end")
+            block_ends(change cursor)
+            break
+        end
+        if at_end(cursor)
+            fail ParseError(message: "Variant `{name.text}` is missing its `end`.", line: start_line, column: start_column)
+        end
+        const case_name = try expect_name(change cursor, what: "a case name")
+        var fields: List<tree.Param> = []
+        if accept(change cursor, symbol: "(")
+            while not at(cursor, symbol: ")")
+                fields.add(try parse_field(change cursor))
+                if not accept(change cursor, symbol: ",")
+                    break
+                end
+            end
+            try expect(change cursor, symbol: ")", context: "")
+            if fields.is_empty()
+                fail ParseError(message: "A case with no fields is written without parentheses: `{case_name.text}`.", line: case_name.line, column: case_name.column)
+            end
+        end
+        try end_line(change cursor)
+        cases.add(tree.VariantCase(name: move case_name.text, fields: move fields, line: case_name.line, column: case_name.column))
+    end
+    try expect(change cursor, symbol: "end", context: "")
+    try end_line(change cursor)
+    return tree.VariantDecl(name: move name.text, public: false, type_params: move type_params, cases: move cases, implements: move implements, constraints: move constraints, line: name.line, column: name.column)
+end
+
+function parse_function(change cursor: Cursor) returns tree.FunctionDecl fails ParseError
+    const start_line = line_at(cursor)
+    const start_column = column_at(cursor)
+    try expect(change cursor, symbol: "function", context: "")
+    const name = try expect_name(change cursor, what: "a function name")
+    const type_params = try parse_type_params(change cursor)
+    try expect(change cursor, symbol: "(", context: " after the function name")
+    var params: List<tree.Param> = []
+    while not at(cursor, symbol: ")")
+        var mode = ""
+        if at(cursor, symbol: "change") or at(cursor, symbol: "move")
+            mode = content_at(cursor)
+            advance(change cursor)
+        end
+        const param = try expect_name(change cursor, what: "a parameter name")
+        try expect(change cursor, symbol: ":", context: " after the parameter name")
+        const type = try parse_type(change cursor)
+        params.add(tree.Param(name: move param.text, type: move type, mode: move mode, line: param.line, column: param.column))
+        if not accept(change cursor, symbol: ",")
+            break
+        end
+    end
+    try expect(change cursor, symbol: ")", context: "")
+    var return_type: List<tree.TypeRef> = []
+    if accept(change cursor, symbol: "returns")
+        return_type.add(try parse_type(change cursor))
+    end
+    var fail_type: List<tree.TypeRef> = []
+    if accept(change cursor, symbol: "fails")
+        fail_type.add(try parse_type(change cursor))
+    end
+    if at(cursor, symbol: "returns")
+        fail problem(cursor, message: "`returns` is written before `fails`.")
+    end
+    try end_line(change cursor)
+    block_begins(change cursor)
+    cursor.body_begun = true
+    const constraints = try parse_constraints(change cursor)
+    skip_newlines(change cursor)
+    var effects: List<tree.Effect> = []
+    var scopes: List<tree.Scope> = []
+    var passes: List<tree.Effect> = []
+    try parse_uses(change cursor, effects: change effects, scopes: change scopes, passes: change passes)
+    if at_word(cursor, word: "where") and name_ahead(cursor, ahead: 1, word: "")
+        fail problem(cursor, message: "`where` is written before `uses`.")
+    end
+    var examples: List<tree.Expr> = []
+    while true
+        skip_newlines(change cursor)
+        if not accept(change cursor, symbol: "example")
+            break
+        end
+        examples.add(try parse_expression(change cursor))
+        try end_line(change cursor)
+    end
+    const body = try parse_block(change cursor, terminators: ["end"], opener_line: start_line, opener_column: start_column, what: "Function `{name.text}`")
+    try expect(change cursor, symbol: "end", context: "")
+    try end_line(change cursor)
+    return tree.FunctionDecl(name: move name.text, public: false, type_params: move type_params, params: move params, returns: move return_type, fails: move fail_type, uses: move effects, scopes: move scopes, passes: move passes, constraints: move constraints, examples: move examples, body: move body, foreign: false, line: name.line, column: name.column)
+end
+
+// A function of a C library: `foreign function name(...) returns Type`, and under it the `uses` lines
+// that say which library it is in and what else it does. It has no body and no `end`.
+function parse_foreign(change cursor: Cursor) returns tree.FunctionDecl fails ParseError
+    advance(change cursor)
+    try expect(change cursor, symbol: "function", context: "")
+    const name = try expect_name(change cursor, what: "a function name")
+    if at(cursor, symbol: "<")
+        fail problem(cursor, message: "A foreign function has no type parameters: C has no such thing.")
+    end
+    try expect(change cursor, symbol: "(", context: " after the function name")
+    var params: List<tree.Param> = []
+    while not at(cursor, symbol: ")")
+        if at(cursor, symbol: "change") or at(cursor, symbol: "move")
+            fail problem(cursor, message: "A foreign function only reads what it is given, so its parameters have no `{content_at(cursor)}`.")
+        end
+        const param = try expect_name(change cursor, what: "a parameter name")
+        try expect(change cursor, symbol: ":", context: " after the parameter name")
+        const type = try parse_type(change cursor)
+        params.add(tree.Param(name: move param.text, type: move type, mode: "", line: param.line, column: param.column))
+        if not accept(change cursor, symbol: ",")
+            break
+        end
+    end
+    try expect(change cursor, symbol: ")", context: "")
+    var return_type: List<tree.TypeRef> = []
+    if accept(change cursor, symbol: "returns")
+        return_type.add(try parse_type(change cursor))
+    end
+    if at(cursor, symbol: "fails")
+        fail problem(cursor, message: "A foreign function cannot fail as a Primer function does. It gives back a number or a text that says how it went, and the function that calls it fails.")
+    end
+    try end_line(change cursor)
+    skip_newlines(change cursor)
+    var effects: List<tree.Effect> = []
+    var scopes: List<tree.Scope> = []
+    if at(cursor, symbol: "uses")
+        // The `uses` lines are one level deeper than the function, up to the last of them.
+        block_begins(change cursor)
+        var passes: List<tree.Effect> = []
+        try parse_uses(change cursor, effects: change effects, scopes: change scopes, passes: change passes)
+        if not passes.is_empty()
+            fail ParseError(message: "C code is given no functions, so `uses what {passes[0].name} uses` is for a function with a body.", line: passes[0].line, column: passes[0].column)
+        end
+        cursor.shape.back_at.add(cursor.tokens[cursor.position - 1].line + 1)
+    end
+    skip_newlines(change cursor)
+    const another = at(cursor, symbol: "import") or at(cursor, symbol: "record") or at(cursor, symbol: "variant") or at(cursor, symbol: "function") or at_word(cursor, word: "foreign") or at_word(cursor, word: "interface") or at_word(cursor, word: "secret") or at_word(cursor, word: "public")
+    if not at_end(cursor) and not another
+        fail problem(cursor, message: "A foreign function is its first line and its `uses` lines, and nothing more: what it does is written in C.")
+    end
+    return tree.FunctionDecl(name: move name.text, public: false, type_params: [], params: move params, returns: move return_type, fails: [], uses: move effects, scopes: move scopes, passes: [], constraints: [], examples: [], body: [], foreign: true, line: name.line, column: name.column)
+end
+
+function parse_type(change cursor: Cursor) returns tree.TypeRef fails ParseError
+    const before = cursor.depth
+    try deeper(change cursor, cost: 10)
+    const read = try type_itself(change cursor)
+    cursor.depth = before
+    return read
+end
+
+function type_itself(change cursor: Cursor) returns tree.TypeRef fails ParseError
+    const line = line_at(cursor)
+    const column = column_at(cursor)
+    var arguments: List<tree.TypeRef> = []
+    var result: List<tree.TypeRef> = []
+    if accept(change cursor, symbol: "function")
+        try expect(change cursor, symbol: "(", context: " in a function type")
+        while not at(cursor, symbol: ")")
+            arguments.add(try parse_type(change cursor))
+            if not accept(change cursor, symbol: ",")
+                break
+            end
+        end
+        try expect(change cursor, symbol: ")", context: "")
+        if accept(change cursor, symbol: "returns")
+            result.add(try parse_type(change cursor))
+        end
+        var failures: List<tree.TypeRef> = []
+        if accept(change cursor, symbol: "fails")
+            failures.add(try parse_type(change cursor))
+        end
+        var effects: List<tree.Effect> = []
+        var scopes: List<tree.Scope> = []
+        if accept(change cursor, symbol: "uses")
+            try parse_type_uses(change cursor, effects: change effects, scopes: change scopes)
+        end
+        return tree.TypeRef(name: "function", arguments: move arguments, optional: false, result: move result, fails: move failures, effects: move effects, scopes: move scopes, line: line, column: column)
+    end
+    if accept(change cursor, symbol: "(")
+        var items: List<tree.TypeRef> = []
+        if not at(cursor, symbol: ")")
+            items.add(try parse_type(change cursor))
+            while accept(change cursor, symbol: ",")
+                if at(cursor, symbol: ")")
+                    break
+                end
+                items.add(try parse_type(change cursor))
+            end
+        end
+        try expect(change cursor, symbol: ")", context: " to close the tuple type")
+        if items.length() < 2
+            fail ParseError(message: "A tuple type must have at least two types, such as `(Integer, Text)`.", line: line, column: column)
+        end
+        if items.length() > 8
+            fail ParseError(message: "A tuple type can have at most 8 types. Use a `record` for larger structures.", line: line, column: column)
+        end
+        const optional = accept(change cursor, symbol: "?")
+        return tree.TypeRef(name: "Tuple{items.length()}", arguments: move items, optional: optional, result: move result, fails: [], effects: [], scopes: [], line: line, column: column)
+    end
+    const word = try expect_name(change cursor, what: "a type")
+    var name = move word.text
+    if accept(change cursor, symbol: ".")
+        const second = try expect_name(change cursor, what: "a type name")
+        name = "{name}.{second.text}"
+    end
+    if at(cursor, symbol: "<")
+        mark(change cursor, what: "types")
+        advance(change cursor)
+        arguments.add(try parse_type(change cursor))
+        while accept(change cursor, symbol: ",")
+            arguments.add(try parse_type(change cursor))
+        end
+        mark(change cursor, what: "types")
+        try expect(change cursor, symbol: ">", context: " to close the type")
+    end
+    const optional = accept(change cursor, symbol: "?")
+    return tree.TypeRef(name: move name, arguments: move arguments, optional: optional, result: move result, fails: [], effects: [], scopes: [], line: line, column: column)
+end
+
+// The effects of a function type, after its `uses`: `uses clock, files under "public/", "notes/"`. They
+// are on one line with the type, so a comma can also end the type, as in a list of parameters. After a
+// comma comes another effect only if the next word is the name of an effect and is not followed by `:`,
+// which would make it the name of the next parameter.
+function parse_type_uses(change cursor: Cursor, change effects: List<tree.Effect>, change scopes: List<tree.Scope>) fails ParseError
+    while true
+        const effect = try expect_name(change cursor, what: "an effect name")
+        effects.add(tree.Effect(name: effect.text.copy(), line: effect.line, column: effect.column))
+        if (is_kind(cursor, kind: lexer.Kind.name) and not library.effects().contains(content_at(cursor))) or is_kind(cursor, kind: lexer.Kind.text)
+            var word = ""  // the word that introduces a scope: `foreign` has none before its libraries
+            if is_kind(cursor, kind: lexer.Kind.name)
+                word = content_at(cursor)
+                advance(change cursor)
+            end
+            var entries: List<tree.ScopeEntry> = []
+            while true
+                if not is_kind(cursor, kind: lexer.Kind.text)
+                    fail problem(cursor, message: "`{word}` is followed by what `{effect.text}` may touch, written as text: `uses {effect.text} {word} \"...\"`.")
+                end
+                if word.is_empty() and effect.text != "foreign"
+                    fail problem(cursor, message: "What `{effect.text}` may touch comes after a word, as in `uses files under \"reports/\"`.")
+                end
+                const text = plain_text_at(cursor) else fail problem(cursor, message: "A scope is plain text with no `\{...\}` in it, so that it can be checked before the program runs.")
+                entries.add(tree.ScopeEntry(text: move text, line: line_at(cursor), column: column_at(cursor)))
+                advance(change cursor)
+                if not (at(cursor, symbol: ",") and is_text_ahead(cursor, ahead: 1))
+                    break
+                end
+                advance(change cursor)
+            end
+            scopes.add(tree.Scope(effect: effect.text.copy(), word: move word, entries: move entries, line: effect.line, column: effect.column))
+        end
+        if not (at(cursor, symbol: ",") and is_effect_ahead(cursor, ahead: 1))
+            return
+        end
+        advance(change cursor)
+    end
+end
+
+// True if the token `ahead` of the current one is text.
+function is_text_ahead(cursor: Cursor, ahead: Integer) returns Boolean
+    return cursor.tokens[place_ahead(cursor, ahead: ahead)].kind == lexer.Kind.text
+end
+
+// True if the token `ahead` of the current one names an effect, and is not the name of a parameter.
+function is_effect_ahead(cursor: Cursor, ahead: Integer) returns Boolean
+    const token = cursor.tokens[place_ahead(cursor, ahead: ahead)]
+    if token.kind != lexer.Kind.name or not library.effects().contains(token.content)
+        return false
+    end
+    const next = cursor.tokens[place_ahead(cursor, ahead: ahead + 1)]
+    return not (next.kind == lexer.Kind.operator and next.content == ":")
+end
+
+// ----- statements -----
+
+// Reads statements until one of `terminators` is next. The opener is where an error about a missing `end` points.
+function parse_block(change cursor: Cursor, terminators: List<Text>, opener_line: Integer, opener_column: Integer, what: Text) returns List<tree.Stmt> fails ParseError
+    const statements = try parse_block_in(change cursor, terminators: terminators, opener_line: opener_line, opener_column: opener_column, what: what, in_brackets: false)
+    return statements
+end
+
+// With `in_brackets`, the block is the body of an anonymous function, which a closing bracket or a comma cuts short.
+function parse_block_in(change cursor: Cursor, terminators: List<Text>, opener_line: Integer, opener_column: Integer, what: Text, in_brackets: Boolean) returns List<tree.Stmt> fails ParseError
+    var statements: List<tree.Stmt> = []
+    if cursor.body_begun
+        cursor.body_begun = false
+    else
+        block_begins(change cursor)
+    end
+    while true
+        skip_newlines(change cursor)
+        if at_any(cursor, symbols: terminators)
+            block_ends(change cursor)
+            break
+        end
+        if at_end(cursor) or (in_brackets and at_any(cursor, symbols: [")", "]", ","]))
+            fail ParseError(message: "{what} is missing its `end`.", line: opener_line, column: opener_column)
+        end
+        statements.add(try parse_statement(change cursor))
+    end
+    return statements
+end
+
+function parse_statement(change cursor: Cursor) returns tree.Stmt fails ParseError
+    const before = cursor.depth
+    try deeper(change cursor, cost: 10)
+    const read = try statement_itself(change cursor)
+    cursor.depth = before
+    return read
+end
+
+function statement_itself(change cursor: Cursor) returns tree.Stmt fails ParseError
+    const line = line_at(cursor)
+    const column = column_at(cursor)
+    if at(cursor, symbol: "const") or at(cursor, symbol: "var")
+        const changeable = at(cursor, symbol: "var")
+        advance(change cursor)
+        if accept(change cursor, symbol: "(")
+            var names: List<tree.Binding> = []
+            while not at(cursor, symbol: ")")
+                const binding = try expect_name(change cursor, what: "a name in this tuple")
+                names.add(tree.Binding(name: move binding.text, line: binding.line, column: binding.column))
+                if not accept(change cursor, symbol: ",")
+                    break
+                end
+            end
+            try expect(change cursor, symbol: ")", context: " to close the tuple pattern")
+            if names.length() < 2
+                fail ParseError(message: "Tuple destructuring needs at least two names, such as `const (a, b) = pair`.", line: line, column: column)
+            end
+            if names.length() > 8
+                fail ParseError(message: "A tuple can have at most 8 elements.", line: line, column: column)
+            end
+            try expect(change cursor, symbol: "=", context: " to unpack this tuple")
+            const value = try parse_expression(change cursor)
+            try end_line(change cursor)
+            return tree.stmt(tree.StmtKind.tuple_declaration(changeable: changeable, names: move names, value: move value), line: line, column: column)
+        end
+        const name = try expect_name(change cursor, what: "a name")
+        var declared: List<tree.TypeRef> = []
+        if accept(change cursor, symbol: ":")
+            declared.add(try parse_type(change cursor))
+        end
+        try expect(change cursor, symbol: "=", context: " to give `{name.text}` a value")
+        const value = try parse_expression(change cursor)
+        try end_line(change cursor)
+        return tree.stmt(tree.StmtKind.declaration(changeable: changeable, name: move name.text, type: move declared, value: move value), line: name.line, column: name.column)
+    end
+    if accept(change cursor, symbol: "if")
+        var branches: List<tree.Branch> = []
+        var has_else = false
+        var else_body: List<tree.Stmt> = []
+        branches.add(try parse_branch(change cursor, line: line, column: column))
+        while accept(change cursor, symbol: "else")
+            try deeper(change cursor, cost: 1)  // each `else if` is inside the one before it in the C that is written
+            if accept(change cursor, symbol: "if")
+                branches.add(try parse_branch(change cursor, line: line, column: column))
+            else
+                try end_line(change cursor)
+                has_else = true
+                else_body = try parse_block(change cursor, terminators: ["end"], opener_line: line, opener_column: column, what: "This `if`")
+                break
+            end
+        end
+        try expect(change cursor, symbol: "end", context: "")
+        try end_line(change cursor)
+        return tree.stmt(tree.StmtKind.if_statement(branches: move branches, has_else: has_else, else_body: move else_body), line: line, column: column)
+    end
+    if accept(change cursor, symbol: "for")
+        const first = try expect_name(change cursor, what: "a name for each item")
+        var position = ""
+        var name = first.text.copy()
+        if accept(change cursor, symbol: ",")  // `for position, item in items`
+            const second = try expect_name(change cursor, what: "a name for each item, after the name for its position")
+            position = first.text.copy()
+            name = second.text.copy()
+        end
+        try expect(change cursor, symbol: "in", context: " after the loop name")
+        const items = try parse_expression(change cursor)
+        try end_line(change cursor)
+        const body = try parse_block(change cursor, terminators: ["end"], opener_line: line, opener_column: column, what: "This `for`")
+        try expect(change cursor, symbol: "end", context: "")
+        try end_line(change cursor)
+        return tree.stmt(tree.StmtKind.for_statement(name: move name, items: move items, body: move body, position: move position), line: first.line, column: first.column)
+    end
+    if accept(change cursor, symbol: "while")
+        const condition = try parse_expression(change cursor)
+        try end_line(change cursor)
+        const body = try parse_block(change cursor, terminators: ["end"], opener_line: line, opener_column: column, what: "This `while`")
+        try expect(change cursor, symbol: "end", context: "")
+        try end_line(change cursor)
+        return tree.stmt(tree.StmtKind.while_statement(condition: move condition, body: move body), line: line, column: column)
+    end
+    if accept(change cursor, symbol: "match")
+        const statement = try parse_match(change cursor, line: line, column: column)
+        return statement
+    end
+    if accept(change cursor, symbol: "return")
+        var value: List<tree.Expr> = []
+        if not at_line_end(cursor)
+            value.add(try parse_expression(change cursor))
+        end
+        try end_line(change cursor)
+        return tree.stmt(tree.StmtKind.return_statement(value: move value), line: line, column: column)
+    end
+    if accept(change cursor, symbol: "fail")
+        const value = try parse_expression(change cursor)
+        try end_line(change cursor)
+        return tree.stmt(tree.StmtKind.fail_statement(value: move value), line: line, column: column)
+    end
+    if accept(change cursor, symbol: "break")
+        try end_line(change cursor)
+        return tree.stmt(tree.StmtKind.break_statement, line: line, column: column)
+    end
+    if accept(change cursor, symbol: "continue")
+        try end_line(change cursor)
+        return tree.stmt(tree.StmtKind.continue_statement, line: line, column: column)
+    end
+    if at(cursor, symbol: "example")
+        fail problem(cursor, message: "Examples are written at the top of a function, before its other statements.")
+    end
+    // `together`, `select`, `atomically` and `start` only have a meaning here, at the start of a statement,
+    // so they stay usable as names.
+    const tried = at(cursor, symbol: "try") and opens_together(cursor, ahead: 1)
+    if tried or opens_together(cursor, ahead: 0)
+        const together = try parse_together(change cursor, line: line, column: column, tried: tried)
+        return together
+    end
+    if at_word(cursor, word: "select") and newline_ahead(cursor, ahead: 1)
+        const select = try parse_select(change cursor, line: line, column: column)
+        return select
+    end
+    if at_word(cursor, word: "atomically") and newline_ahead(cursor, ahead: 1)
+        const atomically = try parse_atomically(change cursor, line: line, column: column, tried: false)
+        return atomically
+    end
+    if at(cursor, symbol: "try") and name_ahead(cursor, ahead: 1, word: "atomically") and newline_ahead(cursor, ahead: 2)
+        const atomically = try parse_atomically(change cursor, line: line, column: column, tried: true)
+        return atomically
+    end
+    if at_word(cursor, word: "start") and name_ahead(cursor, ahead: 1, word: "") and cursor.tokens[place_ahead(cursor, ahead: 1)].line == line
+        advance(change cursor)
+        const call = try parse_expression(change cursor)
+        if not is_call(call)
+            fail ParseError(message: "`start` runs a call as a task, as in `start fetch(url)`. A failure is handled by the `together` block, not here.", line: line, column: column)
+        end
+        try end_line(change cursor)
+        return tree.stmt(tree.StmtKind.start_statement(call: move call), line: line, column: column)
+    end
+    const target = try parse_expression(change cursor)
+    if accept(change cursor, symbol: "=")
+        if not can_be_assigned(target)
+            fail ParseError(message: "Only a variable, a field or a list item can be assigned to.", line: line, column: column)
+        end
+        const value = try parse_expression(change cursor)
+        try end_line(change cursor)
+        return tree.stmt(tree.StmtKind.assignment(target: move target, value: move value), line: line, column: column)
+    end
+    try end_line(change cursor)
+    return tree.stmt(tree.StmtKind.expression(expr: move target), line: line, column: column)
+end
+
+// The condition and body of an `if` or `else if`, whose first word has been read.
+// The condition is an expression, or `const name = value` for a value that may be absent.
+function parse_branch(change cursor: Cursor, line: Integer, column: Integer) returns tree.Branch fails ParseError
+    var bound = ""
+    var bound_line = 0
+    var bound_column = 0
+    if accept(change cursor, symbol: "const")
+        const name = try expect_name(change cursor, what: "a name")
+        try expect(change cursor, symbol: "=", context: " to give `{name.text}` a value")
+        bound_line = name.line
+        bound_column = name.column
+        bound = move name.text
+    end
+    const condition = try parse_expression(change cursor)
+    try end_line(change cursor)
+    const body = try parse_block(change cursor, terminators: ["else", "end"], opener_line: line, opener_column: column, what: "This `if`")
+    return tree.Branch(bound: move bound, bound_line: bound_line, bound_column: bound_column, condition: move condition, body: move body)
+end
+
+function is_call(expr: tree.Expr) returns Boolean
+    match expr.kind
+        case call(callee, arguments)
+            return true
+        else
+            return false
+    end
+end
+
+// True if the token `ahead` of this one is a `together` that opens a block: the last word of its line,
+// or followed by `at most` or `within`.
+function opens_together(cursor: Cursor, ahead: Integer) returns Boolean
+    if not name_ahead(cursor, ahead: ahead, word: "together")
+        return false
+    end
+    if newline_ahead(cursor, ahead: ahead + 1)
+        return true
+    end
+    if name_ahead(cursor, ahead: ahead + 1, word: "within")
+        return true
+    end
+    return name_ahead(cursor, ahead: ahead + 1, word: "at") and name_ahead(cursor, ahead: ahead + 2, word: "most")
+end
+
+// `together ... end`, with `at most n` for a limit, `within seconds` for a time limit, `into name` for
+// the results, `try` or `else` for a failure, `stopped` for a task that stops the program, `timeout`
+// for running out of time, and `interrupted` for Ctrl-C or a signal to end.
+function parse_together(change cursor: Cursor, line: Integer, column: Integer, tried: Boolean) returns tree.Stmt fails ParseError
+    if tried
+        advance(change cursor)
+    end
+    advance(change cursor)
+    var limit: List<tree.Expr> = []
+    var within: List<tree.Expr> = []
+    while not is_kind(cursor, kind: lexer.Kind.newline)
+        if at_word(cursor, word: "at") and limit.is_empty()
+            advance(change cursor)
+            advance(change cursor)
+            if is_kind(cursor, kind: lexer.Kind.newline)
+                fail problem(cursor, message: "`at most` is followed by how many tasks may run at once, as in `together at most 8`.")
+            end
+            limit.add(try parse_expression(change cursor))
+        else if at_word(cursor, word: "within") and within.is_empty()
+            advance(change cursor)
+            if is_kind(cursor, kind: lexer.Kind.newline)
+                fail problem(cursor, message: "`within` is followed by a number of seconds, as in `together within 5.0`.")
+            end
+            within.add(try parse_expression(change cursor))
+        else
+            break
+        end
+    end
+    try end_line(change cursor)
+    const body = try parse_block(change cursor, terminators: ["end"], opener_line: line, opener_column: column, what: "This `together`")
+    try expect(change cursor, symbol: "end", context: "")
+    var into: List<tree.Expr> = []
+    if at_word(cursor, word: "into")
+        advance(change cursor)
+        const name = try expect_name(change cursor, what: "the name of the list that collects the results")
+        into.add(node(change cursor, kind: tree.ExprKind.name(name: move name.text, type_arguments: []), line: name.line, column: name.column))
+    end
+    var handler: List<tree.Handler> = []
+    if tried
+        handler.add(tree.Handler.pass_on)
+    end
+    if at(cursor, symbol: "else")
+        const else_line = line_at(cursor)
+        const else_column = column_at(cursor)
+        advance(change cursor)
+        if tried
+            fail ParseError(message: "`try together` already passes a failure on to the caller, so it takes no `else`.", line: else_line, column: else_column)
+        end
+        handler.add(try parse_leaving(change cursor, line: else_line, column: else_column, word: "else", later: later_clauses(["stopped"], timed: not within.is_empty()), after_what: "a `together` block"))
+    end
+    var stopped: List<tree.Handler> = []
+    if at_word(cursor, word: "stopped")
+        const stopped_line = line_at(cursor)
+        const stopped_column = column_at(cursor)
+        advance(change cursor)
+        stopped.add(try parse_leaving(change cursor, line: stopped_line, column: stopped_column, word: "stopped", later: later_clauses([], timed: not within.is_empty()), after_what: "a `together` block"))
+    end
+    var timeout: List<tree.Handler> = []
+    var timeout_line = 0
+    if at_word(cursor, word: "timeout")
+        timeout_line = line_at(cursor)
+        const timeout_column = column_at(cursor)
+        advance(change cursor)
+        if within.is_empty()
+            fail ParseError(message: "`timeout` says what happens when a `together within` block runs out of time, but this block has no time limit. Give it one, as in `together within 5.0`.", line: timeout_line, column: timeout_column)
+        end
+        timeout.add(try parse_leaving(change cursor, line: timeout_line, column: timeout_column, word: "timeout", later: ["interrupted"], after_what: "a `together` block"))
+    else if not within.is_empty()
+        fail problem(cursor, message: "A `together within` block says what happens when the time is up. After its `end`, write `timeout return`, `timeout fail ...`, or `timeout` with a block on the following lines.")
+    end
+    var interrupted: List<tree.Handler> = []
+    if at_word(cursor, word: "interrupted")
+        const interrupted_line = line_at(cursor)
+        const interrupted_column = column_at(cursor)
+        advance(change cursor)
+        interrupted.add(try parse_leaving(change cursor, line: interrupted_line, column: interrupted_column, word: "interrupted", later: [], after_what: "a `together` block"))
+    end
+    try end_line(change cursor)
+    const block = tree.Together(body: move body, limit: move limit, within: move within, into: move into, handler: move handler, stopped: move stopped, timeout: move timeout, timeout_line: timeout_line, interrupted: move interrupted)
+    return tree.stmt(tree.StmtKind.together_statement(block: move block), line: line, column: column)
+end
+
+// `atomically ... end`, with `try` or `else` for a failure. What the block writes and prints is held
+// back until it ends.
+function parse_atomically(change cursor: Cursor, line: Integer, column: Integer, tried: Boolean) returns tree.Stmt fails ParseError
+    if tried
+        advance(change cursor)
+    end
+    advance(change cursor)
+    try end_line(change cursor)
+    const body = try parse_block(change cursor, terminators: ["end"], opener_line: line, opener_column: column, what: "This `atomically`")
+    try expect(change cursor, symbol: "end", context: "")
+    var handler: List<tree.Handler> = []
+    if tried
+        handler.add(tree.Handler.pass_on)
+    end
+    if at(cursor, symbol: "else")
+        const else_line = line_at(cursor)
+        const else_column = column_at(cursor)
+        advance(change cursor)
+        if tried
+            fail ParseError(message: "`try atomically` already passes a failure on to the caller, so it takes no `else`.", line: else_line, column: else_column)
+        end
+        handler.add(try parse_leaving(change cursor, line: else_line, column: else_column, word: "else", later: [], after_what: "an `atomically` block"))
+    end
+    try end_line(change cursor)
+    return tree.stmt(tree.StmtKind.atomically_statement(body: move body, handler: move handler), line: line, column: column)
+end
+
+// `select`, with a `case name from channel` for each channel, at most one `case timeout after seconds`,
+// and an `else` for when every channel is closed.
+function parse_select(change cursor: Cursor, line: Integer, column: Integer) returns tree.Stmt fails ParseError
+    advance(change cursor)
+    try end_line(change cursor)
+    block_begins(change cursor)
+    var cases: List<tree.SelectCase> = []
+    var timeout: List<tree.Expr> = []
+    var timeout_body: List<tree.Stmt> = []
+    var else_body: List<tree.Stmt> = []
+    var has_else = false
+    while true
+        skip_newlines(change cursor)
+        if at(cursor, symbol: "case")
+            const case_line = line_at(cursor)
+            const case_column = column_at(cursor)
+            advance(change cursor)
+            if not timeout.is_empty()
+                fail ParseError(message: "`case timeout after` is the last case of a `select`: it is what happens when none of the cases before it has a value in time.", line: case_line, column: case_column)
+            end
+            const name = try expect_name(change cursor, what: "a name for the value that is received")
+            if name.text == "timeout" and at_word(cursor, word: "after")
+                advance(change cursor)
+                timeout.add(try parse_expression(change cursor))
+                try end_line(change cursor)
+                timeout_body = try parse_block(change cursor, terminators: ["case", "else", "end"], opener_line: line, opener_column: column, what: "This `select`")
+                continue
+            end
+            if name.text == "send" and not at_word(cursor, word: "from")
+                const sending = try parse_expression(change cursor)
+                if not at_word(cursor, word: "to")
+                    fail problem(cursor, message: "In a `select`, a send case is written `case send value to channel`.")
+                end
+                advance(change cursor)
+                const channel = try parse_expression(change cursor)
+                try end_line(change cursor)
+                const body = try parse_block(change cursor, terminators: ["case", "else", "end"], opener_line: line, opener_column: column, what: "This `select`")
+                cases.add(tree.SelectCase(name: "", channel: move channel, sending: [move sending], body: move body, line: case_line, column: case_column))
+                continue
+            end
+            if not at_word(cursor, word: "from")
+                fail problem(cursor, message: "In a `select`, a case is written `case name from channel`, `case send value to channel`, or `case timeout after seconds`.")
+            end
+            advance(change cursor)
+            const channel = try parse_expression(change cursor)
+            try end_line(change cursor)
+            const body = try parse_block(change cursor, terminators: ["case", "else", "end"], opener_line: line, opener_column: column, what: "This `select`")
+            cases.add(tree.SelectCase(name: move name.text, channel: move channel, sending: [], body: move body, line: case_line, column: case_column))
+        else if accept(change cursor, symbol: "else")
+            try end_line(change cursor)
+            has_else = true
+            else_body = try parse_block(change cursor, terminators: ["end"], opener_line: line, opener_column: column, what: "This `select`")
+            break
+        else
+            break
+        end
+    end
+    if at_end(cursor)
+        fail ParseError(message: "This `select` is missing its `end`.", line: line, column: column)
+    end
+    if not at(cursor, symbol: "end")
+        fail problem(cursor, message: "Inside `select`, expected `case`, `else` or `end`, but found {describe(cursor)}.")
+    end
+    if cases.is_empty()
+        fail ParseError(message: "A `select` waits for a channel, so it needs at least one `case name from channel`.", line: line, column: column)
+    end
+    if not has_else
+        fail problem(cursor, message: "A `select` ends with an `else` branch, which runs when every channel is closed and nothing more can come. Add one before this `end`, as in:\n    else\n        return")
+    end
+    block_ends(change cursor)
+    advance(change cursor)
+    try end_line(change cursor)
+    return tree.stmt(tree.StmtKind.select_statement(cases: move cases, timeout: move timeout, timeout_body: move timeout_body, else_body: move else_body), line: line, column: column)
+end
+
+// The words of the clauses that may come after this one: `words`, `timeout` for a block with a time limit,
+// and `interrupted`.
+function later_clauses(words: List<Text>, timed: Boolean) returns List<Text>
+    var later = words.copy()
+    if timed
+        later.add("timeout")
+    end
+    later.add("interrupted")
+    return later
+end
+
+// What follows `else`, `stopped` or `timeout` after a `together` or `atomically` block: `return`, `fail`,
+// or a block. `later` are the words of the clauses that may come after it. `line` and `column` are where
+// the word is.
+function parse_leaving(change cursor: Cursor, line: Integer, column: Integer, word: Text, later: List<Text>, after_what: Text) returns tree.Handler fails ParseError
+    if is_kind(cursor, kind: lexer.Kind.newline)
+        advance(change cursor)
+        const body = try parse_block(change cursor, terminators: ["end"], opener_line: line, opener_column: column, what: "This `{word}`")
+        try expect(change cursor, symbol: "end", context: "")
+        return tree.Handler.block(body: move body)
+    end
+    if accept(change cursor, symbol: "return")
+        var value: List<tree.Expr> = []
+        const follows = newline_ahead(cursor, ahead: 1) or keyword_ahead(cursor, ahead: 1, word: "return") or keyword_ahead(cursor, ahead: 1, word: "fail")
+        var ends = at_line_end(cursor)
+        for next in later
+            if at_word(cursor, word: next) and follows
+                ends = true
+            end
+        end
+        if not ends
+            value.add(try parse_expression(change cursor))
+        end
+        return tree.Handler.return_with(value: move value)
+    end
+    if accept(change cursor, symbol: "fail")
+        const failure = try parse_expression(change cursor)
+        return tree.Handler.fail_with(value: move failure)
+    end
+    fail problem(cursor, message: "After {after_what}, `{word}` is followed by `return`, by `fail`, or by a block on the following lines.")
+end
+
+// `function(item) item.price < 10`, or with a body on the following lines, closed by `end`.
+function parse_anonymous_function(change cursor: Cursor) returns tree.Expr fails ParseError
+    const line = line_at(cursor)
+    const column = column_at(cursor)
+    const depth = cursor.tokens[cursor.position].depth
+    try expect(change cursor, symbol: "function", context: "")
+    try expect(change cursor, symbol: "(", context: " to begin the parameters of an anonymous function")
+    var params: List<tree.Param> = []
+    while not at(cursor, symbol: ")")
+        const param = try expect_name(change cursor, what: "a parameter name")
+        if at(cursor, symbol: ":")
+            fail problem(cursor, message: "The parameters of an anonymous function are written without types. They get their types from the function it is passed to.")
+        end
+        params.add(tree.Param(name: move param.text, type: tree.no_type(), mode: "", line: param.line, column: param.column))
+        if not accept(change cursor, symbol: ",")
+            break
+        end
+    end
+    if not at(cursor, symbol: ")")
+        fail problem(cursor, message: "Expected `)` to close the parameters, but found {describe(cursor)}.")
+    end
+    var value: List<tree.Expr> = []
+    if not newline_ahead(cursor, ahead: 1)
+        advance(change cursor)
+        if at(cursor, symbol: "returns") or at(cursor, symbol: "fails")
+            fail problem(cursor, message: "An anonymous function does not say `{content_at(cursor)}`. What it gives back is worked out from its body, and it cannot fail.")
+        end
+        value.add(try parse_expression(change cursor))
+        return node(change cursor, kind: tree.ExprKind.anonymous(params: move params, value: move value, body: []), line: line, column: column)
+    end
+    const outer = cursor.base
+    cursor.base = depth  // its lines end where they end, although inside brackets
+    advance(change cursor)
+    try end_line(change cursor)
+    const body = try parse_block_in(change cursor, terminators: ["end"], opener_line: line, opener_column: column, what: "This anonymous function", in_brackets: true)
+    try expect(change cursor, symbol: "end", context: "")
+    cursor.base = outer
+    settle(change cursor)
+    return node(change cursor, kind: tree.ExprKind.anonymous(params: move params, value: move value, body: move body), line: line, column: column)
+end
+
+function can_be_assigned(target: tree.Expr) returns Boolean
+    match target.kind
+        case name(name, type_arguments)
+            return true
+        case field(inner, name, type_arguments)
+            return true
+        case index(inner, position)
+            return true
+        else
+            return false
+    end
+end
+
+// Reads a `match` whose first word has already been read. `line` and `column` are where it began.
+function parse_match(change cursor: Cursor, line: Integer, column: Integer) returns tree.Stmt fails ParseError
+    const subject = try parse_expression(change cursor)
+    try end_line(change cursor)
+    block_begins(change cursor)
+    var cases: List<tree.MatchCase> = []
+    var has_else = false
+    var else_body: List<tree.Stmt> = []
+    while true
+        skip_newlines(change cursor)
+        if at(cursor, symbol: "case")
+            const case_line = line_at(cursor)
+            const case_column = column_at(cursor)
+            advance(change cursor)
+            const name = try expect_name(change cursor, what: "a case name")
+            var bindings: List<tree.Binding> = []
+            if accept(change cursor, symbol: "(")
+                while not at(cursor, symbol: ")")
+                    const binding = try expect_name(change cursor, what: "a name for this field")
+                    bindings.add(tree.Binding(name: move binding.text, line: binding.line, column: binding.column))
+                    if not accept(change cursor, symbol: ",")
+                        break
+                    end
+                end
+                try expect(change cursor, symbol: ")", context: "")
+            end
+            try end_line(change cursor)
+            const body = try parse_block(change cursor, terminators: ["case", "else", "end"], opener_line: line, opener_column: column, what: "This `match`")
+            cases.add(tree.MatchCase(name: move name.text, bindings: move bindings, body: move body, line: case_line, column: case_column))
+        else if accept(change cursor, symbol: "else")
+            try end_line(change cursor)
+            has_else = true
+            else_body = try parse_block(change cursor, terminators: ["end"], opener_line: line, opener_column: column, what: "This `match`")
+            break
+        else
+            break
+        end
+    end
+    if at_end(cursor)
+        fail ParseError(message: "This `match` is missing its `end`.", line: line, column: column)
+    end
+    if not at(cursor, symbol: "end")
+        fail problem(cursor, message: "Inside `match`, expected `case`, `else` or `end`, but found {describe(cursor)}.")
+    end
+    block_ends(change cursor)
+    advance(change cursor)
+    try end_line(change cursor)
+    return tree.stmt(tree.StmtKind.match_statement(subject: move subject, cases: move cases, has_else: has_else, else_body: move else_body), line: line, column: column)
+end
+
+// ----- expressions, from the loosest-binding form to the tightest -----
+
+function parse_expression(change cursor: Cursor) returns tree.Expr fails ParseError
+    const before = cursor.depth
+    try deeper(change cursor, cost: 10)
+    const read = try expression_itself(change cursor)
+    cursor.depth = before
+    return read
+end
+
+function expression_itself(change cursor: Cursor) returns tree.Expr fails ParseError
+    const subject = try parse_or(change cursor)
+    if not at(cursor, symbol: "else")
+        return subject
+    end
+    const line = line_at(cursor)
+    const column = column_at(cursor)
+    advance(change cursor)
+    if is_kind(cursor, kind: lexer.Kind.newline)
+        advance(change cursor)
+        const body = try parse_block(change cursor, terminators: ["end"], opener_line: line, opener_column: column, what: "This `else`")
+        try expect(change cursor, symbol: "end", context: "")
+        return node(change cursor, kind: tree.ExprKind.else_expression(subject: move subject, handler: tree.Handler.block(body: move body)), line: line, column: column)
+    end
+    if accept(change cursor, symbol: "return")
+        var value: List<tree.Expr> = []
+        if not (at_line_end(cursor) or at_any(cursor, symbols: [")", ",", "]"]))
+            value.add(try parse_expression(change cursor))
+        end
+        return node(change cursor, kind: tree.ExprKind.else_expression(subject: move subject, handler: tree.Handler.return_with(value: move value)), line: line, column: column)
+    end
+    if accept(change cursor, symbol: "fail")
+        const failure = try parse_expression(change cursor)
+        return node(change cursor, kind: tree.ExprKind.else_expression(subject: move subject, handler: tree.Handler.fail_with(value: move failure)), line: line, column: column)
+    end
+    const fallback = try parse_expression(change cursor)
+    return node(change cursor, kind: tree.ExprKind.else_expression(subject: move subject, handler: tree.Handler.fallback(value: move fallback)), line: line, column: column)
+end
+
+function parse_or(change cursor: Cursor) returns tree.Expr fails ParseError
+    var left = try parse_and(change cursor)
+    while at(cursor, symbol: "or")
+        try deeper(change cursor, cost: 1)
+        const line = line_at(cursor)
+        const column = column_at(cursor)
+        advance(change cursor)
+        const right = try parse_and(change cursor)
+        left = node(change cursor, kind: tree.ExprKind.binary(operator: "or", left: move left, right: move right), line: line, column: column)
+    end
+    return left
+end
+
+function parse_and(change cursor: Cursor) returns tree.Expr fails ParseError
+    var left = try parse_not(change cursor)
+    while at(cursor, symbol: "and")
+        try deeper(change cursor, cost: 1)
+        const line = line_at(cursor)
+        const column = column_at(cursor)
+        advance(change cursor)
+        const right = try parse_not(change cursor)
+        left = node(change cursor, kind: tree.ExprKind.binary(operator: "and", left: move left, right: move right), line: line, column: column)
+    end
+    return left
+end
+
+function parse_not(change cursor: Cursor) returns tree.Expr fails ParseError
+    if at(cursor, symbol: "not")
+        try deeper(change cursor, cost: 1)
+        const line = line_at(cursor)
+        const column = column_at(cursor)
+        advance(change cursor)
+        const operand = try parse_not(change cursor)
+        return node(change cursor, kind: tree.ExprKind.unary(operator: "not", operand: move operand), line: line, column: column)
+    end
+    const comparison = try parse_comparison(change cursor)
+    return comparison
+end
+
+function at_comparison(cursor: Cursor) returns Boolean
+    return is_kind(cursor, kind: lexer.Kind.operator) and at_any(cursor, symbols: ["==", "!=", "<", "<=", ">", ">="])
+end
+
+function parse_comparison(change cursor: Cursor) returns tree.Expr fails ParseError
+    const left = try parse_additive(change cursor)
+    if at_word(cursor, word: "is") or at_word(cursor, word: "as")
+        const line = line_at(cursor)
+        const column = column_at(cursor)
+        const cast = content_at(cursor) == "as"
+        advance(change cursor)
+        const target = try parse_type(change cursor)
+        return node(change cursor, kind: tree.ExprKind.type_check(subject: move left, target: move target, cast: cast), line: line, column: column)
+    end
+    if not at_comparison(cursor)
+        return left
+    end
+    const line = line_at(cursor)
+    const column = column_at(cursor)
+    const operator = content_at(cursor)
+    advance(change cursor)
+    const right = try parse_additive(change cursor)
+    if at_comparison(cursor)
+        fail problem(cursor, message: "Comparisons cannot be chained. Join two comparisons with `and`.")
+    end
+    return node(change cursor, kind: tree.ExprKind.binary(operator: move operator, left: move left, right: move right), line: line, column: column)
+end
+
+function parse_additive(change cursor: Cursor) returns tree.Expr fails ParseError
+    var left = try parse_multiplicative(change cursor)
+    while at(cursor, symbol: "+") or at(cursor, symbol: "-")
+        try deeper(change cursor, cost: 1)
+        const line = line_at(cursor)
+        const column = column_at(cursor)
+        const operator = content_at(cursor)
+        advance(change cursor)
+        const right = try parse_multiplicative(change cursor)
+        left = node(change cursor, kind: tree.ExprKind.binary(operator: move operator, left: move left, right: move right), line: line, column: column)
+    end
+    return left
+end
+
+function parse_multiplicative(change cursor: Cursor) returns tree.Expr fails ParseError
+    var left = try parse_unary(change cursor)
+    while at_any(cursor, symbols: ["*", "/", "%"])
+        try deeper(change cursor, cost: 1)
+        const line = line_at(cursor)
+        const column = column_at(cursor)
+        const operator = content_at(cursor)
+        advance(change cursor)
+        const right = try parse_unary(change cursor)
+        left = node(change cursor, kind: tree.ExprKind.binary(operator: move operator, left: move left, right: move right), line: line, column: column)
+    end
+    return left
+end
+
+function parse_unary(change cursor: Cursor) returns tree.Expr fails ParseError
+    const line = line_at(cursor)
+    const column = column_at(cursor)
+    if at(cursor, symbol: "-") or at(cursor, symbol: "move") or at(cursor, symbol: "try")
+        try deeper(change cursor, cost: 1)
+    end
+    if at(cursor, symbol: "-")
+        mark(change cursor, what: "alone")
+        advance(change cursor)
+        const operand = try parse_unary(change cursor)
+        return node(change cursor, kind: tree.ExprKind.unary(operator: "-", operand: move operand), line: line, column: column)
+    end
+    if accept(change cursor, symbol: "move")
+        const operand = try parse_unary(change cursor)
+        return node(change cursor, kind: tree.ExprKind.move_expression(operand: move operand), line: line, column: column)
+    end
+    if accept(change cursor, symbol: "try")
+        const call = try parse_unary(change cursor)
+        return node(change cursor, kind: tree.ExprKind.else_expression(subject: move call, handler: tree.Handler.pass_on), line: line, column: column)
+    end
+    const postfix = try parse_postfix(change cursor)
+    return postfix
+end
+
+// True if the next two tokens are `name :`, which begins a named argument. The name may be a keyword.
+function at_argument_name(cursor: Cursor) returns Boolean
+    if not (is_kind(cursor, kind: lexer.Kind.name) or is_kind(cursor, kind: lexer.Kind.keyword))
+        return false
+    end
+    const next = cursor.tokens[cursor.position + 1]
+    return next.kind == lexer.Kind.operator and next.content == ":"
+end
+
+function parse_postfix(change cursor: Cursor) returns tree.Expr fails ParseError
+    var subject = try parse_primary(change cursor)
+    while true
+        if at(cursor, symbol: ".") or at(cursor, symbol: "(") or at(cursor, symbol: "[")
+            try deeper(change cursor, cost: 1)
+        end
+        if accept(change cursor, symbol: ".")
+            if is_kind(cursor, kind: lexer.Kind.integer)
+                const digits = content_at(cursor)
+                const d_line = line_at(cursor)
+                const d_col = column_at(cursor)
+                advance(change cursor)
+                subject = node(change cursor, kind: tree.ExprKind.field(target: move subject, name: move digits, type_arguments: []), line: d_line, column: d_col)
+            else if is_kind(cursor, kind: lexer.Kind.decimal)
+                const parts = content_at(cursor).split(".")
+                const d_line = line_at(cursor)
+                const d_col = column_at(cursor)
+                advance(change cursor)
+                subject = node(change cursor, kind: tree.ExprKind.field(target: move subject, name: parts[0].copy(), type_arguments: []), line: d_line, column: d_col)
+                subject = node(change cursor, kind: tree.ExprKind.field(target: move subject, name: parts[1].copy(), type_arguments: []), line: d_line, column: d_col + parts[0].length() + 1)
+            else
+                const word = try expect_field_name(change cursor, what: "a field or function name after `.`")
+                const type_arguments = try try_type_arguments(change cursor)
+                subject = node(change cursor, kind: tree.ExprKind.field(target: move subject, name: move word.text, type_arguments: move type_arguments), line: word.line, column: word.column)
+            end
+        else if accept(change cursor, symbol: "(")
+            var arguments: List<tree.Argument> = []
+            while not at(cursor, symbol: ")")
+                const line = line_at(cursor)
+                const column = column_at(cursor)
+                var name = ""
+                if at_argument_name(cursor)
+                    name = content_at(cursor)
+                    advance(change cursor)
+                    advance(change cursor)
+                end
+                var mode = ""
+                if accept(change cursor, symbol: "change")
+                    mode = "change"
+                end
+                const value = try parse_expression(change cursor)
+                arguments.add(tree.Argument(name: move name, mode: move mode, value: move value, line: line, column: column))
+                if not accept(change cursor, symbol: ",")
+                    break
+                end
+            end
+            try expect(change cursor, symbol: ")", context: " to close the argument list")
+            const call_line = subject.line
+            const call_column = subject.column
+            subject = node(change cursor, kind: tree.ExprKind.call(callee: move subject, arguments: move arguments), line: call_line, column: call_column)
+        else if at(cursor, symbol: "[")
+            const line = line_at(cursor)
+            const column = column_at(cursor)
+            advance(change cursor)
+            const position = try parse_expression(change cursor)
+            try expect(change cursor, symbol: "]", context: "")
+            subject = node(change cursor, kind: tree.ExprKind.index(target: move subject, position: move position), line: line, column: column)
+        else
+            break
+        end
+    end
+    return subject
+end
+
+// The pieces of a text literal, with each {...} piece parsed as an expression.
+function parse_text_parts(change cursor: Cursor) returns List<tree.TextPart> fails ParseError
+    var parts: List<tree.TextPart> = []
+    for part in cursor.tokens[cursor.position].parts.copy()
+        if not part.is_code
+            parts.add(tree.TextPart.plain(content: part.content.copy()))
+            continue
+        end
+        if part.content.trim().is_empty()
+            fail ParseError(message: "Empty `\{\}` in text. Write `\\\{` for a literal brace.", line: part.line, column: part.column)
+        end
+        const tokens = lexer.tokenize_from(part.content, first_line: part.line, first_column: part.column, soft: false) else fail ParseError(message: error.message, line: error.line, column: error.column)
+        var inner = Cursor(tokens: move tokens, position: 0, next_id: cursor.next_id, base: 0, shape: no_shape(), body_begun: false, depth: cursor.depth)
+        const value = try parse_expression(change inner)
+        cursor.next_id = inner.next_id
+        skip_newlines(change inner)
+        if not at_end(inner)
+            fail problem(inner, message: "Unexpected {describe(inner)} inside `\{...\}`.")
+        end
+        parts.add(tree.TextPart.code(expr: move value))
+    end
+    return parts
+end
+
+function parse_primary(change cursor: Cursor) returns tree.Expr fails ParseError
+    const line = line_at(cursor)
+    const column = column_at(cursor)
+    if is_kind(cursor, kind: lexer.Kind.integer)
+        const digits = content_at(cursor)
+        advance(change cursor)
+        return node(change cursor, kind: tree.ExprKind.integer(digits: move digits), line: line, column: column)
+    end
+    if is_kind(cursor, kind: lexer.Kind.decimal)
+        const digits = content_at(cursor)
+        advance(change cursor)
+        return node(change cursor, kind: tree.ExprKind.decimal(digits: move digits), line: line, column: column)
+    end
+    if is_kind(cursor, kind: lexer.Kind.text)
+        const parts = try parse_text_parts(change cursor)
+        advance(change cursor)
+        return node(change cursor, kind: tree.ExprKind.text(parts: move parts), line: line, column: column)
+    end
+    if is_kind(cursor, kind: lexer.Kind.name)
+        const name = content_at(cursor)
+        advance(change cursor)
+        const type_arguments = try try_type_arguments(change cursor)
+        return node(change cursor, kind: tree.ExprKind.name(name: move name, type_arguments: move type_arguments), line: line, column: column)
+    end
+    if accept(change cursor, symbol: "true")
+        return node(change cursor, kind: tree.ExprKind.boolean(value: true), line: line, column: column)
+    end
+    if accept(change cursor, symbol: "false")
+        return node(change cursor, kind: tree.ExprKind.boolean(value: false), line: line, column: column)
+    end
+    if accept(change cursor, symbol: "nothing")
+        return node(change cursor, kind: tree.ExprKind.nothing_literal, line: line, column: column)
+    end
+    if accept(change cursor, symbol: "error")
+        return node(change cursor, kind: tree.ExprKind.error_reference, line: line, column: column)
+    end
+    if at(cursor, symbol: "(")
+        mark(change cursor, what: "apart")
+        advance(change cursor)
+        const first = try parse_expression(change cursor)
+        if accept(change cursor, symbol: ",")
+            var arguments: List<tree.Argument> = []
+            arguments.add(tree.Argument(name: "0", mode: "", value: move first, line: line, column: column))
+            var idx = 1
+            while not at(cursor, symbol: ")")
+                const arg_line = line_at(cursor)
+                const arg_col = column_at(cursor)
+                const item = try parse_expression(change cursor)
+                arguments.add(tree.Argument(name: "{idx}", mode: "", value: move item, line: arg_line, column: arg_col))
+                idx = idx + 1
+                if not accept(change cursor, symbol: ",")
+                    break
+                end
+            end
+            try expect(change cursor, symbol: ")", context: " to close the tuple")
+            if arguments.length() < 2
+                fail ParseError(message: "A tuple must have at least two values, such as `(1, \"a\")`.", line: line, column: column)
+            end
+            if arguments.length() > 8
+                fail ParseError(message: "A tuple can have at most 8 values. Use a `record` for larger structures.", line: line, column: column)
+            end
+            const callee = node(change cursor, kind: tree.ExprKind.name(name: "Tuple{arguments.length()}", type_arguments: []), line: line, column: column)
+            return node(change cursor, kind: tree.ExprKind.call(callee: move callee, arguments: move arguments), line: line, column: column)
+        end
+        try expect(change cursor, symbol: ")", context: "")
+        return first
+    end
+    if at(cursor, symbol: "function")
+        const anonymous = try parse_anonymous_function(change cursor)
+        return anonymous
+    end
+    if at(cursor, symbol: "[")
+        mark(change cursor, what: "apart")
+        advance(change cursor)
+        if accept(change cursor, symbol: ":")
+            try expect(change cursor, symbol: "]", context: "")
+            return node(change cursor, kind: tree.ExprKind.map(pairs: []), line: line, column: column)
+        end
+        var items: List<tree.Expr> = []
+        var pairs: List<tree.Pair> = []
+        while not at(cursor, symbol: "]")
+            const item = try parse_expression(change cursor)
+            if accept(change cursor, symbol: ":")
+                const value = try parse_expression(change cursor)
+                pairs.add(tree.Pair(key: move item, value: move value))
+            else
+                items.add(move item)
+            end
+            if not accept(change cursor, symbol: ",")
+                break
+            end
+        end
+        try expect(change cursor, symbol: "]", context: " to close the list")
+        if not pairs.is_empty() and not items.is_empty()
+            fail ParseError(message: "A list cannot mix plain items with `key: value` pairs.", line: line, column: column)
+        end
+        if not pairs.is_empty()
+            return node(change cursor, kind: tree.ExprKind.map(pairs: move pairs), line: line, column: column)
+        end
+        return node(change cursor, kind: tree.ExprKind.list(items: move items), line: line, column: column)
+    end
+    fail problem(cursor, message: "Expected a value, but found {describe(cursor)}.")
+end

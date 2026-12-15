@@ -1,0 +1,717 @@
+// `primer doc`: what a module offers, as a page of Markdown.
+//
+// A page is made from what is in the program and from nothing else: the comment above each declaration,
+// its signature with the effects it uses and the failure it can end with, and its `example` lines, which
+// `primer test` checks. So a page cannot say something else than the program does.
+//
+// The program is first put in the layout of Primer (`format.formatted`), which never moves a word to
+// another line. After that a declaration begins at the left edge and ends with an `end` there, and the
+// lines the parser names are the lines of the text.
+module document
+
+import format
+import parser
+import tree
+
+// The page of one module.
+public record Page
+    name: Text     // the module's name
+    summary: Text  // the first line of what its comment says
+    text: Text     // the page, in Markdown, with a line end after its last line
+end
+
+// A record, variant or interface of the module.
+record Kind
+    name: Text
+    what: Text  // "record", "secret record", "variant" or "interface"
+    line: Integer
+end
+
+function is_comment(line: Text) returns Boolean
+    return line.trim().starts_with("//")
+end
+
+// What a comment line says: the line without its `//` and the space after it.
+function said_by(line: Text) returns Text
+    example said_by("    // The last part.") == "The last part."
+    example said_by("//     a sample") == "    a sample"
+    example said_by("//") == ""
+
+    const whole = line.trim()
+    var start = 0
+    while start < whole.length() and whole.slice(start, length: 1) == "/"
+        start = start + 1
+    end
+    if start < whole.length() and whole.slice(start, length: 1) == " "
+        start = start + 1
+    end
+    return whole.slice(start, length: whole.length() - start)
+end
+
+// How many backticks there are in a row from `position` on.
+function backticks_at(characters: List<Text>, position: Integer) returns Integer
+    var count = 0
+    while position + count < characters.length() and characters[position + count] == "`"
+        count = count + 1
+    end
+    return count
+end
+
+// Where the next row of exactly `count` backticks begins after `position`, or -1.
+function closing_at(characters: List<Text>, position: Integer, count: Integer) returns Integer
+    var at = position
+    while at < characters.length()
+        const found = backticks_at(characters, position: at)
+        if found == count
+            return at
+        end
+        if found == 0
+            at = at + 1
+        else
+            at = at + found
+        end
+    end
+    return -1
+end
+
+// A line of a comment as Markdown shows it: as the words it is. A comment is text, with code between
+// `backticks`. So what Markdown would take for something else is written with a `\` before it: a `<`,
+// which would begin a tag and take `List<Text>` away, a `[`, which would begin a link, a `\`, a `#`
+// that would make the line a heading, and a row of signs that would begin a block of code or underline
+// the line before. Code between backticks stays as it is, and only if the backticks are closed.
+function for_markdown(line: Text) returns Text
+    example for_markdown("a List<Text> and `List<Text>`") == "a List\\<Text> and `List<Text>`"
+    example for_markdown("see [here](javascript:x)") == "see \\[here](javascript:x)"
+    example for_markdown("# not a heading") == "\\# not a heading"
+    example for_markdown("an open ` and <b>") == "an open \\` and \\<b>"
+    example for_markdown("``` <b>`") == "\\`\\`\\` \\<b>\\`"
+    example for_markdown("---") == "\\---"
+    example for_markdown("- one of a list") == "- one of a list"
+
+    const characters = line.characters()
+    var written: List<Text> = []
+    var position = 0
+    while position < characters.length() and characters[position] == " "
+        written.add(" ")
+        position = position + 1
+    end
+    if position < characters.length()
+        const first = characters[position]
+        const rest = line.trim()
+        const underline = rest.replace("=", with: "").is_empty() or rest.replace("-", with: "").is_empty()
+        if first == "#" or first == "~" or underline
+            written.add("\\")
+        end
+    end
+    while position < characters.length()
+        const character = characters[position]
+        if character == "`"
+            const count = backticks_at(characters, position: position)
+            const close = closing_at(characters, position: position + count, count: count)
+            if close < 0
+                for one in range(1, to: count)
+                    written.add("\\`")
+                end
+                position = position + count
+            else
+                written.add(characters.slice(position, length: close + count - position).join(""))
+                position = close + count
+            end
+            continue
+        end
+        if character == "<" or character == "[" or character == "\\"
+            written.add("\\")
+        end
+        written.add(character.copy())
+        position = position + 1
+    end
+    return written.join("")
+end
+
+// A fence for a block of code: three backticks, or more if the code has that many in a row itself.
+function fence_for(code: List<Text>) returns Text
+    example fence_for(["a = 1"]) == "```"
+    example fence_for(["const t = \"```` four\""]) == "`````"
+
+    var longest = 2
+    for line in code
+        const characters = line.characters()
+        var position = 0
+        while position < characters.length()
+            const count = backticks_at(characters, position: position)
+            if count > longest
+                longest = count
+            end
+            if count == 0
+                position = position + 1
+            else
+                position = position + count
+            end
+        end
+    end
+    var fence = ""
+    for one in range(0, to: longest)
+        fence = fence + "`"
+    end
+    return fence
+end
+
+// What a comment says, as lines of Markdown. The lines that are indented by four spaces are a sample
+// of code: they are written as a block of code between fences, whatever stands before them.
+function as_markdown(said: List<Text>) returns List<Text>
+    example as_markdown(["Adds.", "    add(1, b: 2)", "to it"]) == ["Adds.", "", "```", "add(1, b: 2)", "```", "", "to it"]
+    example as_markdown(["a <b>"]) == ["a \\<b>"]
+    example as_markdown(["    one", "", "    two", "", "after"]) == ["```", "one", "", "two", "```", "", "after"]
+
+    var written: List<Text> = []
+    var sample: List<Text> = []
+    var blanks = 0  // the empty lines since the last line of the sample: they are in it if it goes on
+    for line in said
+        if line.starts_with("    ")
+            for one in range(1, to: blanks)
+                sample.add("")
+            end
+            blanks = 0
+            sample.add(line.slice(4, length: line.length() - 4))
+            continue
+        end
+        if not sample.is_empty() and line.is_empty()
+            blanks = blanks + 1
+            continue
+        end
+        if not sample.is_empty()
+            add_sample(change written, sample: sample)
+            sample = []
+            blanks = 0
+            written.add("")
+        end
+        written.add(for_markdown(line))
+    end
+    if not sample.is_empty()
+        add_sample(change written, sample: sample)
+    end
+    return written
+end
+
+function add_sample(change written: List<Text>, sample: List<Text>)
+    if not written.is_empty() and not (written.last() else "").is_empty()
+        written.add("")
+    end
+    const fence = fence_for(sample)
+    written.add(fence.copy())
+    for line in sample
+        written.add(line.copy())
+    end
+    written.add(fence.copy())
+end
+
+// What the comment lines directly above line number `line` say, as lines of Markdown.
+public function comment_above(lines: List<Text>, line: Integer) returns List<Text>
+    var first = line - 1  // as a position in `lines`, the line itself
+    while first > 0 and is_comment(lines[first - 1])
+        first = first - 1
+    end
+    var said: List<Text> = []
+    for position in range(first, to: line - 2)
+        said.add(said_by(lines[position]))
+    end
+    return as_markdown(said)
+end
+
+// The number of the first line after line `from` that is `end` at the left edge.
+function end_after(lines: List<Text>, from: Integer) returns Integer
+    var line = from + 1
+    while line <= lines.length() and lines[line - 1] != "end"
+        line = line + 1
+    end
+    return line
+end
+
+// The lines numbered `from` up to, but not including, `to`, without the empty lines and comments
+// at their end and without `indent` characters at the start of each.
+function lines_between(lines: List<Text>, from: Integer, to: Integer, indent: Integer) returns List<Text>
+    var last = to - 1
+    while last >= from and (lines[last - 1].trim().is_empty() or is_comment(lines[last - 1]))
+        last = last - 1
+    end
+    var found: List<Text> = []
+    for number in range(from, to: last)
+        const line = lines[number - 1]
+        if line.length() >= indent and line.slice(0, length: indent).trim().is_empty()
+            found.add(line.slice(indent, length: line.length() - indent))
+        else
+            found.add(line.trim())
+        end
+    end
+    return found
+end
+
+// Adds lines as a block of code.
+function add_code(change page: List<Text>, code: List<Text>)
+    const fence = fence_for(code)
+    page.add(fence.copy())
+    for line in code
+        page.add(line.copy())
+    end
+    page.add(fence.copy())
+    page.add("")
+end
+
+// Adds what a comment says, if it says anything.
+function add_said(change page: List<Text>, said: List<Text>)
+    if said.is_empty()
+        return
+    end
+    for line in said
+        page.add(line.copy())
+    end
+    page.add("")
+end
+
+// The type a function is called on with a dot, or an empty text: `Store` for `function get(self: Store, ...)`.
+function receiver_of(declared: tree.FunctionDecl) returns Text
+    if const first = declared.params.first()
+        if first.name == "self"
+            return first.type.name.copy()
+        end
+    end
+    return ""
+end
+
+// How many more brackets a line opens than it closes. What is inside a text or a comment does not count.
+function opened_by(line: Text) returns Integer
+    example opened_by("price_of(") == 1
+    example opened_by(") returns Integer") == -1
+    example opened_by("f(\"(\", ')') // (") == 0
+
+    var depth = 0
+    var quote = ""  // what the text that is being read began with, or empty outside a text
+    var escaped = false
+    var before = ""
+    for character in line.characters()
+        if not quote.is_empty()
+            if escaped
+                escaped = false
+            else if character == "\\"
+                escaped = true
+            else if character == quote
+                quote = ""
+            end
+        else if character == "\"" or character == "'"
+            quote = character.copy()
+        else if character == "/" and before == "/"
+            return depth
+        else if character == "(" or character == "["
+            depth = depth + 1
+        else if character == ")" or character == "]"
+            depth = depth - 1
+        end
+        before = character.copy()
+    end
+    return depth
+end
+
+// How far a line is indented.
+public function indent_of(line: Text) returns Integer
+    var count = 0
+    while count < line.length() and line.slice(count, length: 1) == " "
+        count = count + 1
+    end
+    return count
+end
+
+// Adds a function: its signature with the `where` and `uses` lines as they are written, what the
+// comment above it says, and its examples.
+//
+// In the layout, the signature ends on the line that closes its brackets. The lines after it belong to
+// the top of the function as long as they begin with `where`, `uses` or `example`, or go on with what
+// such a line began: inside its brackets, or deeper than it.
+function add_function(change page: List<Text>, lines: List<Text>, declared: tree.FunctionDecl, heading: Text)
+    var header: List<Text> = []
+    var examples: List<Text> = []
+    var number = declared.line
+    var depth = 0
+    while number <= lines.length()
+        header.add(lines[number - 1].copy())
+        depth = depth + opened_by(lines[number - 1])
+        number = number + 1
+        if depth <= 0
+            break
+        end
+    end
+    var in_example = false
+    depth = 0
+    while number <= lines.length() and lines[number - 1] != "end"
+        const line = lines[number - 1]
+        const said = line.trim()
+        number = number + 1
+        const goes_on = depth > 0 or indent_of(line) > 4
+        if said.is_empty() or (is_comment(line) and not goes_on)
+            continue
+        end
+        if not goes_on and said.starts_with("example ")
+            in_example = true
+            depth = opened_by(said)
+            examples.add(said.slice(8, length: said.length() - 8))
+        else if not goes_on and not in_example and (said.starts_with("where ") or said.starts_with("uses "))
+            header.add(line.copy())
+        else if goes_on and in_example
+            depth = depth + opened_by(said)
+            examples.add(line.slice(4, length: line.length() - 4))
+        else if goes_on
+            header.add(line.copy())
+        else
+            break
+        end
+    end
+    page.add("{heading} `{declared.name}`")
+    page.add("")
+    add_code(change page, code: header)
+    add_said(change page, said: comment_above(lines, line: declared.line))
+    if not examples.is_empty()
+        page.add("Examples:")
+        page.add("")
+        add_code(change page, code: examples)
+    end
+end
+
+// The names in backticks with commas between them.
+function named(names: List<Text>) returns Text
+    example named(["a", "b"]) == "`a`, `b`"
+    return names.map(function(name) "`{name}`").join(", ")
+end
+
+// The effects that the functions of the module use, each once, in the order of the alphabet.
+function effects_of(program: tree.Program) returns List<Text>
+    var found: List<Text> = []
+    for declared in program.functions
+        for effect in declared.uses
+            if not found.contains(effect.name)
+                found.add(effect.name.copy())
+            end
+        end
+        for scope in declared.scopes
+            if not found.contains(scope.effect)
+                found.add(scope.effect.copy())
+            end
+        end
+    end
+    return found.sort()
+end
+
+// The module with only what it offers other modules: what is written `public`. The rest is for the module
+// itself, so its page leaves it out.
+function only_public(move program: tree.Program) returns tree.Program
+    var records: List<tree.RecordDecl> = []
+    for one in program.records
+        if one.public
+            records.add(one.copy())
+        end
+    end
+    var variants: List<tree.VariantDecl> = []
+    for one in program.variants
+        if one.public
+            variants.add(one.copy())
+        end
+    end
+    var interfaces: List<tree.InterfaceDecl> = []
+    for one in program.interfaces
+        if one.public
+            interfaces.add(one.copy())
+        end
+    end
+    var functions: List<tree.FunctionDecl> = []
+    for one in program.functions
+        if one.public
+            functions.add(one.copy())
+        end
+    end
+    return tree.Program(name: program.name.copy(), imports: program.imports.copy(), records: move records, variants: move variants, functions: move functions, interfaces: move interfaces, line: program.line, column: program.column)
+end
+
+// A line of the module as its page shows it: without `public`, which everything on the page is.
+function without_public(line: Text) returns Text
+    example without_public("public function f()") == "function f()"
+    example without_public("    public = 1") == "    public = 1"
+    if line.starts_with("public ")
+        return line.slice(7, length: line.length() - 7)
+    end
+    return line.copy()
+end
+
+// The page of the module whose text is `source`. Fails if the text is not a well-formed module.
+public function page_of(source: Text) returns Page fails parser.ParseError
+    const laid = try format.formatted(source)
+    const program = only_public(try parser.parse(laid))
+    const lines = laid.lines().map(function(line) without_public(line))
+
+    var kinds: List<Kind> = []
+    for declared in program.records
+        var what = "record"
+        if declared.secret
+            what = "secret record"
+        end
+        kinds.add(Kind(name: declared.name.copy(), what: move what, line: declared.line))
+    end
+    for declared in program.variants
+        kinds.add(Kind(name: declared.name.copy(), what: "variant", line: declared.line))
+    end
+    for declared in program.interfaces
+        kinds.add(Kind(name: declared.name.copy(), what: "interface", line: declared.line))
+    end
+    kinds = kinds.sort_by(function(kind) kind.line)
+    const type_names = kinds.map(function(kind) kind.name.copy())
+    var alone: List<Text> = []  // the functions that are not called on a type of this module
+    for declared in program.functions
+        if not type_names.contains(receiver_of(declared))
+            alone.add(declared.name.copy())
+        end
+    end
+
+    // the top of the page: the comment above `module`, and what the module has
+    var said: List<Text> = []
+    for number in range(1, to: program.line - 1)
+        if is_comment(lines[number - 1])
+            said.add(said_by(lines[number - 1]))
+        else if not said.is_empty() and not (said.last() else "").is_empty()
+            said.add("")
+        end
+    end
+    while not said.is_empty() and (said.last() else "").is_empty()
+        said.remove_at(said.length() - 1)
+    end
+    var summary = ""
+    if const first = said.find(function(line) not line.trim().is_empty())
+        summary = for_markdown(first.trim())
+    end
+    var page = ["# Module `{program.name}`", ""]
+    add_said(change page, said: as_markdown(said))
+    const effects = effects_of(program)
+    if effects.is_empty()
+        page.add("Its functions use no effects.")
+    else
+        page.add("Its functions use {named(effects)}.")
+    end
+    page.add("")
+    if not type_names.is_empty()
+        page.add("Types: {named(type_names)}")
+        page.add("")
+    end
+    if not alone.is_empty()
+        page.add("Functions: {named(alone)}")
+        page.add("")
+    end
+
+    if not kinds.is_empty()
+        page.add("## Types")
+        page.add("")
+    end
+    for kind in kinds
+        page.add("### {kind.what} `{kind.name}`")
+        page.add("")
+        add_code(change page, code: lines_between(lines, from: kind.line, to: end_after(lines, from: kind.line) + 1, indent: 0))
+        add_said(change page, said: comment_above(lines, line: kind.line))
+        for declared in program.functions
+            if receiver_of(declared) == kind.name
+                add_function(change page, lines: lines, declared: declared, heading: "####")
+            end
+        end
+    end
+    if not alone.is_empty()
+        page.add("## Functions")
+        page.add("")
+    end
+    for declared in program.functions
+        if not type_names.contains(receiver_of(declared))
+            add_function(change page, lines: lines, declared: declared, heading: "###")
+        end
+    end
+    while (page.last() else "x").is_empty()
+        page.remove_at(page.length() - 1)
+    end
+    page.add("")
+    return Page(name: program.name.copy(), summary: move summary, text: page.join("\n"))
+end
+
+// The page that lists the pages of a folder, each with the first line of what it says.
+public function index_of(pages: List<Page>) returns Text
+    var lines = ["# Modules", ""]
+    for page in pages.sort_by(function(page) page.name.copy())
+        if page.summary.is_empty()
+            lines.add("- [`{page.name}`]({page.name}.md)")
+        else
+            lines.add("- [`{page.name}`]({page.name}.md): {page.summary}")
+        end
+    end
+    lines.add("")
+    return lines.join("\n")
+end
+
+// ----- HTML documentation with cross-linked pages -----
+
+function html_escape(text: Text) returns Text
+    return text.replace("&", with: "&amp;").replace("<", with: "&lt;").replace(">", with: "&gt;").replace("\"", with: "&quot;")
+end
+
+// Renders inline Markdown (backtick code spans and unescaped backslashes) into safe HTML.
+function html_inline(line: Text) returns Text
+    const chars = line.characters()
+    var out: List<Text> = []
+    var pos = 0
+    while pos < chars.length()
+        const ch = chars[pos]
+        if ch == "\\" and pos + 1 < chars.length()
+            const next = chars[pos + 1]
+            if ["<", "[", "\\", "`", "#", "~", "-", "="].contains(next)
+                out.add(html_escape(next))
+                pos = pos + 2
+                continue
+            end
+        end
+        if ch == "`"
+            const count = backticks_at(chars, position: pos)
+            const close = closing_at(chars, position: pos + count, count: count)
+            if close >= 0
+                const inner = chars.slice(pos + count, length: close - (pos + count)).join("")
+                out.add("<code>{html_escape(inner)}</code>")
+                pos = close + count
+                continue
+            end
+        end
+        out.add(html_escape(ch))
+        pos = pos + 1
+    end
+    return out.join("")
+end
+
+function anchor_id(text: Text) returns Text
+    var out: List<Text> = []
+    for ch in text.to_lower().characters()
+        if ch.is_letter() or ch.is_digit() or ch == "_" or ch == "-"
+            out.add(ch.copy())
+        else if ch == " " or ch == "."
+            out.add("-")
+        end
+    end
+    return out.join("")
+end
+
+function html_shell(title: Text, nav: Text, body: Text) returns Text
+    const style = "body\{font-family:system-ui,-apple-system,sans-serif;margin:0;color:#1f2937;background:#fff;line-height:1.6\}.layout\{display:flex;min-height:100vh\}nav\{width:240px;flex:0 0 240px;background:#f8fafc;border-right:1px solid #e2e8f0;padding:1.5rem 1rem\}nav h2\{font-size:0.9rem;text-transform:uppercase;letter-spacing:0.05em;color:#64748b;margin:0 0 0.75rem\}nav ul\{list-style:none;padding:0;margin:0\}nav li\{margin:0.3rem 0\}nav a\{color:#0f172a;text-decoration:none;font-family:ui-monospace,monospace;font-size:0.9rem\}nav a:hover,nav a.active\{color:#2563eb;font-weight:600\}main\{flex:1;max-width:860px;padding:2rem 2.5rem\}h1,h2,h3,h4\{color:#0f172a;margin-top:1.75rem\}h1\{margin-top:0;border-bottom:1px solid #e2e8f0;padding-bottom:0.5rem\}pre\{background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:0.9rem 1rem;overflow-x:auto\}code\{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:0.9em\}p code,li code,h1 code,h3 code,h4 code\{background:#f1f5f9;padding:0.1rem 0.35rem;border-radius:4px\}a\{color:#2563eb;text-decoration:none\}a:hover\{text-decoration:underline\}"
+    return "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>{html_escape(title)}</title>\n<style>{style}</style>\n</head>\n<body>\n<div class=\"layout\">\n<nav>\n{nav}</nav>\n<main>\n{body}</main>\n</div>\n</body>\n</html>\n"
+end
+
+function html_nav(all_pages: List<Page>, current: Text) returns Text
+    var lines = ["<h2>Modules</h2>", "<ul>"]
+    if current.is_empty()
+        lines.add("<li><a class=\"active\" href=\"index.html\">All Modules</a></li>")
+    else
+        lines.add("<li><a href=\"index.html\">All Modules</a></li>")
+    end
+    for p in all_pages.sort_by(function(p) p.name.copy())
+        const escaped = html_escape(p.name)
+        if p.name == current
+            lines.add("<li><a class=\"active\" href=\"{escaped}.html\">{escaped}</a></li>")
+        else
+            lines.add("<li><a href=\"{escaped}.html\">{escaped}</a></li>")
+        end
+    end
+    lines.add("</ul>")
+    return lines.join("\n") + "\n"
+end
+
+// Converts a generated Markdown page into a cross-linked HTML page.
+public function html_of(page: Page, all_pages: List<Page>) returns Text
+    const md_lines = page.text.lines()
+    var body: List<Text> = []
+    var in_code = false
+    var fence = ""
+    var code_buf: List<Text> = []
+    var in_list = false
+    for line in md_lines
+        if in_code
+            if line == fence
+                body.add("<pre><code>{html_escape(code_buf.join("\n"))}</code></pre>")
+                code_buf = []
+                in_code = false
+                fence = ""
+            else
+                code_buf.add(line.copy())
+            end
+            continue
+        end
+        if line.starts_with("```")
+            if in_list
+                body.add("</ul>")
+                in_list = false
+            end
+            in_code = true
+            fence = line.copy()
+            code_buf = []
+            continue
+        end
+        if line.trim().is_empty()
+            if in_list
+                body.add("</ul>")
+                in_list = false
+            end
+            continue
+        end
+        if line.starts_with("#### ")
+            const title = line.slice(5, length: line.length() - 5)
+            body.add("<h4 id=\"{anchor_id(title)}\">{html_inline(title)}</h4>")
+        else if line.starts_with("### ")
+            const title = line.slice(4, length: line.length() - 4)
+            body.add("<h3 id=\"{anchor_id(title)}\">{html_inline(title)}</h3>")
+        else if line.starts_with("## ")
+            const title = line.slice(3, length: line.length() - 3)
+            body.add("<h2 id=\"{anchor_id(title)}\">{html_inline(title)}</h2>")
+        else if line.starts_with("# ")
+            const title = line.slice(2, length: line.length() - 2)
+            body.add("<h1>{html_inline(title)}</h1>")
+        else if line.starts_with("- ")
+            if not in_list
+                body.add("<ul>")
+                in_list = true
+            end
+            body.add("<li>{html_inline(line.slice(2, length: line.length() - 2))}</li>")
+        else if line.starts_with("Types: ")
+            const raw = line.slice(7, length: line.length() - 7)
+            var links: List<Text> = []
+            for item in raw.split(", ")
+                const name = item.replace("`", with: "").trim()
+                links.add("<a href=\"#record-{anchor_id(name)}\"><code>{html_escape(name)}</code></a>")
+            end
+            body.add("<p>Types: {links.join(", ")}</p>")
+        else if line.starts_with("Functions: ")
+            const raw = line.slice(11, length: line.length() - 11)
+            var links: List<Text> = []
+            for item in raw.split(", ")
+                const name = item.replace("`", with: "").trim()
+                links.add("<a href=\"#{anchor_id(name)}\"><code>{html_escape(name)}</code></a>")
+            end
+            body.add("<p>Functions: {links.join(", ")}</p>")
+        else
+            body.add("<p>{html_inline(line)}</p>")
+        end
+    end
+    if in_list
+        body.add("</ul>")
+    end
+    return html_shell("Module {page.name}", nav: html_nav(all_pages, current: page.name), body: body.join("\n") + "\n")
+end
+
+// The HTML index page linking to every module page.
+public function html_index_of(pages: List<Page>) returns Text
+    var body = ["<h1>Modules</h1>", "<ul>"]
+    for page in pages.sort_by(function(page) page.name.copy())
+        const escaped = html_escape(page.name)
+        if page.summary.is_empty()
+            body.add("<li><a href=\"{escaped}.html\"><code>{escaped}</code></a></li>")
+        else
+            body.add("<li><a href=\"{escaped}.html\"><code>{escaped}</code></a>: {html_inline(page.summary)}</li>")
+        end
+    end
+    body.add("</ul>")
+    return html_shell("Modules", nav: html_nav(pages, current: ""), body: body.join("\n") + "\n")
+end

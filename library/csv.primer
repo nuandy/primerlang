@@ -1,0 +1,270 @@
+// Spreadsheet-style data: rows of fields with commas between them, as RFC 4180 has it and as
+// spreadsheets save it.
+//
+//     import primer.csv
+//
+//     const rows = try csv.parse("name,price\ntea,3.50\n\"milk, oat\",4\n")
+//     rows[2][0]                          // "milk, oat"
+//     const orders = try csv.records(text)  // each row a map from the names in the first row
+//     orders[0].get("price")              // "3.50"
+//     csv.write([["name", "note"], ["tea", "says \"hi\""]])  // "name,note\ntea,\"says \"\"hi\"\"\"\n"
+//
+// A field is written in quotes when it holds the separator, a quote or a line end, and a quote inside
+// it is written twice. Lines may end with "\n", "\r\n" or "\r"; `write` ends each with "\n". The mark that
+// some spreadsheets put at the start of UTF-8 (U+FEFF) is left out when a text is read. Every field is
+// text: `"3.50".to_decimal()` and the like make numbers of them.
+//
+// `parse_separated`, `records_separated` and `write_separated` take another separator, such as ";",
+// which spreadsheets use where a comma is written in numbers, or "\t".
+module csv
+
+public record CsvError
+    message: Text  // says where in the text the trouble is
+end
+
+// The rows of the text, each a list of its fields. A row may have as many fields as it likes; an empty
+// line is a row of one empty field. A line end after the last row does not make another.
+public function parse(text: Text) returns List<List<Text>> fails CsvError
+    example (parse("a,b\n1,2\n") else []) == [["a", "b"], ["1", "2"]]
+    example (parse("\"x, y\",\"say \"\"hi\"\"\"\r\n") else []) == [["x, y", "say \"hi\""]]
+    example (parse("\"two\nlines\",z") else []) == [["two\nlines", "z"]]
+    example (parse("a,,\n\nb") else []) == [["a", "", ""], [""], ["b"]]
+    example (parse("") else [["x"]]).is_empty()
+    return try parse_separated(text, by: ",")
+end
+
+// `parse` with another separator than a comma: one character, not a quote or a line end.
+public function parse_separated(text: Text, by: Text) returns List<List<Text>> fails CsvError
+    example (parse_separated("a;b\n1,5;2", by: ";") else []) == [["a", "b"], ["1,5", "2"]]
+    example (parse_separated("a\tb", by: "\t") else []) == [["a", "b"]]
+    return (try read(text, by: by)).rows
+end
+
+// The rows after the first, each a map from the names in the first row to its fields, in the order of
+// the first row. Every row must have as many fields as the first, and no name may be there twice. Empty
+// lines are passed over.
+public function records(text: Text) returns List<Map<Text, Text>> fails CsvError
+    example (records("name,price\ntea,3.50\n\nmilk,4\n") else []) == [["name": "tea", "price": "3.50"], ["name": "milk", "price": "4"]]
+    example trouble_of_records("name,price\ntea\n") == "Line 2 has 1 field(s), but line 1, which names them, has 2."
+    example trouble_of_records("name,name\n") == "The name `name` is in line 1 twice."
+    return try records_separated(text, by: ",")
+end
+
+// `records` with another separator than a comma.
+public function records_separated(text: Text, by: Text) returns List<Map<Text, Text>> fails CsvError
+    const read_text = try read(text, by: by)
+    var found: List<Map<Text, Text>> = []
+    if read_text.rows.is_empty()
+        return found
+    end
+    const names = read_text.rows[0]
+    for position, name in names
+        if names.slice(0, length: position).contains(name)
+            fail CsvError(message: "The name `{name}` is in line {read_text.lines[0]} twice.")
+        end
+    end
+    for index in range(1, to: read_text.rows.length() - 1)
+        const row = read_text.rows[index]
+        if row == [""] and names.length() != 1
+            continue
+        end
+        if row.length() != names.length()
+            fail CsvError(message: "Line {read_text.lines[index]} has {row.length()} field(s), but line {read_text.lines[0]}, which names them, has {names.length()}.")
+        end
+        var one: Map<Text, Text> = [:]
+        for position, name in names
+            one.set(name.copy(), value: row[position].copy())
+        end
+        found.add(move one)
+    end
+    return found
+end
+
+// The rows as text, a line for each, ended with "\n".
+public function write(rows: List<List<Text>>) returns Text
+    example write([["a", "b"], ["1", "2"]]) == "a,b\n1,2\n"
+    example write([["x, y", "say \"hi\"", "two\nlines", ""]]) == "\"x, y\",\"say \"\"hi\"\"\",\"two\nlines\",\n"
+    example write([]) == ""
+    return write_separated(rows, by: ",") else ""
+end
+
+// `write` with another separator than a comma.
+public function write_separated(rows: List<List<Text>>, by: Text) returns Text fails CsvError
+    example (write_separated([["a", "1;5"]], by: ";") else "") == "a;\"1;5\"\n"
+    const problem = separator_problem(by)
+    if not problem.is_empty()
+        fail CsvError(message: problem.copy())
+    end
+    var lines: List<Text> = []
+    for row in rows
+        var fields: List<Text> = []
+        for field in row
+            fields.add(quoted(field, by: by))
+        end
+        lines.add(fields.join(by))
+        lines.add("\n")
+    end
+    return lines.join("")
+end
+
+// ----- reading -----
+
+// The rows that were read, and the line each begins on.
+record Read
+    rows: List<List<Text>>
+    lines: List<Integer>
+end
+
+// What is wrong with this separator, or empty text if it can be one: one character of one byte, and not
+// a quote or a line end.
+function separator_problem(by: Text) returns Text
+    example separator_problem(";") == ""
+    example separator_problem("\"") == "The separator is one character, and not a quote or a line end, but this is `\"`."
+    if by.to_bytes().length() != 1 or by == "\"" or by == "\n" or by == "\r"
+        return "The separator is one character, and not a quote or a line end, but this is `{by}`."
+    end
+    return ""
+end
+
+function quoted(field: Text, by: Text) returns Text
+    if field.contains(by) or field.contains("\"") or field.contains("\n") or field.contains("\r")
+        return "\"{field.replace("\"", with: "\"\"")}\""
+    end
+    return field.copy()
+end
+
+function trouble_of_records(text: Text) returns Text
+    const found = records(text) else return error.message.copy()
+    return ""
+end
+
+function trouble(text: Text) returns Text
+    example trouble("a,\"b\"c") == "After the quote that closes a field, expected `,` or the end of the line, but found `c` (line 1, column 6)."
+    example trouble("a,b\"c\n") == "A quote inside a field that does not begin with one (line 1, column 4). Put the field in quotes, and write the quote twice."
+    example trouble("a\n\"open,\nb") == "The quote that begins a field in line 2, column 1 is never closed."
+    const found = parse(text) else return error.message.copy()
+    return ""
+end
+
+// Where the byte at `position` is: its line, and its character in that line, counting from 1.
+function place(data: Bytes, position: Integer) returns Text
+    var line = 1
+    var column = 1
+    var index = 0
+    while index < position and index < data.length()
+        if data[index] == 10 or (data[index] == 13 and not (index + 1 < data.length() and data[index + 1] == 10))
+            line = line + 1
+            column = 1
+        else if data[index] != 13 and data[index].bit_and(0xC0) != 0x80  // a byte that begins a character
+            column = column + 1
+        end
+        index = index + 1
+    end
+    return "line {line}, column {column}"
+end
+
+// The character that begins at `position`, as it is shown in a message.
+function shown_at(data: Bytes, position: Integer) returns Text
+    var length = 1
+    while position + length < data.length() and data[position + length].bit_and(0xC0) == 0x80
+        length = length + 1
+    end
+    return "`{data.slice(position, length: length).to_text() else "?"}`"
+end
+
+function piece(data: Bytes, from: Integer, to: Integer) returns Text
+    if to <= from
+        return ""
+    end
+    return data.slice(from, length: to - from).to_text() else ""
+end
+
+function read(text: Text, by: Text) returns Read fails CsvError
+    const problem = separator_problem(by)
+    if not problem.is_empty()
+        fail CsvError(message: problem.copy())
+    end
+    const separator = by.to_bytes()[0]
+    const data = text.to_bytes()
+    const length = data.length()
+    var found = Read(rows: [], lines: [])
+    var position = 0
+    if length >= 3 and data[0] == 0xEF and data[1] == 0xBB and data[2] == 0xBF  // U+FEFF
+        position = 3
+    end
+    var line = 1
+    var row: List<Text> = []
+    var row_line = 1
+    while position < length
+        // one field
+        var field = ""
+        if data[position] == 34
+            const opened = position
+            position = position + 1
+            var parts: List<Text> = []
+            var start = position
+            var closed = false
+            while position < length
+                if data[position] == 34
+                    parts.add(piece(data, from: start, to: position))
+                    if position + 1 < length and data[position + 1] == 34  // a quote written twice
+                        parts.add("\"")
+                        position = position + 2
+                        start = position
+                    else
+                        position = position + 1
+                        closed = true
+                        break
+                    end
+                else
+                    if data[position] == 10 or (data[position] == 13 and not (position + 1 < length and data[position + 1] == 10))
+                        line = line + 1
+                    end
+                    position = position + 1
+                end
+            end
+            if not closed
+                fail CsvError(message: "The quote that begins a field in {place(data, position: opened)} is never closed.")
+            end
+            if position < length and data[position] != separator and data[position] != 10 and data[position] != 13
+                fail CsvError(message: "After the quote that closes a field, expected `{by}` or the end of the line, but found {shown_at(data, position: position)} ({place(data, position: position)}).")
+            end
+            field = parts.join("")
+        else
+            const start = position
+            while position < length and data[position] != separator and data[position] != 10 and data[position] != 13
+                if data[position] == 34
+                    fail CsvError(message: "A quote inside a field that does not begin with one ({place(data, position: position)}). Put the field in quotes, and write the quote twice.")
+                end
+                position = position + 1
+            end
+            field = piece(data, from: start, to: position)
+        end
+        row.add(move field)
+        // what ends the field
+        if position >= length
+            break
+        end
+        if data[position] == separator
+            position = position + 1
+            if position >= length  // a separator at the very end: one more empty field
+                row.add("")
+            end
+            continue
+        end
+        if data[position] == 13 and position + 1 < length and data[position + 1] == 10
+            position = position + 1
+        end
+        position = position + 1
+        found.rows.add(move row)
+        found.lines.add(row_line)
+        row = []
+        line = line + 1
+        row_line = line
+    end
+    if not row.is_empty()
+        found.rows.add(move row)
+        found.lines.add(row_line)
+    end
+    return found
+end

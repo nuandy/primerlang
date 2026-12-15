@@ -1,0 +1,4768 @@
+=== task: a block is only left at its end
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ while true
+   together
+     start square(1)
+     return
+   end
+ end
+end
+--- check
+--- problems
+main.primer:86:6 `return` would leave this `together` block while its tasks are still running. The block is only left at its `end`. Do this before the block, or in a function that the block starts.
+=== task: a block is only left at its end (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ while true
+   together
+     start square(1)
+     break
+   end
+ end
+end
+--- check
+--- problems
+main.primer:86:6 `break` would leave this `together` block while its tasks are still running. The block is only left at its `end`. Do this before the block, or in a function that the block starts.
+=== task: a block is only left at its end (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ while true
+   together
+     start square(1)
+     continue
+   end
+ end
+end
+--- check
+--- problems
+main.primer:86:6 `continue` would leave this `together` block while its tasks are still running. The block is only left at its `end`. Do this before the block, or in a function that the block starts.
+=== task: a block is only left at its end (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ together
+   start square(1)
+   const n = risky(1) else return
+ end
+end
+--- check
+--- problems
+main.primer:85:23 `return` would leave this `together` block while its tasks are still running. The block is only left at its `end`. Do this before the block, or in a function that the block starts.
+=== task: a block is only left at its end (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main() fails Oops
+ together
+   start square(1)
+   const n = try risky(1)
+ end
+end
+--- check
+--- problems
+main.primer:85:14 A failure passed on by `try` would leave this `together` block while its tasks are still running. The block is only left at its `end`. Do this before the block, or in a function that the block starts.
+=== task: a block is only left at its end (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ together
+   for n in [1, 2]
+     if n == 2
+       break
+     end
+     start square(n)
+   end
+ end
+end
+--- check
+=== task: a block that can fail must say what happens
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ together
+   start risky(1)
+ end
+end
+--- check
+--- problems
+main.primer:83:2 A task started in this block can fail with Oops. Write `try together` to pass the failure on, or handle it with `else` after the block's `end`.
+=== task: a block that can fail must say what happens (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ try together
+   start risky(1)
+ end
+end
+--- check
+--- problems
+main.primer:83:2 Function `main` does not declare `fails`, so it cannot pass this failure on. Add `fails Oops` to its signature, or handle the failure with `else` after the block's `end`.
+=== task: a block that can fail must say what happens (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main() fails Oops
+ try together
+   start risky(1)
+ end
+end
+--- check
+=== task: a block that can fail must say what happens (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main() fails Other
+ try together
+   start risky(1)
+ end
+end
+--- check
+--- problems
+main.primer:83:2 These tasks fail with Oops, but function `main` fails with Other. Convert it after the block's `end`: `end else fail Other(...)`.
+=== task: a block that cannot fail takes no try or else
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main() fails Oops
+ try together
+   start square(1)
+ end
+end
+--- check
+--- problems
+main.primer:83:2 No task started in this block can fail, so remove `try`.
+=== task: a block that cannot fail takes no try or else (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ together
+   start square(1)
+ end else return
+end
+--- check
+--- problems
+main.primer:83:2 No task started in this block can fail, so remove the `else`.
+=== task: a failure can be passed on or replaced
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function all(numbers: List<Integer>) returns List<Integer> fails Oops
+ var results: List<Integer> = []
+ try together
+  for n in numbers
+   start risky(n)
+  end
+ end into results
+ return results
+end
+function sure(numbers: List<Integer>) returns Integer fails Other
+ together
+  for n in numbers
+   start risky(n)
+  end
+ end else fail Other(why: "at {error.at}")
+ return numbers.length()
+end
+function main()
+ uses console
+ console.print("{all([1, 3]) else []} {all([1, 2, 3]) else []}")
+ const count = sure([4, 2]) else
+   console.print(error.why)
+   return
+ end
+end
+--- run
+--- prints
+[1, 3] []
+at 2
+=== task: a failure stops the tasks that at most held back
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ uses console
+ var done = [0]
+ together at most 1
+   for n in [1, 2, 3, 4]
+     start chatty(n)
+   end
+ end into done else
+   console.print("failed at {error.at}, done is {done}")
+   return
+ end
+end
+--- run
+--- prints
+1 begins
+1 ends
+2 begins
+failed at 2, done is [0]
+=== task: a failure stores nothing and stops tasks that have not begun
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ uses console
+ var done = [0]
+ together
+   start chatty(1)
+   start chatty(2)
+   start chatty(3)
+ end into done else
+   console.print("failed at {error.at}, done is {done}")
+   return
+ end
+end
+--- run
+--- prints
+1 begins
+1 ends
+2 begins
+failed at 2, done is [0]
+=== task: a lent value must be made before the block
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ together
+   const words = ["a"]
+   start length_of(words)
+ end
+end
+--- check
+--- problems
+main.primer:85:20 `words` was made inside this `together` block, so it could be gone before the task finishes. Pass a copy with `words.copy()`, or declare `words` before `together`.
+=== task: a lent value must be made before the block (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ together
+   const words = ["a"]
+   start length_of(words.copy())
+   start take(move words)
+   start length_of(["made", "here"])
+ end
+end
+--- check
+=== task: a task can be given a function
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ together
+   start apply(2, with: square)
+ end
+end
+--- check
+=== task: a task cannot be given a value to change
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ var words = ["a"]
+ together
+   start add_to(change words)
+ end
+end
+--- check
+--- problems
+main.primer:85:24 A task cannot be given a value to change, because two tasks could then change it at the same time. Have the task return the new value, and collect it with `into`.
+=== task: a task cannot be given a value to change (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ var counter = Counter(count: 0)
+ together
+   start counter.bump()
+ end
+end
+--- check
+--- problems
+main.primer:85:10 A task cannot be given a value to change, because two tasks could then change it at the same time. Have the task return the new value, and collect it with `into`.
+=== task: a task that stops the program stops it
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ var results: List<Integer> = []
+ together
+   start divide(1, by: 1)
+   start divide(1, by: 0)
+ end into results
+end
+--- run
+--- stops 80
+Division by zero.
+=== task: an else block must leave
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ uses console
+ together
+   start risky(1)
+ end else
+   console.print("failed")
+ end
+end
+--- check
+--- problems
+main.primer:84:2 This `else` block must leave: end it with `return`, `fail`, `break` or `continue`.
+=== task: at most limits how many tasks run at once
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ uses console
+ var done = [0]
+ together at most 2
+   for n in [3, 1, 4, 2]
+     start square(n)
+   end
+ end into done
+ console.print("{done}")
+end
+--- run
+--- prints
+[0, 9, 1, 16, 4]
+=== task: at most limits how many tasks run at once (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ uses console
+ const pair = Channel<Integer>(capacity: 0)
+ var met: List<Integer> = []
+ together at most 2
+   start wait_pair(pair)
+   start give_pair(pair)
+ end into met
+ console.print("{met}")
+end
+--- run
+--- prints
+[7, 0]
+=== task: at most limits how many tasks run at once (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ uses console
+ const pair = Channel<Integer>(capacity: 0)
+ var met: List<Integer> = []
+ together at most 1
+   start wait_pair(pair)
+   start give_pair(pair)
+ end into met
+ console.print("{met}")
+end
+--- run
+--- stops 71
+Every task is waiting, so the program cannot go on.\n    line 71 is waiting to receive from a channel
+=== task: at most limits how many tasks run at once (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ const none = 0
+ together at most none
+   start square(1)
+ end
+end
+--- run
+--- stops 84
+`at most` needs room for at least 1 task, not 0.
+=== task: at most takes a number of tasks
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ const room = 2
+ together at most room + 1
+   start square(1)
+ end
+end
+--- check
+=== task: at most takes a number of tasks (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ together at most "two"
+   start square(1)
+ end
+end
+--- check
+--- problems
+main.primer:83:19 `at most` takes the number of tasks that may run at once, an Integer, but this is Text.
+=== task: at most takes a number of tasks (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ together at most
+   start square(1)
+ end
+end
+--- check
+--- problems
+main.primer:83:18 `at most` is followed by how many tasks may run at once, as in `together at most 8`.
+=== task: at most takes a number of tasks (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main() fails Oops
+ try together at most 2
+   start risky(1)
+ end
+end
+--- check
+=== task: effects of a task are checked
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ together
+  start chatty(1)
+ end else return
+end
+--- check
+--- problems
+main.primer:84:9 Function `chatty` uses `console`, but function `main` does not declare it. Add `uses console` under its signature.
+=== task: into checks what the tasks return
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ var results: List<Text> = []
+ together
+   start square(2)
+ end into results
+end
+--- check
+--- problems
+main.primer:85:4 `results` holds Text, but this task returns Integer. What a task returns is added to the list as it is, so start a function that returns Text.
+=== task: into checks what the tasks return (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ var results: List<Integer> = []
+ together
+   start quiet(2)
+ end into results
+end
+--- check
+--- problems
+main.primer:85:4 `into` collects what the tasks return, but this call returns nothing.
+=== task: into needs a list declared with var
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ together
+   start square(2)
+ end into results
+end
+--- check
+--- problems
+main.primer:85:11 Unknown name `results`. Declare the list before the block, as in `var results: List<...> = []`.
+=== task: into needs a list declared with var (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ var results = 0
+ together
+   start square(2)
+ end into results
+end
+--- check
+--- problems
+main.primer:86:11 `into` adds what the tasks return to a List, but `results` is Integer.
+=== task: into needs a list declared with var (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ const results: List<Integer> = []
+ together
+   start square(2)
+ end into results
+end
+--- check
+--- problems
+main.primer:86:11 `results` is a const, so it cannot be changed. Declare it with `var` to allow changes.
+=== task: results come in the order the tasks were started
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ uses console
+ var results = [0]
+ together
+   for n in [3, 1, 2]
+     start square(n)
+   end
+ end into results
+ console.print("{results}")
+end
+--- run
+--- prints
+[0, 9, 1, 4]
+=== task: start needs a together block
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ start square(2)
+end
+--- check
+--- problems
+main.primer:83:2 `start` can only be used inside a `together` block, which waits for the task to finish:\n    together\n        start ...\n    end
+=== task: start takes a call of one of the programs functions
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ uses console
+ together
+   start console.print("hello")
+ end
+end
+--- check
+--- problems
+main.primer:85:4 `start` runs one of the program's own functions as a task. Put this call in a function, and start that.
+=== task: start takes a call of one of the programs functions (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ const n = 1
+ together
+   start n
+ end
+end
+--- check
+--- problems
+main.primer:85:4 `start` runs a call as a task, as in `start fetch(url)`. A failure is handled by the `together` block, not here.
+=== task: tasks can start tasks
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function both(n: Integer) returns Integer
+ var parts: List<Integer> = []
+ together
+  start square(n)
+  start square(n + 1)
+ end into parts
+ return parts[0] + parts[1]
+end
+function main()
+ uses console
+ var sums: List<Integer> = []
+ together
+   start both(1)
+   start both(10)
+ end into sums
+ console.print("{sums}")
+end
+--- run
+--- prints
+[5, 221]
+=== task: tasks of one block fail with one type
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ together
+   start risky(1)
+   start odd(1)
+ end else return
+end
+--- check
+--- problems
+main.primer:85:4 The tasks of one `together` block must fail with the same type. This one fails with Other, and the one started on line 84 with Oops.
+=== task: tasks run in the same order every time
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ uses console
+ var done: List<Integer> = []
+ together
+   for n in [1, 3, 4, 5]
+     start chatty(n)
+   end
+   console.print("all started")
+ end into done else return
+ console.print("{done}")
+end
+--- run
+--- prints
+1 begins
+1 ends
+3 begins
+3 ends
+4 begins
+4 ends
+5 begins
+all started
+5 ends
+[1, 3, 4, 5]
+=== task: the list that collects cannot be lent
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ var counts = [1]
+ together
+   start count_of(counts)
+ end into counts
+end
+--- check
+--- problems
+main.primer:86:11 `counts` is lent to a task started on line 85, so it cannot also collect the results.
+=== task: the list that collects cannot be lent (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ var counts: List<Integer> = []
+ together
+   start square(counts.length())
+ end into counts
+end
+--- check
+=== task: the words are not reserved
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ uses console
+ const together = 1
+ const start = 2
+ const into = 3
+ const at = 4
+ const most = 5
+ console.print("{together + start + into + at + most}")
+end
+--- run
+--- prints
+15
+=== task: together must start something
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ uses console
+ together
+   console.print("hello")
+ end
+end
+--- check
+--- problems
+main.primer:84:2 This `together` block starts no tasks. Start one with `start`, as in `start fetch(url)`, or remove the block.
+=== task: what is lent to a task stays as it is until the block ends
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ var words = ["a"]
+ together
+   start length_of(words)
+   words.add("b")
+ end
+end
+--- check
+--- problems
+main.primer:86:10 `words` is lent to a task started on line 85, so it cannot be changed until the `together` block ends.
+=== task: what is lent to a task stays as it is until the block ends (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ var words = ["a"]
+ together
+   start length_of(words)
+   start take(move words)
+ end
+end
+--- check
+--- problems
+main.primer:86:15 `words` is lent to a task started on line 85, so it cannot be given away until the `together` block ends.
+=== task: what is lent to a task stays as it is until the block ends (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ var words = ["a"]
+ var counts: List<Integer> = []
+ together
+   for n in [1, 2]
+     words.add("b")
+     start length_of(words)
+   end
+ end into counts
+end
+--- check
+--- problems
+main.primer:87:12 `words` is lent to a task started on line 88, so it cannot be changed until the `together` block ends.
+=== task: what is lent to a task stays as it is until the block ends (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Oops
+    at: Integer
+end
+
+record Other
+    why: Text
+end
+
+record Counter
+    count: Integer
+end
+
+function bump(change self: Counter)
+    self.count = self.count + 1
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function length_of(words: List<Text>) returns Integer
+    return words.length()
+end
+
+function count_of(numbers: List<Integer>) returns Integer
+    return numbers.length()
+end
+
+function take(move words: List<Text>) returns Integer
+    return words.length()
+end
+
+function add_to(change words: List<Text>)
+    words.add("more")
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 2
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function odd(n: Integer) returns Integer fails Other
+    fail Other(why: "odd")
+end
+
+function quiet(n: Integer)
+    return
+end
+
+function apply(n: Integer, with: function(Integer) returns Integer) returns Integer
+    return with(n)
+end
+
+function chatty(n: Integer) returns Integer fails Oops
+    uses console
+    console.print("{n} begins")
+    if n == 2
+        fail Oops(at: n)
+    end
+    console.print("{n} ends")
+    return n
+end
+
+function wait_pair(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give_pair(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+function divide(n: Integer, by: Integer) returns Integer
+    return n.divided_by(by)
+end
+function main()
+ uses console
+ var words = ["a"]
+ together
+   start length_of(words)
+   start length_of(words)
+   console.print("{words}")
+ end
+ words.add("b")
+end
+--- check

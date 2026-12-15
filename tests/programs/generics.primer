@@ -1,0 +1,201 @@
+// Generic records, variants and functions, compiled once for each set of types they are used with.
+module generics
+
+import primer.console
+import boxes
+
+record Pair<A, B>
+    first: A
+    second: B
+end
+
+record Stack<T>
+    items: List<T>
+end
+
+record Rule<T>
+    name: Text
+    apply: function(T) returns T
+end
+
+variant Tree<T>
+    leaf
+    node(left: Tree<T>, value: T, right: Tree<T>)
+end
+
+record Missing
+    what: Text
+end
+
+function identity<T>(item: T) returns T
+    return item.copy()
+end
+
+function twice<T>(item: T) returns Pair<T, T>
+    return Pair(first: identity(item), second: item.copy())
+end
+
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+    return Pair(first: move pair.second, second: move pair.first)
+end
+
+function empty<T>() returns List<T>
+    return []
+end
+
+function first_or<T>(items: List<T>, fallback: T) returns T
+    if items.is_empty()
+        return fallback.copy()
+    end
+    return items[0].copy()
+end
+
+function last<T>(items: List<T>) returns T?
+    if items.is_empty()
+        return nothing
+    end
+    return items[items.length() - 1].copy()
+end
+
+function need<T>(item: T?, what: Text) returns T fails Missing
+    if const found = item
+        return found.copy()
+    end
+    fail Missing(what: what.copy())
+end
+
+function replace<T>(change slot: T, move value: T) returns T
+    const old = slot.copy()
+    slot = move value
+    return old
+end
+
+function push<T>(change self: Stack<T>, move item: T)
+    self.items.add(move item)
+end
+
+function pop<T>(change self: Stack<T>) returns T?
+    const top = last(self.items)
+    if not self.items.is_empty()
+        self.items.remove_at(self.items.length() - 1)
+    end
+    return top
+end
+
+function reversed<T>(items: List<T>) returns List<T>
+    var stack: Stack<T> = Stack(items: [])
+    for item in items
+        stack.push(item.copy())
+    end
+    var result: List<T> = empty()
+    while true
+        const item = stack.pop() else
+            break
+        end
+        result.add(move item)
+    end
+    return result
+end
+
+function size<T>(self: Tree<T>) returns Integer
+    match self
+        case leaf
+            return 0
+        case node(left, value, right)
+            return left.size() + 1 + right.size()
+    end
+end
+
+function flatten<T>(tree: Tree<T>, change items: List<T>)
+    match tree
+        case leaf
+            return
+        case node(left, value, right)
+            flatten(left, items: change items)
+            items.add(value.copy())
+            flatten(right, items: change items)
+    end
+end
+
+function single<T>(move value: T) returns Tree<T>
+    return Tree.node(left: Tree.leaf, value: move value, right: Tree.leaf)
+end
+
+function run<T>(rule: Rule<T>, on: T, times: Integer) returns T
+    var value = on.copy()
+    var count = 0
+    while count < times
+        const apply = rule.apply
+        value = apply(value)
+        count = count + 1
+    end
+    return value
+end
+
+function double(n: Integer) returns Integer
+    return n * 2
+end
+
+function shout(text: Text) returns Text
+    return text + "!"
+end
+
+function main()
+    uses console
+
+    // Records
+    const pair = Pair(first: 1, second: "one")
+    console.print("{pair} {swap(pair.copy())} {twice("ab")} {twice(7)}")
+    console.print("{pair == Pair(first: 1, second: "one")} {pair == Pair(first: 2, second: "one")}")
+    const nested = Pair(first: [1, 2], second: Pair(first: "deep", second: true))
+    console.print("{nested.second.first} {swap(nested.copy()).first.second} {nested}")
+
+    // Type arguments written out, worked out from the result, and worked out from the arguments
+    var numbers = empty<Integer>()
+    numbers.add(4)
+    const none: List<Text> = empty()
+    const lists = empty<List<Integer>>()
+    console.print("{numbers} {none} {lists} {first_or(none, fallback: "nobody")} {first_or(numbers, fallback: 0)}")
+
+    // Optional results of a type parameter
+    console.print("{last(numbers) else 0} {last(none) else "none"} {last([[1], [2, 3]]) else []}")
+    const absent: Integer? = nothing
+    console.print("{need(last(["a", "b"]), what: "a letter") else "?"} {need(absent, what: "a number") else -1}")
+
+    // Changing a place of any type
+    var word = "old"
+    var count = 1
+    var items = [1, 2]
+    console.print("{replace(change word, value: "new")} {replace(change count, value: 2)} {replace(change items, value: [3])}")
+    console.print("{word} {count} {items}")
+
+    // A generic record with its own functions, used by another generic function
+    var stack: Stack<Pair<Integer, Text>> = Stack(items: [])
+    stack.push(pair.copy())
+    stack.push(Pair(first: 2, second: "two"))
+    console.print("{stack.pop() else pair.copy()} {stack.items.length()}")
+    console.print("{reversed([1, 2, 3])} {reversed(["a", "b"])} {reversed(none)}")
+
+    // Variants
+    var tree: Tree<Text> = Tree.leaf
+    tree = Tree.node(left: single("a"), value: "b", right: Tree.node(left: Tree.leaf, value: "c", right: single("d")))
+    var letters: List<Text> = []
+    flatten(tree, items: change letters)
+    console.print("{tree.size()} {letters} {Tree<Integer>.leaf.size()} {single(1)}")
+
+    // Functions held in generic records, and generic functions as values
+    const doubling = Rule(name: "double", apply: double)
+    const shouting = Rule(name: "shout", apply: shout)
+    const same = Rule(name: "same", apply: identity<Integer>)
+    console.print("{run(doubling, on: 3, times: 4)} {run(shouting, on: "hey", times: 2)} {run(same, on: 5, times: 3)}")
+    console.print("{[1, 2, 3].map(identity<Integer>)} {["x"].map(identity<Text>)}")
+
+    // Generic types and functions from another module
+    const box = boxes.wrap([1, 2, 3], label: "numbers")
+    const other: boxes.Box<Text> = boxes.Box(item: "text", label: "words")
+    console.print("{box.label} {box.item.length()} {other} {other.copy().unwrap<Text>()} {box.copy().unwrap()}")
+    const good: boxes.Outcome<Integer, Text> = boxes.Outcome.good(value: 1)
+    const bad = boxes.Outcome<Integer, Text>.bad(reason: "broken")
+    const unknown = boxes.Outcome<Text, Text>.unknown
+    console.print("{good.describe()} {bad.describe()} {unknown.describe()} {good} {bad}")
+end

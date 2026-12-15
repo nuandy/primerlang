@@ -1,0 +1,103 @@
+// Low-level types: `Float` for fast arithmetic, `Byte` and `Bytes` for binary data, and the bits of
+// a number.
+// Temperatures are packed into a small binary file, read back, and summarised.
+module low_level
+
+import primer.console
+import primer.files
+
+record BadFile
+    reason: Text
+end
+
+// Each temperature is kept in hundredths of a degree, in two bytes, the larger part first.
+// The file starts with the two letters "PR".
+function encode(hundredths: List<Integer>) returns Bytes
+    var data: Bytes = [80, 82]
+    for value in hundredths
+        // `to_byte` fails for a number outside 0 to 255, so each call says what happens then.
+        data.add(value.shifted_right(8).to_byte() else 255)
+        data.add(value.bit_and(0xFF).to_byte() else 255)
+    end
+    return data
+end
+
+function decode(data: Bytes) returns List<Float> fails BadFile
+    if data.length() < 2 or data[0] != 80 or data[1] != 82
+        fail BadFile(reason: "it does not start with PR")
+    end
+    if data.length() % 2 != 0
+        fail BadFile(reason: "the last temperature is cut short")
+    end
+    var readings: List<Float> = []
+    var at = 2
+    while at < data.length()
+        // A Byte holds 0 to 255. `to_integer` makes room for both bytes in one number.
+        const hundredths = data[at].to_integer().shifted_left(8).bit_or(data[at + 1].to_integer())
+        readings.add(hundredths.to_float() / 100.0)
+        at = at + 2
+    end
+    return readings
+end
+
+function mean(values: List<Float>) returns Float
+    var sum: Float = 0.0
+    for value in values
+        sum = sum + value
+    end
+    return sum / values.length().to_float()
+end
+
+// How far the values typically are from their mean (the standard deviation).
+function spread(values: List<Float>) returns Float
+    const middle = mean(values)
+    var squares: Float = 0.0
+    for value in values
+        squares = squares + (value - middle) * (value - middle)
+    end
+    return (squares / values.length().to_float()).square_root()
+end
+
+function hex(byte: Byte) returns Text
+    const digits = "0123456789abcdef"
+    const value = byte.to_integer()
+    return digits.slice(value.shifted_right(4), length: 1) + digits.slice(value.bit_and(0x0F), length: 1)
+end
+
+function main()
+    uses console, files
+    const path = "temperatures.bin"
+    files.write_bytes(path, contents: encode([1850, 1925, 2110, 2075, 1790, 2240])) else
+        console.print("Cannot save: {error.message}")
+        return
+    end
+
+    const data = files.read_bytes(path) else
+        console.print("Cannot load: {error.message}")
+        return
+    end
+    var shown: List<Text> = []
+    for byte in data
+        shown.add(hex(byte))
+    end
+    console.print("{data.length()} bytes: {shown.join(" ")}")
+
+    const readings = decode(data) else
+        console.print("Cannot use {path}: {error.reason}")
+        return
+    end
+    console.print("Temperatures: {readings}")
+    console.print("Mean {mean(readings).round(2)}, spread {spread(readings).round(2)}")
+    console.print("Coldest to warmest: {readings.sort()}")
+
+    // A Float is fast but not exact, which is why money uses Decimal instead.
+    const tenth: Float = 0.1
+    console.print("0.1 + 0.2 as a Float is {tenth + 0.2}")
+
+    // A file that is not in the expected form is a failure the caller must handle.
+    const broken = decode([80, 82, 7]) else
+        console.print("A damaged file: {error.reason}")
+        return
+    end
+    console.print("{broken}")
+end

@@ -1,0 +1,42 @@
+// Runtime safety: positions that may not exist, and whole numbers that stay within 64 bits.
+module safety
+
+import primer.console
+
+record Item
+    name: Text
+    tags: List<Text>
+end
+
+function largest() returns Integer
+    return 9223372036854775807
+end
+
+function tag_at(item: Item, position: Integer) returns Text
+    return item.tags.at(position) else "(none)"
+end
+
+function main()
+    uses console
+    const numbers = [10, 20, 30]
+    console.print("{numbers.at(0) else -1} {numbers.at(2) else -1} {numbers.at(3) else -1} {numbers.at(-1) else -1}")
+    const items = [Item(name: "pen", tags: ["desk", "small"]), Item(name: "rug", tags: [])]
+    console.print("{tag_at(items[0], position: 1)} {tag_at(items[0], position: 2)} {tag_at(items[1], position: 0)}")
+    if const second = items.at(1)
+        console.print("second is {second.name}")
+    end
+    const third = items.at(2) else Item(name: "nothing there", tags: [])
+    console.print("{third} {items.at(5) == nothing} {items.at(0) == nothing}")
+    const none: List<Float> = []
+    const data: Bytes = [7, 8]
+    console.print("{none.at(0) else 0.5} {data.at(1) else 0} {data.at(2) else 0} {[[1], [2, 3]].at(1) else []}")
+    const flags = [true, false]
+    console.print("{flags.at(1) else true} {flags.at(2) else true} {["a"].at(0) else "?"}")
+
+    // The largest and smallest Integers, and text that does not fit in one
+    const top = largest()
+    console.print("{top} {-top} {top - 1} {-top + 1} {top.divided_by(-1)} {(-top).absolute()} {top % 10}")
+    console.print("{"9223372036854775807".to_integer() else 0} {"9223372036854775808".to_integer() else 0}")
+    console.print("{"-9223372036854775807".to_integer() else 0} {"-9223372036854775808".to_integer() else 0}")
+    console.print("{top + 1}")
+end

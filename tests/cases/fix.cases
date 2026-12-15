@@ -1,0 +1,214 @@
+=== fix: `--check` says what would change, `fix` changes it, and then there is nothing to fix
+--- file stock.primer
+module stock
+
+import primer.console
+import primer.files
+
+// Lines in a file.
+function count_lines(path: Text) returns Integer
+    const text = try files.read(path)
+    return text.lines().length()
+end
+
+// A number, from a file that holds one.
+function number_in(path: Text) returns Integer
+    const text = try files.read(path)
+    return try text.trim().to_integer()
+end
+
+// Says hello, and never prints.
+function greeting(name: Text) returns Text
+    uses console
+    return "hello {name}"
+end
+
+function report(path: Text) returns Text
+    const count = count_lines(path) else return error.message.copy()
+    return "{path}: {count}"
+end
+
+function main()
+    console.print(report("stock.primer"))
+    console.print(greeting("you"))
+    const n = number_in("n.txt") else 0
+    console.print("{n}")
+end
+--- primer fix --check stock.primer
+--- prints
+stock.primer:7: count_lines: added `uses files`
+stock.primer:7: count_lines: added `fails FileError`
+stock.primer:14: number_in: added `uses files`
+stock.primer:14: number_in: added `fails Failure`: FileError and ConversionError pass through it, and `Failure` takes them all
+stock.primer:21: greeting: took out `uses console`, which it never needs
+stock.primer:25: report: added `uses files`
+stock.primer:31: main: added `uses console`
+stock.primer:31: main: added `uses files`
+8 change(s) to make. `primer fix stock.primer` makes them.
+--- status 1
+--- leaves stock.primer
+module stock
+
+import primer.console
+import primer.files
+
+// Lines in a file.
+function count_lines(path: Text) returns Integer
+    const text = try files.read(path)
+    return text.lines().length()
+end
+
+// A number, from a file that holds one.
+function number_in(path: Text) returns Integer
+    const text = try files.read(path)
+    return try text.trim().to_integer()
+end
+
+// Says hello, and never prints.
+function greeting(name: Text) returns Text
+    uses console
+    return "hello {name}"
+end
+
+function report(path: Text) returns Text
+    const count = count_lines(path) else return error.message.copy()
+    return "{path}: {count}"
+end
+
+function main()
+    console.print(report("stock.primer"))
+    console.print(greeting("you"))
+    const n = number_in("n.txt") else 0
+    console.print("{n}")
+end
+--- primer fix stock.primer
+--- prints
+stock.primer:7: count_lines: added `uses files`
+stock.primer:7: count_lines: added `fails FileError`
+stock.primer:14: number_in: added `uses files`
+stock.primer:14: number_in: added `fails Failure`: FileError and ConversionError pass through it, and `Failure` takes them all
+stock.primer:21: greeting: took out `uses console`, which it never needs
+stock.primer:25: report: added `uses files`
+stock.primer:31: main: added `uses console`
+stock.primer:31: main: added `uses files`
+--- leaves stock.primer
+module stock
+
+import primer.console
+import primer.files
+
+// Lines in a file.
+function count_lines(path: Text) returns Integer fails FileError
+    uses files
+    const text = try files.read(path)
+    return text.lines().length()
+end
+
+// A number, from a file that holds one.
+function number_in(path: Text) returns Integer fails Failure
+    uses files
+    const text = try files.read(path)
+    return try text.trim().to_integer()
+end
+
+// Says hello, and never prints.
+function greeting(name: Text) returns Text
+    return "hello {name}"
+end
+
+function report(path: Text) returns Text
+    uses files
+    const count = count_lines(path) else return error.message.copy()
+    return "{path}: {count}"
+end
+
+function main()
+    uses console, files
+    console.print(report("stock.primer"))
+    console.print(greeting("you"))
+    const n = number_in("n.txt") else 0
+    console.print("{n}")
+end
+--- primer run stock.primer
+--- prints
+stock.primer: 37
+hello you
+0
+--- primer fix stock.primer
+--- prints
+Nothing to fix.
+=== fix: the files of the modules a program imports are mended too, and a choice is left to the writer
+--- file helper.primer
+module helper
+
+import primer.files
+
+public function size_of(path: Text) returns Integer
+    const text = try files.read(path)
+    return text.length()
+end
+--- file app.primer
+module app
+
+import primer.console
+import helper
+
+record Mine
+    message: Text
+end
+
+// Calls a function that can fail, with neither `try` nor `else`: which to write is a choice.
+function total(path: Text) returns Integer
+    return helper.size_of(path)
+end
+
+// Declares one failure, and passes on another: converting it is a choice too.
+function strict(path: Text) returns Integer fails Mine
+    return try helper.size_of(path)
+end
+
+function main()
+    uses console
+    console.print("{total("app.primer")}")
+end
+--- primer fix app.primer
+--- prints
+helper.primer:5: size_of: added `uses files`
+helper.primer:5: size_of: added `fails FileError`
+app.primer:11: total: added `uses files`
+app.primer:17: strict: added `uses files`
+app.primer:22: main: added `uses files`
+--- says
+app.primer:13:19: error: `helper.size_of` can fail with FileError. Handle it with `else`, or pass it on with `try`.
+        return helper.size_of(path)
+                      ^
+app.primer:19:12: error: This call fails with FileError, but function `strict` fails with Mine. Convert it: `... else fail Mine(...)`.
+        return try helper.size_of(path)
+               ^
+
+2 problem(s) are left, which `primer fix` does not choose for you.
+--- status 1
+--- has helper.primer
+public function size_of(path: Text) returns Integer fails FileError
+    uses files
+=== fix: a file that is not well formed is left as it is
+--- file broken.primer
+module broken
+
+function main(
+    uses console
+end
+--- primer fix broken.primer
+--- says
+broken.primer:4:5: error: Expected a parameter name, but found `uses` (that word is reserved by the language).
+        uses console
+        ^
+
+1 problem(s) are left, which `primer fix` does not choose for you.
+--- status 1
+--- leaves broken.primer
+module broken
+
+function main(
+    uses console
+end

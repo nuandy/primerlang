@@ -1,0 +1,1499 @@
+=== wins: environment.current_directory, environment.all, console.is_terminal, and random.float
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+import primer.random
+
+function only_path() returns Map<Text, Text>
+    uses environment only "PATH"
+    return environment.all()
+end
+
+function main()
+    uses console, environment, random
+    const cwd = environment.current_directory()
+    console.print("cwd_abs={cwd.starts_with("/")}")
+
+    const all = environment.all()
+    console.print("has_env={not all.is_empty()}")
+
+    const scoped = only_path()
+    console.print("scoped_ok={scoped.length() <= 1}")
+
+    const tty = console.is_terminal()
+    console.print("tty_bool={tty == true or tty == false}")
+
+    var all_in_range = true
+    for i in range(0, below: 20)
+        const f = random.float()
+        if f < 0.0 or f >= 1.0
+            all_in_range = false
+        end
+    end
+    console.print("rfloat_ok={all_in_range}")
+end
+--- run
+--- prints
+cwd_abs=true
+has_env=true
+scoped_ok=true
+tty_bool=true
+rfloat_ok=true
+=== wins: files.make_folder_all, files.copy, files.modified_time, and files.remove_all
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function main() fails FileError
+    uses console, files
+    const root = try files.temporary_folder()
+    const nested = "{root}/a/b/c"
+    try files.make_folder_all(nested)
+    try files.make_folder_all(nested)  // idempotent
+    console.print("is_dir={files.is_folder(nested)}")
+
+    const src = "{nested}/hello.txt"
+    const dst = "{root}/copied.txt"
+    try files.write(src, contents: "hello primer files!")
+    try files.copy(src, to: dst)
+    console.print("copied={try files.read(dst)}")
+
+    const mtime = try files.modified_time(dst)
+    console.print("mtime_ok={mtime > 1000000000.0}")
+
+    try files.remove_all(root)
+    try files.remove_all(root)  // idempotent on missing path
+    console.print("gone={not files.exists(root)}")
+end
+--- run
+--- prints
+is_dir=true
+copied=hello primer files!
+mtime_ok=true
+gone=true
+=== wins: deterministic seeded PRNG (primer.rng) and shuffle
+--- file main.primer
+module main
+
+import primer.console
+import primer.rng
+
+function main()
+    uses console
+    var a = rng.from_seed(12345)
+    var b = rng.from_seed(12345)
+    var same = true
+    for i in range(0, below: 10)
+        if a.integer(1, to: 1000) != b.integer(1, to: 1000)
+            same = false
+        end
+        const fa = a.float()
+        const fb = b.float()
+        if fa != fb or fa < 0.0 or fa >= 1.0
+            same = false
+        end
+    end
+    console.print("same={same}")
+
+    const raw = a.bytes(16)
+    console.print("bytes={raw.length()}")
+
+    var deck = [1, 2, 3, 4, 5, 6, 7, 8]
+    a.shuffle(change deck)
+    var sorted = deck.copy()
+    sorted.sort_in_place()
+    console.print("shuffled_len={deck.length()} same_elems={sorted == [1, 2, 3, 4, 5, 6, 7, 8]}")
+end
+--- run
+--- prints
+same=true
+bytes=16
+shuffled_len=8 same_elems=true
+=== wins: Map.take, List.reverse_in_place, and List.sort_in_place
+--- file main.primer
+module main
+
+import primer.console
+
+record Score implements Comparable
+    name: Text
+    points: Integer
+end
+
+function compare(self: Score, other: Score) returns Integer
+    if self.points < other.points
+        return -1
+    else if self.points > other.points
+        return 1
+    end
+    return 0
+end
+
+function main()
+    uses console
+    var nums = [5, 1, 4, 2, 3]
+    nums.sort_in_place()
+    console.print("sorted={nums}")
+    nums.reverse_in_place()
+    console.print("rev={nums}")
+
+    var flags: List<Boolean> = [true, false, false, true]
+    flags.reverse_in_place()
+    console.print("flags={flags}")
+
+    var bytes_list: List<Byte> = [3, 1, 2]
+    bytes_list.sort_in_place()
+    bytes_list.reverse_in_place()
+    console.print("bytes={bytes_list}")
+
+    var scores = [Score(name: "b", points: 20), Score(name: "a", points: 10), Score(name: "c", points: 30)]
+    scores.sort_in_place()
+    console.print("scores={scores[0].name},{scores[1].name},{scores[2].name}")
+
+    var m: Map<Text, Text> = ["x": "hello", "y": "world"]
+    const taken = m.take("x") else "none"
+    const missing = m.take("x") else "none"
+    console.print("taken={taken} missing={missing} has_x={m.has("x")} len={m.length()}")
+
+    // Map.take extracts ownership of a Channel without copying
+    var channels: Map<Text, Channel<Integer>> = [:]
+    channels.set("work", value: Channel<Integer>(capacity: 2))
+    channels["work"].send(77)
+    if const ch = channels.take("work")
+        console.print("ch={ch.receive() else 0} left={channels.length()}")
+    end
+end
+--- run
+--- prints
+sorted=[1, 2, 3, 4, 5]
+rev=[5, 4, 3, 2, 1]
+flags=[true, false, false, true]
+bytes=[3, 2, 1]
+scores=a,b,c
+taken=hello missing=none has_x=false len=1
+ch=77 left=0
+=== wins: HTTP router, path params, wildcards, 405/404, cookies, and response helpers
+--- file main.primer
+module main
+
+import primer.console
+import primer.http
+
+function main() fails http.HttpError
+    uses console
+    var r = http.router()
+    r.handle_get("/users/:id/posts/:slug", handler: function(req, params)
+        const id = params.get("id") else ""
+        const slug = params.get("slug") else ""
+        const sid = req.cookies().get("sid") else "anon"
+        const base = http.json_reply(200, body: "id={id},slug={slug},sid={sid}")
+        const with_h = base.with_header("X-App", value: "primer")
+        return with_h.with_cookie("seen", value: "1", under: "/", http_only: true, secure: true, same_site: "Lax")
+    end)
+    r.handle_post("/users/:id/posts/:slug", handler: function(req, params)
+        return http.reply(201, text: "created")
+    end)
+    r.handle_get("/static/*file", handler: function(req, params)
+        return http.html_reply(200, body: "file={params.get("file") else ""}")
+    end)
+
+    const r1 = try r.dispatch(http.Request(method: "GET", target: "/users/42/posts/hello-world?x=1", headers: ["cookie": "a=1; sid=xyz"], body: []))
+    console.print("r1={r1.status} body={r1.body.to_text() else ""} ct={r1.headers.get("content-type") else ""} xapp={r1.headers.get("x-app") else ""} sc={r1.headers.get("set-cookie") else ""}")
+
+    const r2 = try r.dispatch(http.Request(method: "DELETE", target: "/users/42/posts/hello-world", headers: [:], body: []))
+    console.print("r2={r2.status} allow={r2.headers.get("allow") else ""}")
+
+    const r3 = try r.dispatch(http.Request(method: "GET", target: "/static/js/app.min.js", headers: [:], body: []))
+    console.print("r3={r3.status} body={r3.body.to_text() else ""}")
+
+    const r4 = try r.dispatch(http.Request(method: "GET", target: "/missing", headers: [:], body: []))
+    console.print("r4={r4.status} body={r4.body.to_text() else ""}")
+
+    const redir = http.redirect("/login", status: 302)
+    console.print("redir={redir.status} loc={redir.headers.get("location") else ""}")
+end
+--- run
+--- prints
+r1=200 body=id=42,slug=hello-world,sid=xyz ct=application/json; charset=utf-8 xapp=primer sc=seen=1; Path=/; HttpOnly; Secure; SameSite=Lax
+r2=405 allow=GET, POST
+r3=200 body=file=js/app.min.js
+r4=404 body=Not Found: /missing
+redir=302 loc=/login
+=== wins2: primer.collections Deque and Heap
+--- file main.primer
+module main
+
+import primer.collections
+import primer.console
+
+record Job implements Comparable
+    priority: Integer
+    label: Text
+end
+
+function compare(self: Job, other: Job) returns Integer
+    if self.priority < other.priority
+        return -1
+    else if self.priority > other.priority
+        return 1
+    end
+    return 0
+end
+
+function main()
+    uses console
+    var dq = collections.deque<Integer>()
+    dq.push_back(2)
+    dq.push_back(3)
+    dq.push_front(1)
+    dq.push_front(0)
+    console.print("dq={dq.to_list()} first={dq.first() else -1} last={dq.last() else -1} at2={dq.at(2) else -1}")
+    const a = dq.pop_front() else -1
+    const b = dq.pop_back() else -1
+    const c = dq.pop_front() else -1
+    const d = dq.pop_back() else -1
+    console.print("popped={a},{b},{c},{d} empty={dq.is_empty()}")
+
+    // Rebalance both ways on Deque<Text>
+    var tq = collections.deque<Text>()
+    tq.push_back("first")
+    tq.push_back("second")
+    tq.push_back("third")
+    const t1 = tq.pop_front() else ""
+    tq.push_front("zero")
+    const t2 = tq.pop_back() else ""
+    console.print("tq={t1},{t2} rest={tq.to_list()} len={tq.length()}")
+
+    // Min-heap of integers
+    var h = collections.heap_from([50, 10, 40, 20, 30])
+    h.push(5)
+    var order: List<Integer> = []
+    while not h.is_empty()
+        if const v = h.pop()
+            order.add(v)
+        end
+    end
+    console.print("heap={order}")
+
+    // Min-heap of custom Comparable records
+    var jobs = collections.heap<Job>()
+    jobs.push(Job(priority: 3, label: "low"))
+    jobs.push(Job(priority: 1, label: "urgent"))
+    jobs.push(Job(priority: 2, label: "normal"))
+    const first_job = jobs.pop() else Job(priority: 0, label: "")
+    const second_job = jobs.pop() else Job(priority: 0, label: "")
+    console.print("jobs={first_job.label},{second_job.label} left={jobs.length()}")
+end
+--- run
+--- prints
+dq=[0, 1, 2, 3] first=0 last=3 at2=2
+popped=0,3,1,2 empty=true
+tq=first,third rest=["zero", "second"] len=2
+heap=[5, 10, 20, 30, 40, 50]
+jobs=urgent,normal left=1
+=== wins2: paths relative/with_extension/matches and io walk/glob
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.io
+import primer.paths
+
+function main() fails FileError
+    uses console, files
+    console.print("rel={paths.relative("/a/b/c.txt", from: "/a/d")}")
+    console.print("ext={paths.with_extension("notes/a.txt", to: "md")}")
+    console.print("glob1={paths.matches("src/a/b.primer", pattern: "**/*.primer")}")
+    console.print("glob2={paths.matches("src/a/b.primer", pattern: "src/*.primer")}")
+
+    const root = try files.temporary_folder()
+    try files.make_folder_all("{root}/src/sub")
+    try files.make_folder_all("{root}/docs")
+    try files.write("{root}/README.md", contents: "hi")
+    try files.write("{root}/src/main.primer", contents: "m")
+    try files.write("{root}/src/sub/util.primer", contents: "u")
+    try files.write("{root}/docs/guide.md", contents: "g")
+
+    const all = try io.walk(root)
+    var rel_all: List<Text> = []
+    for f in all
+        rel_all.add(paths.relative(f, from: root))
+    end
+    console.print("walk={rel_all}")
+
+    const primers = try io.glob(root, pattern: "**/*.primer")
+    var rel_p: List<Text> = []
+    for f in primers
+        rel_p.add(paths.relative(f, from: root))
+    end
+    console.print("glob={rel_p}")
+
+    try io.walk_each(root, on_file: function(path)
+        console.print("each={paths.relative(path, from: root)}")
+    end)
+    try files.remove_all(root)
+end
+--- run
+--- prints
+rel=../b/c.txt
+ext=notes/a.md
+glob1=true
+glob2=false
+walk=["README.md", "docs/guide.md", "src/main.primer", "src/sub/util.primer"]
+glob=["src/main.primer", "src/sub/util.primer"]
+each=README.md
+each=docs/guide.md
+each=src/main.primer
+each=src/sub/util.primer
+=== wins2: options required/default/typed/suggest and time format
+--- file main.primer
+module main
+
+import primer.console
+import primer.options
+import primer.time
+
+function read_error(spec: options.Options, args: List<Text>) returns Text
+    const unused = spec.read(args) else return error.message.copy()
+    return "ok"
+end
+
+function int_error(given: options.Given, name: Text) returns Text
+    const unused = given.integer(name) else return error.message.copy()
+    return "ok"
+end
+
+function main() fails options.OptionsError
+    uses console
+    var spec = options.declare("serve", about: "Starts server.")
+    spec.add_required("-c, --config FILE", about: "config file")
+    spec.add_default("-p, --port NUM", default: "8080", about: "port number")
+    spec.add_default("--rate NUM", default: "1.5", about: "rate limit")
+    spec.add("-v, --verbose", about: "verbose output")
+
+    // Missing required fails cleanly
+    console.print("miss={read_error(spec, args: [])}")
+
+    // Defaults + typed getters
+    const g = try spec.read(["--config", "app.json"])
+    const port = (try g.integer("port")) else 0
+    const rate = (try g.float("rate")) else 0.0
+    console.print("cfg={g.value("config") else ""} port={port} rate={rate} has_p={g.has("port")}")
+
+    // Bad integer fails with OptionsError
+    const bad_g = try spec.read(["-c", "a", "-p", "nope"])
+    console.print("bad_int={int_error(bad_g, name: "port")}")
+
+    // Typo suggestions
+    console.print("sug1={spec.suggest("--verbos") else "none"} sug2={spec.suggest("Config") else "none"} sug3={spec.suggest("zzzzz") else "none"}")
+
+    // Custom time format
+    const m = time.Moment(year: 2026, month: 12, day: 3, hour: 21, minute: 5, second: 9, offset: 120)
+    console.print("fmt={m.format("%Y/%m/%d %I:%M %p %a %Z")}")
+end
+--- run
+--- prints
+miss=Missing required option `--config`.
+cfg=app.json port=8080 rate=1.5 has_p=false
+bad_int=`--port` must be a whole number, not `nope`.
+sug1=verbose sug2=config sug3=none
+fmt=2026/12/03 09:05 PM Thu +02:00
+=== wins2: process.run_in working folder and custom environment
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.process
+
+function run_missing(folder: Text) returns Boolean
+    uses process
+    const unused = process.run_in("/bin/pwd", arguments: [], folder: folder, environment: [:]) else
+        return error.message.starts_with("Cannot run /bin/pwd:")
+    end
+    return false
+end
+
+function main() fails Failure
+    uses console, files, process
+    const dir = try files.temporary_folder()
+    try files.write("{dir}/marker.txt", contents: "inside-dir")
+
+    const r1 = try process.run_in("/bin/sh", arguments: ["-c", "cat marker.txt && printf ':%s' \"$PRIMER_GREETING\""], folder: dir, environment: ["PRIMER_GREETING": "hello-env"])
+    console.print("r1={r1.exit_code}:{r1.output.to_text() else ""}")
+
+    // Missing folder fails cleanly with ProcessError
+    console.print("missing_ok={run_missing("{dir}/does-not-exist")}")
+    try files.remove_all(dir)
+end
+--- run
+--- prints
+r1=0:inside-dir:hello-env
+missing_ok=true
+=== wins3: Set and Queue filter, map, sort, any, all, and find
+--- file main.primer
+module main
+
+import primer.console
+
+record Tag implements Comparable
+    rank: Integer
+    name: Text
+end
+
+function compare(self: Tag, other: Tag) returns Integer
+    if self.rank < other.rank
+        return -1
+    else if self.rank > other.rank
+        return 1
+    end
+    return 0
+end
+
+function main()
+    uses console
+    const threshold = 3
+    const s: Set<Integer> = [5, 1, 4, 2, 3]
+    const s_kept = s.filter(function(x) x >= threshold)
+    const s_sorted = s_kept.sort()
+    const s_mapped = s_sorted.map(function(x) x * 10)
+    const s_direct_map = s.map(function(x) x + 1).sort()
+    console.print("set_f={s_sorted} map={s_mapped} dmap={s_direct_map} any={s.any(function(x) x == 4)} all={s.all(function(x) x > 0)} find={s.find(function(x) x > 4) else -1}")
+
+    var q = [30, 10, 40, 20].to_queue()
+    const q_kept = q.filter(function(x) x >= 20)
+    const q_sorted = q.sort()
+    const q_mapped = q.map(function(x) x.divided_by(10))
+    console.print("q_f={q_kept.to_list()} q_s={q_sorted} q_m={q_mapped} q_any={q.any(function(x) x == 10)} q_all={q.all(function(x) x >= 10)} q_find={q.find(function(x) x > 25) else -1}")
+
+    const tags = [Tag(rank: 2, name: "b"), Tag(rank: 1, name: "a"), Tag(rank: 3, name: "c")].to_queue()
+    const sorted_tags = tags.sort()
+    console.print("tags={sorted_tags[0].name},{sorted_tags[1].name},{sorted_tags[2].name}")
+end
+--- run
+--- prints
+set_f=[3, 4, 5] map=[30, 40, 50] dmap=[2, 3, 4, 5, 6] any=true all=true find=5
+q_f=[30, 40, 20] q_s=[10, 20, 30, 40] q_m=[3, 1, 4, 2] q_any=true q_all=true q_find=30
+tags=a,b,c
+=== wins3: primer.collections OrderedMap
+--- file main.primer
+module main
+
+import primer.collections
+import primer.console
+
+function main()
+    uses console
+    var m = collections.ordered_map<Text, Integer>()
+    m.set("delta", value: 4)
+    m.set("alpha", value: 1)
+    m.set("charlie", value: 3)
+    m.set("bravo", value: 2)
+    m.set("bravo", value: 20)
+    console.print("keys={m.keys()} vals={m.values()}")
+    console.print("first={m.first_key() else ""} last={m.last_key() else ""} get_b={m.get("bravo") else 0} has_z={m.has("z")}")
+    console.print("range={m.range_keys("bravo", to: "delta")}")
+    const removed = m.remove("charlie") else -1
+    console.print("removed={removed} len={m.length()} after={m.keys()}")
+    m.clear()
+    console.print("empty={m.is_empty()}")
+end
+--- run
+--- prints
+keys=["alpha", "bravo", "charlie", "delta"] vals=[1, 20, 3, 4]
+first=alpha last=delta get_b=20 has_z=false
+range=["bravo", "charlie", "delta"]
+removed=3 len=3 after=["alpha", "bravo", "delta"]
+empty=true
+=== wins3: primer.options subcommands and primer.http keep-alive helpers
+--- file main.primer
+module main
+
+import primer.console
+import primer.http
+import primer.options
+
+function cmd_error(cli: options.Commands, args: List<Text>) returns Text
+    const unused = cli.read(args) else return error.message.copy()
+    return "ok"
+end
+
+function main() fails Failure
+    uses console
+    var cli = options.commands("tool", about: "Manages items.")
+    var add_cmd = options.declare("add", about: "Adds an item.")
+    add_cmd.add("-f, --force", about: "overwrite existing")
+    add_cmd.takes("NAME", about: "item name")
+    cli.add_command(move add_cmd)
+
+    var rm_cmd = options.declare("remove", about: "Removes an item.")
+    rm_cmd.takes("NAME", about: "item name")
+    cli.add_command(move rm_cmd)
+
+    const c1 = try cli.read(["add", "--force", "widget"])
+    console.print("c1={c1.command} force={c1.given.has("force")} args={c1.given.arguments}")
+
+    const c_help = try cli.read(["--help"])
+    console.print("help_top={c_help.command.is_empty() and c_help.given.has("help")}")
+    console.print("typo={cmd_error(cli, args: ["remov"])}")
+    console.print("miss={cmd_error(cli, args: [])}")
+    const sub_help = cli.help_for("add") else ""
+    console.print("sub_usage={sub_help.starts_with("Usage: tool add [OPTIONS] NAME")}")
+
+    // HTTP keep-alive wire format & header checks
+    const req_ka = http.Request(method: "GET", target: "/a", headers: [:], body: [])
+    const req_cl = http.Request(method: "GET", target: "/a", headers: ["connection": "close"], body: [])
+    console.print("ka={req_ka.wants_keep_alive()} cl={req_cl.wants_keep_alive()}")
+
+    const resp_ka = try http.response_bytes(http.reply(200, text: "ok"), keep_alive: true)
+    const resp_txt = resp_ka.to_text() else ""
+    console.print("resp_ka={resp_txt.contains("connection: keep-alive") and resp_txt.contains("content-length: 2")}")
+
+    const req_raw = try http.request_bytes_keep_alive("POST", address: http.Address(host: "example.com", port: 80, target: "/up"), headers: [:], body: "hi".to_bytes(), usual_port: 80)
+    const req_txt = req_raw.to_text() else ""
+    console.print("req_ka={req_txt.contains("connection: keep-alive") and req_txt.contains("content-length: 2")}")
+end
+--- run
+--- prints
+c1=add force=true args=["widget"]
+help_top=true
+typo=Unknown command `remov`. Did you mean `remove`?
+miss=Missing command. Run `tool --help` to see available commands.
+sub_usage=true
+ka=true cl=false
+resp_ka=true
+req_ka=true
+=== wins4: Decimal round_with modes and divided_by with places
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    const a: Decimal = 2.5
+    const b: Decimal = 3.5
+    const c: Decimal = -2.5
+    const d: Decimal = 1.234
+    const tiny: Decimal = 0.0001
+    const ntiny: Decimal = -0.0001
+
+    console.print("half_up={a.round_with(0, mode: "half_up")},{b.round_with(0, mode: "half_up")},{c.round_with(0, mode: "half_up")}")
+    console.print("half_even={a.round_with(0, mode: "half_even")},{b.round_with(0, mode: "half_even")},{c.round_with(0, mode: "half_even")}")
+    console.print("floor={d.round_with(2, mode: "floor")},{c.round_with(0, mode: "floor")},{ntiny.round_with(2, mode: "floor")}")
+    console.print("ceil={d.round_with(2, mode: "ceiling")},{c.round_with(0, mode: "ceiling")},{tiny.round_with(2, mode: "ceiling")}")
+    console.print("trunc={d.round_with(2, mode: "truncate")},{c.round_with(0, mode: "truncate")}")
+
+    const one: Decimal = 1.0
+    const two: Decimal = 2.0
+    const three: Decimal = 3.0
+    console.print("div={one.divided_by(three, places: 2)},{two.divided_by(three, places: 4)}")
+end
+--- run
+--- prints
+half_up=3.0,4.0,-3.0
+half_even=2.0,4.0,-2.0
+floor=1.23,-3.0,-0.01
+ceil=1.24,-2.0,0.01
+trunc=1.23,-2.0
+div=0.33,0.6667
+=== wins4: HTTP pipelined buffer parsing, chunk framing, HTTPS/close_write check, and math utilities
+--- file main.primer
+module main
+
+import primer.console
+import primer.http
+import primer.https
+import primer.math
+import primer.network
+
+// Verify Connection.close_write and https keep-alive APIs type-check cleanly
+function unused_half_close(conn: network.Connection) fails NetError
+    try conn.close_write()
+end
+
+function main() fails http.HttpError
+    uses console
+    // Pipelined HTTP/1.1 requests in one buffer
+    const r1 = try http.request_bytes_keep_alive("GET", address: http.Address(host: "ex.com", port: 80, target: "/one"), headers: [:], body: [], usual_port: 80)
+    const r2 = try http.request_bytes_keep_alive("POST", address: http.Address(host: "ex.com", port: 80, target: "/two"), headers: [:], body: "hello".to_bytes(), usual_port: 80)
+    var buf = r1.copy()
+    buf.add_all(r2)
+
+    const p1 = (try http.parse_request_buffer(buf, limit: 1024, ended: false)) else fail http.HttpError(message: "p1")
+    buf = buf.slice(p1.consumed, length: buf.length() - p1.consumed)
+    const p2 = (try http.parse_request_buffer(buf, limit: 1024, ended: false)) else fail http.HttpError(message: "p2")
+    buf = buf.slice(p2.consumed, length: buf.length() - p2.consumed)
+    console.print("reqs={p1.request.target},{p2.request.target}:{p2.request.body.to_text() else ""} left={buf.length()}")
+
+    // Pipelined HTTP/1.1 responses in one buffer (fixed + chunked)
+    const a1 = try http.response_bytes(http.reply(200, text: "first"), keep_alive: true)
+    const a2 = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\nconnection: keep-alive\r\n\r\n5\r\nhello\r\n0\r\n\r\n".to_bytes()
+    var rbuf = a1.copy()
+    rbuf.add_all(a2)
+    var s1 = http.nothing_seen()
+    const got1 = (try http.answer_consumed(rbuf, head_only: false, ended: false, seen: change s1)) else fail http.HttpError(message: "a1")
+    rbuf = rbuf.slice(got1.consumed, length: rbuf.length() - got1.consumed)
+    var s2 = http.nothing_seen()
+    const got2 = (try http.answer_consumed(rbuf, head_only: false, ended: false, seen: change s2)) else fail http.HttpError(message: "a2")
+    rbuf = rbuf.slice(got2.consumed, length: rbuf.length() - got2.consumed)
+    console.print("resps={got1.response.body.to_text() else ""},{got2.response.body.to_text() else ""} left={rbuf.length()}")
+
+    // Chunk framing & chunked request head
+    const chead = try http.chunked_request_head("POST", address: http.Address(host: "api.test", port: 443, target: "/stream"), headers: [:], usual_port: 443)
+    const cframe = http.chunk_frame("primer".to_bytes())
+    console.print("chunked={(chead.to_text() else "").contains("transfer-encoding: chunked")} frame={(cframe.to_text() else "") == "6\r\nprimer\r\n"}")
+
+    // Math utilities
+    console.print("math={math.clamp(12.0, low: 0.0, high: 10.0)} {math.lerp(0.0, to: 100.0, by: 0.25)} {math.tanh(50.0)} {math.is_finite(math.tau())}")
+end
+--- run
+--- prints
+reqs=/one,/two:hello left=0
+resps=first,hello left=0
+chunked=true frame=true
+math=10.0 25.0 1.0 true
+=== wins5: pattern Unicode \p{...} and \P{...} classes
+--- file main.primer
+module main
+
+import primer.console
+import primer.pattern
+
+function main() fails pattern.PatternError
+    uses console
+    const letters = try pattern.read('\p{L}+')
+    const found = letters.all_in("hello café Ωmega мир 日本語 123")
+    var words: List<Text> = []
+    for m in found
+        words.add(m.text.copy())
+    end
+    console.print("letters={words}")
+
+    const upper = try pattern.read('^\p{Lu}\p{Ll}+$')
+    console.print("upper={upper.matches("Élève")},{upper.matches("élève")}")
+
+    const non_letters = try pattern.read('\P{L}+')
+    if const nl = non_letters.first_in("abc123def")
+        console.print("non_l={nl.text}")
+    end
+
+    const in_class = try pattern.read('^[\p{L}\p{N}_]+$')
+    console.print("class={in_class.matches("café_42")},{in_class.matches("café 42")}")
+end
+--- run
+--- prints
+letters=["hello", "café", "Ωmega", "мир", "日本語"]
+upper=true,false
+non_l=123
+class=true,false
+=== wins5: store checksummed reads, bit-rot detection, and multi-task SharedStore
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.store
+
+function verify_error(db: store.Store, key: Text) returns Boolean
+    uses files
+    const unused = db.get_verified(key) else
+        return error.message.contains("Checksum mismatch")
+    end
+    return false
+end
+
+function run_shared_worker(handle: store.SharedStore) fails store.StoreError
+    uses console
+    try handle.put("k1", value: "v1")
+    try handle.put("k2", value: "v2")
+    try handle.put("k3", value: "v3")
+    try handle.remove("k2")
+    try handle.compact()
+    const v1 = (try handle.get_verified("k1")) else ""
+    const ks = try handle.keys()
+    const has2 = try handle.has("k2")
+    console.print("shared={v1} keys={ks} has2={has2}")
+    handle.stop()
+end
+
+function main() fails Failure
+    uses console, files
+    const dir = try files.temporary_folder()
+    const path = "{dir}/data.store"
+
+    // Checksummed reads and bit-rot detection
+    var db = try store.open(path)
+    try db.put("greeting", value: "hello world")
+    try db.verify()
+    console.print("verified={(try db.get_verified("greeting")) else ""}")
+
+    // Corrupt a byte inside the stored value on disk
+    const place = db.places["greeting"]
+    try files.write_part(path, at: place.start, contents: "X".to_bytes())
+    console.print("bitrot_caught={verify_error(db, key: "greeting")}")
+    db.close()
+
+    // Multi-task SharedStore inside `together`
+    const shared_path = "{dir}/shared.store"
+    var db2 = try store.open(shared_path)
+    const handle = store.shared()
+    try together
+        start store.serve(move db2, handle: handle)
+        start run_shared_worker(handle)
+    end
+    try files.remove_all(dir)
+end
+--- run
+--- prints
+verified=hello world
+bitrot_caught=true
+shared=v1 keys=["k1", "k3"] has2=false
+=== wins5: json path/merge/constructors and encoding Base64URL
+--- file main.primer
+module main
+
+import primer.console
+import primer.encoding
+import primer.json
+
+function bad_b64url(s: Text) returns Boolean
+    const unused = encoding.from_base64url(s) else return true
+    return false
+end
+
+function main() fails Failure
+    uses console
+    const doc = try json.parse('{"cfg": {"host": "db.local", "ports": [5432, 5433]}, "empty": null}')
+    console.print("path={doc.at_path("cfg.ports.1").as_integer() else 0} has={doc.has_key("empty")},{doc.has_key("missing")}")
+
+    const base = json.of_object(["a": json.of_integer(1), "nested": json.of_object(["x": json.of_text("old"), "keep": json.of_boolean(true)])])
+    const patch = json.of_object(["nested": json.of_object(["x": json.of_text("new"), "y": json.of_integer(2)]), "arr": json.of_list([json.of_integer(9)])])
+    const merged = json.merge(base, with: patch)
+    console.print("merged={json.write(merged)}")
+
+    const payload: Bytes = [251, 255, 191, 62, 63, 72, 105]
+    const b64u = encoding.to_base64url(payload)
+    const decoded = try encoding.from_base64url(b64u)
+    console.print("b64url={b64u} roundtrip={decoded == payload} rejects_plus={bad_b64url("ab+c")}")
+end
+--- run
+--- prints
+path=5433 has=true,false
+merged={"a":1,"nested":{"x":"new","keep":true,"y":2},"arr":[9]}
+b64url=-_-_Pj9IaQ roundtrip=true rejects_plus=true
+=== wins6: primer.log Map variables for fields and files.lock_shared
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.log
+
+function main() fails FileError
+    uses console, files, log
+    var meta: Map<Text, Text> = ["req": "r42"]
+    meta.set("user", value: "ada")
+    log.info("handled", fields: meta)
+
+    const counts: Map<Text, Integer> = ["rows": 7, "ms": 12]
+    log.warning("slow", fields: counts)
+
+    const dir = try files.temporary_folder()
+    const path = "{dir}/shared.lock"
+    try files.write(path, contents: "ok")
+    try files.lock_shared(path)
+    console.print("read={try files.read(path)}")
+    try files.unlock(path)
+    try files.lock(path)
+    try files.unlock(path)
+    try files.remove_all(dir)
+    console.print("locks_ok=true")
+end
+--- run no-waiting
+--- prints
+read=ok
+locks_ok=true
+--- says
+1970-01-01T00:00:00.000Z INFO    handled req=r42 user=ada
+1970-01-01T00:00:00.000Z WARNING slow rows=7 ms=12
+=== wins6: primer.toml parser, writer, and round-trip
+--- file main.primer
+module main
+
+import primer.console
+import primer.toml
+
+function main() fails toml.TomlError
+    uses console
+    const src = [
+        "# App config",
+        'title = "Primer App"',
+        "hex = 0xFF",
+        "ratio = 1.5",
+        "enabled = true",
+        'tags = ["fast", "safe"]',
+        "",
+        "[server]",
+        'host = "127.0.0.1"',
+        "ports = [8080, 8443]",
+        'meta = { env = "prod", workers = 4 }',
+        "",
+        "[database.primary]",
+        "dsn = 'postgres://localhost/app'",
+        "",
+        "[[plugins]]",
+        'name = "auth"',
+        "",
+        "[[plugins]]",
+        'name = "metrics"'
+    ].join("\n")
+    const doc = try toml.parse(src)
+    console.print("title={doc.get("title").as_text() else ""} hex={doc.get("hex").as_integer() else 0} en={doc.get("enabled").as_boolean() else false}")
+    console.print("srv={doc.at_path("server.host").as_text() else ""}:{doc.at_path("server.ports.1").as_integer() else 0} w={doc.at_path("server.meta.workers").as_integer() else 0}")
+    console.print("db={doc.at_path("database.primary.dsn").as_text() else ""}")
+    console.print("plugs={doc.at_path("plugins.0.name").as_text() else ""},{doc.at_path("plugins.1.name").as_text() else ""}")
+
+    // Round-trip through toml.write -> toml.parse
+    const written = toml.write(doc)
+    const doc2 = try toml.parse(written)
+    console.print("rt={doc2.at_path("server.host").as_text() else ""}:{doc2.at_path("plugins.1.name").as_text() else ""}")
+end
+--- run
+--- prints
+title=Primer App hex=255 en=true
+srv=127.0.0.1:8443 w=4
+db=postgres://localhost/app
+plugs=auth,metrics
+rt=127.0.0.1:metrics
+=== wins6: primer.semver parsing, Comparable sorting, and constraint matching
+--- file main.primer
+module main
+
+import primer.console
+import primer.semver
+
+function main() fails semver.SemverError
+    uses console
+    var versions = [
+        try semver.parse("2.0.0"),
+        try semver.parse("1.0.0-alpha.beta"),
+        try semver.parse("1.0.0-alpha.1"),
+        try semver.parse("1.0.0"),
+        try semver.parse("1.0.0-alpha")
+    ]
+    versions.sort_in_place()
+    var names: List<Text> = []
+    for v in versions
+        names.add(v.to_text())
+    end
+    console.print("sorted={names}")
+
+    const v = try semver.parse("1.4.2+build.7")
+    const v_other = try semver.parse("1.4.2+build.99")
+    console.print("build_eq={v.compare(v_other) == 0} next={v.next_minor().to_text()},{v.next_major().to_text()}")
+    console.print("sat={try v.satisfies("^1.2.0")},{try v.satisfies("~1.4.0")},{try v.satisfies(">=1.5.0")},{try v.satisfies("1.4.*")}")
+end
+--- run
+--- prints
+sorted=["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0", "2.0.0"]
+build_eq=true next=1.5.0,2.0.0
+sat=true,true,false,true
+=== files.permissions reads POSIX permission mode as octal text
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+function main()
+    uses files, console
+    const path = files.temporary_file() else return
+    files.set_permissions(path, to: "755") else return
+    const p1 = files.permissions(path) else ""
+    files.set_permissions(path, to: "600") else return
+    const p2 = files.permissions(path) else ""
+    files.remove(path) else return
+    console.print("{p1},{p2}")
+end
+--- run
+--- prints
+755,600
+=== PRIMER_LOG_FILE writes structured log lines to a file sink
+--- file main.primer
+module main
+import primer.console
+import primer.files
+import primer.log
+
+function main()
+    uses files, log, console
+    log.info("saved", fields: ["item": "book", "count": 3])
+    const body = files.read("batch_a_test.log") else ""
+    files.remove("batch_a_test.log") else return
+    console.print(body.trim())
+end
+--- run no-waiting
+--- set
+PRIMER_LOG_FILE=batch_a_test.log
+PRIMER_LOG_FORMAT=json
+--- prints
+{"time":"1970-01-01T00:00:00.000Z","level":"info","message":"saved","fields":{"item":"book","count":3}}
+=== select: case send value to channel, mixed receive/send, blocking send, and closed else
+--- file main.primer
+module main
+import primer.console
+import primer.clock
+
+function producer(ch: Channel<Text>)
+    select
+        case send "first" to ch
+        else
+    end
+    select
+        case send "second" to ch
+        else
+    end
+    ch.close()
+end
+
+function main()
+    uses clock, console
+    // 1. Immediate send + timeout fallback when full
+    const c1 = Channel<Text>(capacity: 1)
+    var ok1 = false
+    select
+        case send "alpha" to c1
+            ok1 = true
+        case timeout after 0.0
+        else
+    end
+    var fell_back = false
+    select
+        case send "beta" to c1
+        case timeout after 0.0
+            fell_back = true
+        else
+    end
+    // 2. Mixed send and receive: receive wins when ready, send runs when second channel has room
+    const c2 = Channel<Integer>(capacity: 1)
+    var got_from_c1 = ""
+    select
+        case msg from c1
+            got_from_c1 = msg.copy()
+        case send 99 to c2
+        else
+    end
+    var sent_99 = false
+    select
+        case msg from c1
+            got_from_c1 = msg.copy()
+        case send 99 to c2
+            sent_99 = true
+        case timeout after 0.0
+        else
+    end
+    const n = c2.receive() else -1
+    // 3. Closed channel runs else
+    c1.close()
+    var hit_else = false
+    select
+        case send "never" to c1
+        else
+            hit_else = true
+    end
+    // 4. Blocking select-send unblocks when consumer receives
+    const pipe = Channel<Text>(capacity: 1)
+    var items: List<Text> = []
+    together
+        start producer(pipe)
+        for item in pipe
+            items.add(item.copy())
+        end
+    end
+    console.print("ok1={ok1} full={fell_back} got={got_from_c1} sent99={sent_99} n={n} else={hit_else} pipe={items.join(",")}")
+end
+--- run
+--- prints
+ok1=true full=true got=alpha sent99=true n=99 else=true pipe=first,second
+=== process.start streams stdin, stdout, stderr, wait, kill, and clean drop
+--- file main.primer
+module main
+import primer.console
+import primer.process
+
+function read_all_out(child: process.Child) returns Text fails ProcessError
+    var buf = "".to_bytes()
+    while true
+        if const chunk = try child.read_output(16)
+            buf.add_all(chunk)
+        else
+            break
+        end
+    end
+    return buf.to_text() else ""
+end
+
+function read_all_err(child: process.Child) returns Text fails ProcessError
+    var buf = "".to_bytes()
+    while true
+        if const chunk = try child.read_errors(16)
+            buf.add_all(chunk)
+        else
+            break
+        end
+    end
+    return buf.to_text() else ""
+end
+
+function wait_error(child: process.Child) returns Text
+    const code = child.wait() else
+        return error.message.copy()
+    end
+    return "exit:{code}"
+end
+
+function spawn_and_drop() fails ProcessError
+    uses process
+    const bg = try process.start("/bin/sleep", arguments: ["30"])
+    // Dropped without wait(): automatically killed and reaped cleanly
+end
+
+function main()
+    uses process, console
+    // 1. Streaming stdin -> stdout with /bin/cat
+    const cat = process.start("/bin/cat", arguments: []) else return
+    cat.write_input("hello ".to_bytes()) else return
+    cat.write_input("streaming".to_bytes()) else return
+    cat.close_input()
+    const echoed = read_all_out(cat) else ""
+    const c1 = cat.wait() else -1
+
+    // 2. Separate stdout + stderr + non-zero exit code
+    const sh = process.start("/bin/sh", arguments: ["-c", "echo out_line; echo err_line >&2; exit 7"]) else return
+    const sout = read_all_out(sh) else ""
+    const serr = read_all_err(sh) else ""
+    const c2 = sh.wait() else -1
+
+    // 3. kill() stops a long-running child and wait() reports signal failure
+    const sleeper = process.start("/bin/sleep", arguments: ["30"]) else return
+    sleeper.kill()
+    const killed_msg = wait_error(sleeper)
+
+    // 4. Dropping an unwaited child cleans up without hanging
+    spawn_and_drop() else return
+
+    console.print("cat={c1}:{echoed}")
+    console.print("sh={c2}:{sout.trim()}:{serr.trim()}")
+    console.print("killed={killed_msg.contains("signal 9")}")
+end
+--- run
+--- prints
+cat=0:hello streaming
+sh=7:out_line:err_line
+killed=true
+=== network.bind_udp binds ephemeral port, closes cleanly, and rejects closed socket calls
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+function check_datagram(udp: network.UdpSocket) fails NetError
+    const dgram = try udp.receive_from(64)
+    const msg = dgram.data.to_text() else ""
+    try udp.send_to(msg.to_bytes(), host: dgram.host, port: dgram.port)
+end
+
+function send_err(udp: network.UdpSocket, port: Integer) returns Text
+    udp.send_to("hi".to_bytes(), host: "127.0.0.1", port: port) else
+        return error.message.copy()
+    end
+    return ""
+end
+
+function recv_err(udp: network.UdpSocket) returns Text
+    const ignored = udp.receive_from(64) else
+        return error.message.copy()
+    end
+    return ""
+end
+
+function main()
+    uses network, console
+    const udp = network.bind_udp("127.0.0.1", port: 0) else
+        console.print("bind_err:{error.message}")
+        return
+    end
+    const p = udp.port()
+    udp.close()
+    const send_closed = send_err(udp, port: p).contains("closed")
+    const recv_closed = recv_err(udp).contains("closed")
+    console.print("port_ok={p > 0} send_closed={send_closed} recv_closed={recv_closed}")
+end
+--- run
+--- prints
+port_ok=true send_closed=true recv_closed=true
+=== direct conversions between fixed-width integer types (widening and fallible narrowing)
+--- file main.primer
+module main
+import primer.console
+
+function try_u64_to_byte(v: UInt64) returns Text
+    const b = v.to_byte() else
+        return error.message.copy()
+    end
+    return "ok:{b}"
+end
+
+function main()
+    uses console
+    // Lossless widening (no `else` required)
+    const i8: Int8 = -42
+    const i16: Int16 = i8.to_int16()
+    const i32: Int32 = i16.to_int32()
+    const b: Byte = 200
+    const b_to_i16: Int16 = b.to_int16()
+    const b_to_i32: Int32 = b.to_int32()
+    const u16: UInt16 = 50000
+    const u16_to_i32: Int32 = u16.to_int32()
+
+    // Fallible narrowing and sign-changing conversions
+    const narrowed = i32.to_int8() else 0
+    const neg_u16 = i16.to_uint16() else 999
+    const pos_i16: Int16 = 123
+    const pos_b = pos_i16.to_byte() else 0
+    const u32: UInt32 = 300
+    const u32_bad_b = u32.to_byte() else 77
+    const u32_ok_u16 = u32.to_uint16() else 0
+
+    // UInt64 with bit 63 set must fail cleanly instead of being treated as -1
+    const zero_u64: UInt64 = 0
+    const max_u64: UInt64 = zero_u64.bit_not()
+    const small_u64: UInt64 = 250
+    const max_msg = try_u64_to_byte(max_u64)
+    const ok_msg = try_u64_to_byte(small_u64)
+
+    console.print("widen={i16},{i32},{b_to_i16},{b_to_i32},{u16_to_i32}")
+    console.print("narrow={narrowed},{neg_u16},{pos_b},{u32_bad_b},{u32_ok_u16}")
+    console.print("u64={ok_msg}|{max_msg.starts_with("18446744073709551615")}")
+end
+--- run
+--- prints
+widen=-42,-42,200,200,50000
+narrow=-42,999,123,77,300
+u64=ok:250|true
+=== primer test runs examples using clock instantly with virtual clock
+--- file main.primer
+module main
+import primer.clock
+
+function elapsed_after(delay: Float) returns Float
+    uses clock
+    example elapsed_after(10.0) == 10.0
+    example elapsed_after(2.5) == 2.5
+    const start = clock.monotonic()
+    clock.sleep(delay)
+    return clock.monotonic() - start
+end
+
+function timed_race() returns Boolean
+    uses clock
+    example timed_race() == true
+    const ch = Channel<Integer>(capacity: 1)
+    select
+        case n from ch
+            return false
+        case timeout after 5.0
+            return clock.now() >= 5.0
+        else
+            return false
+    end
+end
+
+function main()
+end
+--- test
+--- prints
+3 example(s) passed, 0 failed.
+=== interface type inspection (is) and safe downcasting (as)
+--- file main.primer
+module main
+import primer.console
+
+interface Shape
+    function describe(self) returns Text
+end
+
+record Circle implements Shape
+    name: Text
+    radius: Integer
+end
+
+function describe(self: Circle) returns Text
+    return "circle:{self.name}:{self.radius}"
+end
+
+record BoxShape implements Shape
+    width: Integer
+    height: Integer
+end
+
+function describe(self: BoxShape) returns Text
+    return "box:{self.width}x{self.height}"
+end
+
+function inspect(shape: Shape) returns Text
+    const is_c = shape is Circle
+    const is_b = shape is BoxShape
+    if const c = shape as Circle
+        return "C({is_c},{is_b}):{c.name}:{c.radius}"
+    end
+    if const b = shape as BoxShape
+        return "B({is_c},{is_b}):{b.width * b.height}"
+    end
+    return "none"
+end
+
+function main()
+    uses console
+    var shapes: List<Shape> = []
+    shapes.add(Circle(name: "sun", radius: 5))
+    shapes.add(BoxShape(width: 3, height: 4))
+    var out: List<Text> = []
+    for s in shapes
+        out.add(inspect(s))
+    end
+    // Test `as` returning nothing + fallback `else`
+    const fallback = shapes[1] as Circle else Circle(name: "fallback", radius: 0)
+    console.print(out.join("|"))
+    console.print("fb={fallback.name}:{fallback.radius}")
+end
+--- run
+--- prints
+C(true,false):sun:5|B(false,true):12
+fb=fallback:0
+=== tuples: literals, types, .0/.1 indexing, nested .0.1, destructuring, generics, display, equality, and map keys
+--- file main.primer
+module main
+import primer.console
+
+function divmod(a: Integer, b: Integer) returns (Integer, Integer)
+    return (a.divided_by(b), a % b)
+end
+
+function swap<A, B>(move pair: (A, B)) returns (B, A)
+    const (first, second) = move pair
+    return (move second, move first)
+end
+
+function make_triple() returns (Text, Integer, Boolean)
+    return ("primer", 42, true)
+end
+
+function main()
+    uses console
+    // Return multi-value tuple + destructuring
+    const (q, r) = divmod(17, b: 5)
+    // Owned heap elements + wildcard `_` + generic swap
+    const (label, _, flag) = make_triple()
+    const swapped = swap(("left", 99))
+    // Positional indexing including nested `.0.1`
+    const nested: ((Integer, Text), Boolean) = ((7, "deep"), false)
+    const inner_text = nested.0.1.copy()
+    // Borrowing destructuring from existing variable + var destructuring
+    const coords = (10, 20)
+    var (cx, cy) = coords
+    cx = cx + 5
+    // Equality, display, and tuple as Map key
+    const same = (1, "a") == (1, "a")
+    const diff = (1, "a") != (2, "a")
+    var grid: Map<(Integer, Integer), Text> = [:]
+    grid.set((1, 2), value: "treasure")
+    const found = grid.get((1, 2)) else "none"
+    console.print("qr={q},{r} triple={label},{flag} swap={swapped.0},{swapped.1}")
+    console.print("nested={nested.0.0},{inner_text} coords={cx},{cy}")
+    console.print("show={swapped} eq={same},{diff} map={found}")
+end
+--- run
+--- prints
+qr=3,2 triple=primer,true swap=99,left
+nested=7,deep coords=15,20
+show=(99, "left") eq=true,true map=treasure
+=== primer.pattern: (?u) Unicode \w, \b, (?ui) case folding, and compile-time pattern.compile
+--- file main.primer
+module main
+import primer.console
+import primer.pattern
+
+function main()
+    uses console
+    // Compile-time validated pattern literal (no `else` needed!)
+    const date = pattern.compile('(\d{4})-(\d\d)')
+    const m = date.first_in("born 2026-12")
+    var ym = ""
+    if const hit = m
+        ym = "{hit.group(1) else ""}/{hit.group(2) else ""}"
+    end
+    // (?u) Unicode \w and \b
+    const uword = pattern.compile('(?u)\b\w+\b')
+    var words: List<Text> = []
+    for hit in uword.all_in("café résumé москва")
+        words.add(hit.text.copy())
+    end
+    // (?ui) Unicode case folding across Latin-1, Greek, and Cyrillic
+    const cafe = pattern.compile('(?ui)café')
+    const greek = pattern.compile('(?ui)αβγ')
+    const cyr = pattern.compile('(?ui)москва')
+    console.print("date={ym} words={words.join(",")}")
+    console.print("fold={cafe.matches("CAFÉ")},{greek.matches("ΑΒΓ")},{cyr.matches("МОСКВА")}")
+end
+--- run
+--- prints
+date=2026/12 words=café,résumé,москва
+fold=true,true,true
+=== primer.pattern: pattern.compile reports invalid pattern syntax at compile time
+--- file main.primer
+module main
+import primer.pattern
+
+function main()
+    const bad = pattern.compile('a(unclosed')
+end
+--- check
+--- problems
+main.primer:5:33 Invalid pattern: character 2 of the pattern: this `(` is never closed.
+=== primer doc --html generates cross-linked HTML pages and index.html
+--- file alpha.primer
+// Alpha helpers.
+module alpha
+
+// Doubles a number.
+public function twice(n: Integer) returns Integer
+    return n * 2
+end
+--- file beta.primer
+// Beta types.
+module beta
+
+// A 2D point.
+public record Point
+    x: Integer
+    y: Integer
+end
+--- file check.sh
+"$1/primer" doc --html -o out alpha.primer beta.primer
+grep -q 'href="alpha.html"' out/index.html && echo "idx_alpha=ok"
+grep -q 'href="beta.html"' out/index.html && echo "idx_beta=ok"
+grep -q 'href="beta.html"' out/alpha.html && echo "nav_cross=ok"
+grep -q 'id="twice"' out/alpha.html && echo "anchor_fn=ok"
+--- start /bin/sh check.sh $PRIMER
+--- prints
+Wrote 2 HTML page(s) and index.html to out.
+idx_alpha=ok
+idx_beta=ok
+nav_cross=ok
+anchor_fn=ok
+=== primer format --width wraps long lines cleanly and is idempotent
+--- file sample.primer
+module sample
+
+function combine(first_argument: Integer, second_argument: Integer, third_argument: Integer) returns Integer
+    return first_argument + second_argument + third_argument
+end
+
+function main()
+    const total = combine(100, second_argument: 200, third_argument: 300)
+end
+--- file check.sh
+"$1/primer" format --width 55 sample.primer >/dev/null
+cat sample.primer
+echo "IDEMPOTENT"
+"$1/primer" format --check --width 55 sample.primer && echo "idempotent=ok"
+--- start /bin/sh check.sh $PRIMER
+--- prints
+module sample
+
+function combine(
+    first_argument: Integer,
+    second_argument: Integer,
+    third_argument: Integer
+) returns Integer
+    return first_argument + second_argument + third_argument
+end
+
+function main()
+    const total = combine(
+        100,
+        second_argument: 200,
+        third_argument: 300
+    )
+end
+IDEMPOTENT
+idempotent=ok
+=== primer replay --step steps forward and backward through recorded trace events
+--- file main.primer
+module main
+import primer.console
+import primer.clock
+
+function main()
+    uses console, clock
+    const t1 = clock.now()
+    console.print("step1")
+    const t2 = clock.now()
+    console.print("step2")
+end
+--- file check.sh
+PRIMER_TASKS=no-waiting "$1/primer" run --record run.trace main.primer >/dev/null 2>&1
+printf "n\nb\nc\n" | "$1/primer" replay --step run.trace main.primer | grep -E '^Replay trace:|^\[|^  \|'
+--- start /bin/sh check.sh $PRIMER
+--- prints
+Replay trace: main.primer (5 event(s))
+[1/5] main:7 clock.now
+  | const t1 = clock.now()
+[2/5] main:8 console.print
+  | console.print("step1")
+[1/5] main:7 clock.now
+  | const t1 = clock.now()
+[2/5] main:8 console.print
+  | console.print("step1")
+[3/5] main:9 clock.now
+  | const t2 = clock.now()
+[4/5] main:10 console.print
+  | console.print("step2")
+[5/5] end: returned
+=== primer language-server supports references, rename, and signatureHelp
+--- file main.primer
+module main
+
+// Adds two integers.
+function sum_two(first: Integer, second: Integer) returns Integer
+    return first + second
+end
+
+function main()
+    const a = sum_two(1, second: 2)
+    const b = sum_two(a, second: 3)
+end
+--- file go.sh
+say() { printf 'Content-Length: %d\r\n\r\n%s' "${#1}" "$1"; }
+here=$(pwd)
+text=$(cat main.primer | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')
+{
+    say '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+    say '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://'"$here"'/main.primer","text":'"$text"'}}}'
+    say '{"jsonrpc":"2.0","id":2,"method":"textDocument/references","params":{"textDocument":{"uri":"file://'"$here"'/main.primer"},"position":{"line":8,"character":16},"context":{"includeDeclaration":true}}}'
+    say '{"jsonrpc":"2.0","id":3,"method":"textDocument/rename","params":{"textDocument":{"uri":"file://'"$here"'/main.primer"},"position":{"line":8,"character":16},"newName":"add_pair"}}'
+    say '{"jsonrpc":"2.0","id":4,"method":"textDocument/signatureHelp","params":{"textDocument":{"uri":"file://'"$here"'/main.primer"},"position":{"line":8,"character":26}}}'
+    say '{"jsonrpc":"2.0","id":5,"method":"shutdown"}'
+    say '{"jsonrpc":"2.0","method":"exit"}'
+} | "$1/primer" language-server | tr -d '\r' | sed "s|file://$here/||g; s/Content-Length: [0-9]*//g" | grep '"id":[234]'
+--- start /bin/sh go.sh $PRIMER
+--- prints
+{"jsonrpc":"2.0","id":2,"result":[{"uri":"main.primer","range":{"start":{"line":3,"character":9},"end":{"line":3,"character":16}}},{"uri":"main.primer","range":{"start":{"line":8,"character":14},"end":{"line":8,"character":21}}},{"uri":"main.primer","range":{"start":{"line":9,"character":14},"end":{"line":9,"character":21}}}]}
+{"jsonrpc":"2.0","id":3,"result":{"changes":{"main.primer":[{"range":{"start":{"line":3,"character":9},"end":{"line":3,"character":16}},"newText":"add_pair"},{"range":{"start":{"line":8,"character":14},"end":{"line":8,"character":21}},"newText":"add_pair"},{"range":{"start":{"line":9,"character":14},"end":{"line":9,"character":21}},"newText":"add_pair"}]}}}
+{"jsonrpc":"2.0","id":4,"result":{"signatures":[{"label":"function sum_two(first: Integer, second: Integer) returns Integer","parameters":[{"label":"first: Integer"},{"label":"second: Integer"}],"documentation":"Adds two integers."}],"activeSignature":0,"activeParameter":1}}

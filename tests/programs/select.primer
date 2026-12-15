@@ -1,0 +1,242 @@
+// `select`: waiting for the first of several channels to have a value.
+// Only one task at a time prints, and the times are far apart, so the output is the same on every run.
+// With the argument `stuck`, the program shows a `select` that can never go on.
+module select_cases
+
+import primer.console
+import primer.clock
+import primer.environment
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+// Sends its numbers and closes the channel.
+function count_up(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function send_jobs(jobs: Channel<Job>, count: Integer)
+    for id in range(1, to: count)
+        jobs.send(Job(id: id, words: ["job", "{id}"]))
+    end
+    jobs.close()
+end
+
+function send_later(letters: Channel<Text>, letter: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    letters.send(letter.copy())
+end
+
+// Takes from whichever channel has a value, until both are closed.
+function merge(odd: Channel<Integer>, even: Channel<Integer>) returns Integer
+    var total = 0
+    while true
+        select
+            case n from odd
+                total = total + n
+            case n from even
+                total = total + n * 1000
+            else
+                return total
+        end
+    end
+    return total
+end
+
+// Two kinds of value in one `select`, and each belongs to the case that received it.
+function mixed(jobs: Channel<Job>, numbers: Channel<Integer>) returns List<Text>
+    var seen: List<Text> = []
+    var open = true
+    while open
+        select
+            case job from jobs
+                seen.add(job.words.join(" "))
+            case n from numbers
+                seen.add("number {n}")
+            else
+                open = false
+        end
+    end
+    return seen.sort()
+end
+
+// The first case listed wins when both have a value.
+function urgent_first() returns List<Text>
+    const urgent = Channel<Text>(capacity: 3)
+    const normal = Channel<Text>(capacity: 3)
+    normal.send("n1")
+    urgent.send("u1")
+    normal.send("n2")
+    urgent.send("u2")
+    urgent.close()
+    normal.close()
+    var order: List<Text> = []
+    while true
+        select
+            case message from urgent
+                order.add(move message)
+            case message from normal
+                order.add(move message)
+            else
+                break
+        end
+    end
+    return order
+end
+
+// Gives up when nothing comes in time.
+function wait_briefly(letters: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case letter from letters
+            return letter
+        case timeout after patience
+            return "nothing in {patience}"
+        else
+            return "closed"
+    end
+end
+
+function timeouts() returns List<Text>
+    uses clock
+    var results: List<Text> = []
+    const letters = Channel<Text>(capacity: 1)
+    results.add(wait_briefly(letters, patience: 0.05))  // nothing was sent
+    results.add(wait_briefly(letters, patience: 0.0))   // no waiting at all
+    letters.send("a")
+    results.add(wait_briefly(letters, patience: 0.0))   // a value that is there is taken even so
+    letters.close()
+    results.add(wait_briefly(letters, patience: 5.0))
+    return results
+end
+
+function answer(letters: Channel<Text>, patience: Float) returns Text
+    uses clock
+    return wait_briefly(letters, patience: patience)
+end
+
+function collected() returns List<Text>
+    uses clock
+    const letters = Channel<Text>(capacity: 0)
+    var answers: List<Text> = []
+    together
+        start send_later(letters, letter: "b", after: 0.05)
+        together
+            start answer(letters, patience: 5.0)  // "b" comes in time
+        end into answers
+    end
+    together
+        start send_later(letters, letter: "c", after: 0.3)
+        together
+            start answer(letters, patience: 5.0)   // "c" comes in time for this one
+            start answer(letters, patience: 0.05)  // but not for this one
+        end into answers
+    end
+    return answers
+end
+
+// A task that waits in a `select` is stopped when its block runs out of time, or when another task fails.
+record Oops
+    why: Text
+end
+
+function listen(quiet: Channel<Job>, other: Channel<Integer>) returns Integer
+    var heard = 0
+    while true
+        select
+            case job from quiet
+                heard = heard + job.id
+            case n from other
+                heard = heard + n
+            else
+                return heard
+        end
+    end
+    return heard
+end
+
+function spoil(after: Float) returns Integer fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function stopped() returns Text
+    uses clock
+    const quiet = Channel<Job>(capacity: 2)
+    const other = Channel<Integer>(capacity: 2)
+    quiet.send(Job(id: 5, words: ["left", "in", "the", "channel"]))
+    var heard: List<Integer> = []
+    together within 0.1
+        start listen(quiet, other: other)
+        start listen(quiet, other: other)
+    end into heard timeout return "the listeners were stopped"
+    return "heard {heard}"
+end
+
+function spoiled() returns Text
+    uses clock
+    const quiet = Channel<Job>(capacity: 0)
+    const other = Channel<Integer>(capacity: 0)
+    var heard: List<Integer> = []
+    together
+        start listen(quiet, other: other)
+        start spoil(0.05)
+    end into heard else return error.why.copy()
+    return "heard {heard}"
+end
+
+function stuck() returns Integer
+    const quiet = Channel<Job>(capacity: 0)
+    const other = Channel<Integer>(capacity: 0)
+    var heard: List<Integer> = []
+    together
+        start listen(quiet, other: other)
+        start listen(quiet, other: other)
+    end into heard
+    return heard[0]
+end
+
+function main()
+    uses clock, console, environment
+    if environment.arguments().contains("stuck")
+        console.print("waiting")
+        console.print("{stuck()}")
+        return
+    end
+    const odd = Channel<Integer>(capacity: 0)
+    const even = Channel<Integer>(capacity: 4)
+    var totals: List<Integer> = []
+    together
+        start merge(odd, even: even)
+        together
+            start count_up(odd, from: 1, to: 50)
+            start count_up(even, from: 1, to: 20)
+        end
+    end into totals
+    console.print("{totals}")
+
+    const jobs = Channel<Job>(capacity: 1)
+    const numbers = Channel<Integer>(capacity: 0)
+    var lists: List<List<Text>> = []
+    together
+        start mixed(jobs, numbers: numbers)
+        together
+            start send_jobs(jobs, count: 3)
+            start count_up(numbers, from: 7, to: 9)
+        end
+    end into lists
+    console.print("{lists[0]}")
+
+    console.print("{urgent_first()}")
+    console.print("{timeouts()}")
+    console.print("{collected()}")
+    console.print(stopped())
+    console.print(spoiled())
+end

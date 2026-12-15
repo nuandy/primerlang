@@ -1,0 +1,2129 @@
+=== command: a change that does not matter (2)
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+// a comment
+--- file dice.trace
+{"primer": "0.1", "trace": 1, "program": "dice.primer", "arguments": [], "sources": {"dice.primer": "66e050ef4e2fb8240837fb07ecd5ebfb221455310ad482548cf9cafe0e3d2839"}}
+{"call": "environment.arguments", "module": "dice", "line": 7, "args": [], "result": []}
+{"call": "random.integer", "module": "dice", "line": 7, "args": [1, 1000000], "result": 917796}
+{"call": "console.print", "module": "dice", "line": 7, "args": ["[] rolled 917796"]}
+{"call": "console.read_line", "module": "dice", "line": 8, "args": []}
+{"call": "console.print", "module": "dice", "line": 9, "args": ["nothing"]}
+{"end": "returned"}
+--- primer replay dice.trace
+--- prints
+[] rolled 917796
+nothing
+--- says
+Changed since the recording: dice.primer. The program may no longer do what was recorded.
+The replay did what was recorded.
+=== command: a changed program (2)
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} threw {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- file dice.trace
+{"primer": "0.1", "trace": 1, "program": "dice.primer", "arguments": [], "sources": {"dice.primer": "66e050ef4e2fb8240837fb07ecd5ebfb221455310ad482548cf9cafe0e3d2839"}}
+{"call": "environment.arguments", "module": "dice", "line": 7, "args": [], "result": []}
+{"call": "random.integer", "module": "dice", "line": 7, "args": [1, 1000000], "result": 555571}
+{"call": "console.print", "module": "dice", "line": 7, "args": ["[] rolled 555571"]}
+{"call": "console.read_line", "module": "dice", "line": 8, "args": []}
+{"call": "console.print", "module": "dice", "line": 9, "args": ["nothing"]}
+{"end": "returned"}
+--- primer replay dice.trace
+--- says
+Changed since the recording: dice.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      console.print("[] threw 555571")   (line 7 of dice)
+    recorded: console.print("[] rolled 555571")   (line 7 of dice)
+--- status 3
+=== command: a cut short recording (2)
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- file dice.trace
+{"primer": "0.1", "trace": 1, "program": "dice.primer", "arguments": [], "sources": {"dice.primer": "66e050ef4e2fb8240837fb07ecd5ebfb221455310ad482548cf9cafe0e3d2839"}}
+{"call": "environment.arguments", "module": "dice", "line": 7, "args": [], "result": []}
+{"call": "random.integer", "module": "dice", "line": 7, "args": [1, 1000000], "result": 76427}
+--- primer replay dice.trace
+--- says
+The recording ends here: the recorded run was stopped before it finished.
+=== command: files that are not recordings
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer replay dice.primer
+--- says
+This file is not a recording made with `primer run --record`.
+--- status 1
+=== command: files that are not recordings (2)
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer replay nowhere.trace
+--- says
+Cannot read nowhere.trace: No such file or directory.
+--- status 1
+=== command: files that are not recordings (3)
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer run --record no/such/folder.trace dice.primer
+--- says
+Cannot write no/such/folder.trace: No such file or directory.
+--- status 1
+=== command: files that are not recordings (4)
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- file old.trace
+{"primer": "9.0", "trace": 99, "program": "dice.primer", "arguments": [], "sources": {}}
+--- primer replay old.trace
+--- says
+This recording was made by another version of Primer (9.0), and this one cannot read it.
+--- status 1
+=== command: record and replay (2)
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- file dice.trace
+{"primer": "0.1", "trace": 1, "program": "dice.primer", "arguments": ["a", "b"], "sources": {"dice.primer": "66e050ef4e2fb8240837fb07ecd5ebfb221455310ad482548cf9cafe0e3d2839"}}
+{"call": "environment.arguments", "module": "dice", "line": 7, "args": [], "result": ["a", "b"]}
+{"call": "random.integer", "module": "dice", "line": 7, "args": [1, 1000000], "result": 858370}
+{"call": "console.print", "module": "dice", "line": 7, "args": ["[\"a\", \"b\"] rolled 858370"]}
+{"call": "console.read_line", "module": "dice", "line": 8, "args": [], "result": "typed"}
+{"call": "console.print", "module": "dice", "line": 9, "args": ["typed"]}
+{"end": "returned"}
+--- primer replay dice.trace
+--- prints
+["a", "b"] rolled 858370
+typed
+--- says
+The replay did what was recorded.
+=== command: the example (2)
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- file dice.trace
+{"primer": "0.1", "trace": 1, "program": "/home/user/primer/examples/record_replay.primer", "arguments": [], "sources": {"record_replay.primer": "2f5d49a71c968c6cf46a3c14f294ca8466c8186c41ee4d4f674fcc7ba7073f6f"}}
+{"time": 1796367754.9077508, "at": "clock.now", "module": "record_replay", "line": 40}
+{"call": "random.integer", "module": "record_replay", "line": 21, "args": [1, 6], "result": 4}
+{"call": "random.integer", "module": "record_replay", "line": 21, "args": [1, 6], "result": 2}
+{"call": "console.print", "module": "record_replay", "line": 32, "args": ["Roll 1: 6"]}
+{"call": "random.integer", "module": "record_replay", "line": 21, "args": [1, 6], "result": 4}
+{"call": "random.integer", "module": "record_replay", "line": 21, "args": [1, 6], "result": 6}
+{"call": "console.print", "module": "record_replay", "line": 32, "args": ["Roll 2: 10"]}
+{"call": "random.integer", "module": "record_replay", "line": 21, "args": [1, 6], "result": 5}
+{"call": "random.integer", "module": "record_replay", "line": 21, "args": [1, 6], "result": 5}
+{"call": "console.print", "module": "record_replay", "line": 32, "args": ["Roll 3: 10"]}
+{"call": "random.integer", "module": "record_replay", "line": 21, "args": [1, 6], "result": 2}
+{"call": "random.integer", "module": "record_replay", "line": 21, "args": [1, 6], "result": 6}
+{"call": "console.print", "module": "record_replay", "line": 32, "args": ["Roll 4: 8"]}
+{"call": "random.integer", "module": "record_replay", "line": 21, "args": [1, 6], "result": 5}
+{"call": "random.integer", "module": "record_replay", "line": 21, "args": [1, 6], "result": 4}
+{"call": "console.print", "module": "record_replay", "line": 32, "args": ["Roll 5: 9"]}
+{"time": 1796367754.9081018, "at": "clock.now", "module": "record_replay", "line": 45}
+{"call": "console.print", "module": "record_replay", "line": 45, "args": ["Total: 43, in 0.0003509521484375 seconds"]}
+{"end": "returned"}
+--- primer replay dice.trace $PRIMER/examples/record_replay.primer
+--- prints
+Roll 1: 6
+Roll 2: 10
+Roll 3: 10
+Roll 4: 8
+Roll 5: 9
+Total: 43, in 0.0003509521484375 seconds
+--- says
+The replay did what was recorded.
+=== command: the program can be named (2)
+--- file dice.trace
+{"primer": "0.1", "trace": 1, "program": "dice.primer", "arguments": [], "sources": {"dice.primer": "66e050ef4e2fb8240837fb07ecd5ebfb221455310ad482548cf9cafe0e3d2839"}}
+{"call": "environment.arguments", "module": "dice", "line": 7, "args": [], "result": []}
+{"call": "random.integer", "module": "dice", "line": 7, "args": [1, 1000000], "result": 738397}
+{"call": "console.print", "module": "dice", "line": 7, "args": ["[] rolled 738397"]}
+{"call": "console.read_line", "module": "dice", "line": 8, "args": []}
+{"call": "console.print", "module": "dice", "line": 9, "args": ["nothing"]}
+{"end": "returned"}
+--- folder moved
+--- file moved/dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer replay dice.trace
+--- says
+The recording is of dice.primer, which is not here. Name the program's main file: primer replay dice.trace FILE
+--- status 1
+=== command: the program can be named (3)
+--- file dice.trace
+{"primer": "0.1", "trace": 1, "program": "dice.primer", "arguments": [], "sources": {"dice.primer": "66e050ef4e2fb8240837fb07ecd5ebfb221455310ad482548cf9cafe0e3d2839"}}
+{"call": "environment.arguments", "module": "dice", "line": 7, "args": [], "result": []}
+{"call": "random.integer", "module": "dice", "line": 7, "args": [1, 1000000], "result": 738397}
+{"call": "console.print", "module": "dice", "line": 7, "args": ["[] rolled 738397"]}
+{"call": "console.read_line", "module": "dice", "line": 8, "args": []}
+{"call": "console.print", "module": "dice", "line": 9, "args": ["nothing"]}
+{"end": "returned"}
+--- folder moved
+--- file moved/dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer replay dice.trace moved/dice.primer
+--- prints
+[] rolled 738397
+nothing
+--- says
+The replay did what was recorded.
+=== command: usage
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer run --record
+--- says
+Usage:
+  primer run FILE [ARGUMENTS...]   check the program, then run its `main` function
+  primer run --record TRACE FILE [ARGUMENTS...]
+                                   also write down everything the program reads and does, in TRACE
+  primer replay TRACE [FILE]       run the program again exactly as recorded, touching nothing outside
+  primer check FILE                check the program without running it
+  primer check --effects FILE      also print what the program can touch: its files, hosts and so on
+  primer fix FILE                  add the `fails` and `uses` lines that the checker asks for, and
+                                   take out the effects a function never needs
+  primer test FILE                 check the program, then run every `example`
+  primer build FILE [-o OUTPUT]    check the program, then compile it to a native executable
+  primer run --check-memory FILE   run it with its memory checked: a block used after it was given
+                                   back or past its end, or never given back, stops it (test and build too)
+  primer build --debug FILE        also write what a debugger reads: the line of each statement, the
+                                   functions and their frames (OUTPUT.dSYM beside it on macOS)
+  primer format FILE...            write each file again in the layout of Primer
+  primer format --check FILE...    change nothing: name the files that are not in the layout
+  primer doc FILE...               print what each module offers: its comments, signatures and examples
+  primer doc -o FOLDER FILE...     write that as a page for each module in FOLDER, with an index
+                                   for format and doc, a folder in place of a FILE stands for every
+                                   Primer file in it
+  primer add PACKAGE [VERSION]     add a package to the program in this folder, after showing what
+                                   its code can use
+  primer get                       fetch the packages that primer.toml names
+  primer remove PACKAGE            take a package out again
+  primer publish --to SHELF        put the package in this folder on a shelf, signed
+  primer key                       make the key that publish signs with, or show the one there is
+  primer language-server           answer an editor about the programs that are open in it: their
+                                   problems, where a name is declared and what can be written next
+  primer version                   print the version of Primer
+
+FILE is the program's main file. Modules it imports are read from the same folder, standard
+modules that are written in Primer (`import primer.encoding`) from the `library` folder, and
+modules of packages (`import colors.palette`) from the folder `packages` beside the main file.
+
+--- status 64
+=== command: usage (2)
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer run --record dice.trace
+--- says
+Usage:
+  primer run FILE [ARGUMENTS...]   check the program, then run its `main` function
+  primer run --record TRACE FILE [ARGUMENTS...]
+                                   also write down everything the program reads and does, in TRACE
+  primer replay TRACE [FILE]       run the program again exactly as recorded, touching nothing outside
+  primer check FILE                check the program without running it
+  primer check --effects FILE      also print what the program can touch: its files, hosts and so on
+  primer fix FILE                  add the `fails` and `uses` lines that the checker asks for, and
+                                   take out the effects a function never needs
+  primer test FILE                 check the program, then run every `example`
+  primer build FILE [-o OUTPUT]    check the program, then compile it to a native executable
+  primer run --check-memory FILE   run it with its memory checked: a block used after it was given
+                                   back or past its end, or never given back, stops it (test and build too)
+  primer build --debug FILE        also write what a debugger reads: the line of each statement, the
+                                   functions and their frames (OUTPUT.dSYM beside it on macOS)
+  primer format FILE...            write each file again in the layout of Primer
+  primer format --check FILE...    change nothing: name the files that are not in the layout
+  primer doc FILE...               print what each module offers: its comments, signatures and examples
+  primer doc -o FOLDER FILE...     write that as a page for each module in FOLDER, with an index
+                                   for format and doc, a folder in place of a FILE stands for every
+                                   Primer file in it
+  primer add PACKAGE [VERSION]     add a package to the program in this folder, after showing what
+                                   its code can use
+  primer get                       fetch the packages that primer.toml names
+  primer remove PACKAGE            take a package out again
+  primer publish --to SHELF        put the package in this folder on a shelf, signed
+  primer key                       make the key that publish signs with, or show the one there is
+  primer language-server           answer an editor about the programs that are open in it: their
+                                   problems, where a name is declared and what can be written next
+  primer version                   print the version of Primer
+
+FILE is the program's main file. Modules it imports are read from the same folder, standard
+modules that are written in Primer (`import primer.encoding`) from the `library` folder, and
+modules of packages (`import colors.palette`) from the folder `packages` beside the main file.
+
+--- status 64
+=== command: usage (3)
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer replay
+--- says
+Usage:
+  primer run FILE [ARGUMENTS...]   check the program, then run its `main` function
+  primer run --record TRACE FILE [ARGUMENTS...]
+                                   also write down everything the program reads and does, in TRACE
+  primer replay TRACE [FILE]       run the program again exactly as recorded, touching nothing outside
+  primer check FILE                check the program without running it
+  primer check --effects FILE      also print what the program can touch: its files, hosts and so on
+  primer fix FILE                  add the `fails` and `uses` lines that the checker asks for, and
+                                   take out the effects a function never needs
+  primer test FILE                 check the program, then run every `example`
+  primer build FILE [-o OUTPUT]    check the program, then compile it to a native executable
+  primer run --check-memory FILE   run it with its memory checked: a block used after it was given
+                                   back or past its end, or never given back, stops it (test and build too)
+  primer build --debug FILE        also write what a debugger reads: the line of each statement, the
+                                   functions and their frames (OUTPUT.dSYM beside it on macOS)
+  primer format FILE...            write each file again in the layout of Primer
+  primer format --check FILE...    change nothing: name the files that are not in the layout
+  primer doc FILE...               print what each module offers: its comments, signatures and examples
+  primer doc -o FOLDER FILE...     write that as a page for each module in FOLDER, with an index
+                                   for format and doc, a folder in place of a FILE stands for every
+                                   Primer file in it
+  primer add PACKAGE [VERSION]     add a package to the program in this folder, after showing what
+                                   its code can use
+  primer get                       fetch the packages that primer.toml names
+  primer remove PACKAGE            take a package out again
+  primer publish --to SHELF        put the package in this folder on a shelf, signed
+  primer key                       make the key that publish signs with, or show the one there is
+  primer language-server           answer an editor about the programs that are open in it: their
+                                   problems, where a name is declared and what can be written next
+  primer version                   print the version of Primer
+
+FILE is the program's main file. Modules it imports are read from the same folder, standard
+modules that are written in Primer (`import primer.encoding`) from the `library` folder, and
+modules of packages (`import colors.palette`) from the folder `packages` beside the main file.
+
+--- status 64
+=== command: usage (4)
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer run --other x
+--- says
+Usage:
+  primer run FILE [ARGUMENTS...]   check the program, then run its `main` function
+  primer run --record TRACE FILE [ARGUMENTS...]
+                                   also write down everything the program reads and does, in TRACE
+  primer replay TRACE [FILE]       run the program again exactly as recorded, touching nothing outside
+  primer check FILE                check the program without running it
+  primer check --effects FILE      also print what the program can touch: its files, hosts and so on
+  primer fix FILE                  add the `fails` and `uses` lines that the checker asks for, and
+                                   take out the effects a function never needs
+  primer test FILE                 check the program, then run every `example`
+  primer build FILE [-o OUTPUT]    check the program, then compile it to a native executable
+  primer run --check-memory FILE   run it with its memory checked: a block used after it was given
+                                   back or past its end, or never given back, stops it (test and build too)
+  primer build --debug FILE        also write what a debugger reads: the line of each statement, the
+                                   functions and their frames (OUTPUT.dSYM beside it on macOS)
+  primer format FILE...            write each file again in the layout of Primer
+  primer format --check FILE...    change nothing: name the files that are not in the layout
+  primer doc FILE...               print what each module offers: its comments, signatures and examples
+  primer doc -o FOLDER FILE...     write that as a page for each module in FOLDER, with an index
+                                   for format and doc, a folder in place of a FILE stands for every
+                                   Primer file in it
+  primer add PACKAGE [VERSION]     add a package to the program in this folder, after showing what
+                                   its code can use
+  primer get                       fetch the packages that primer.toml names
+  primer remove PACKAGE            take a package out again
+  primer publish --to SHELF        put the package in this folder on a shelf, signed
+  primer key                       make the key that publish signs with, or show the one there is
+  primer language-server           answer an editor about the programs that are open in it: their
+                                   problems, where a name is declared and what can be written next
+  primer version                   print the version of Primer
+
+FILE is the program's main file. Modules it imports are read from the same folder, standard
+modules that are written in Primer (`import primer.encoding`) from the `library` folder, and
+modules of packages (`import colors.palette`) from the folder `packages` beside the main file.
+
+--- status 64
+=== difference: a difference inside a task (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+
+function runner(name: Text, results: Channel<Text>) returns Integer
+    uses clock, random
+    var total = 0
+    for lap in range(1, to: 3)
+        const pause = random.integer(1, to: 12)
+        clock.sleep(pause.to_float() / 1000.0)
+        total = total + pause
+        results.send("{name}: {lap}")
+    end
+    return total
+end
+
+function slow() returns Integer
+    uses clock
+    clock.sleep(30.0)
+    return 0
+end
+
+function main()
+    uses console, clock, random
+    const results = Channel<Text>(capacity: 1)
+    var totals: List<Integer> = []
+    together
+        start runner("red", results: results)
+        start runner("green", results: results)
+        start runner("blue", results: results)
+        var seen = 0
+        while seen < 9
+            select
+                case line from results
+                    console.print(line)
+                    seen = seen + 1
+                case timeout after 0.004
+                    console.print("waiting")
+            else
+                break
+            end
+        end
+    end into totals
+    console.print("{totals}")
+    var late: List<Integer> = []
+    together within 0.02
+        start slow()
+    end into late timeout
+        console.print("stopped in time")
+        return
+    end
+end
+--- check
+=== difference: a long text is shown around the difference (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function long(times: Integer) returns Text
+ var text = ""
+ for time in range(1, to: times)
+  text = text + "abcdefghij"
+ end
+ return text
+end
+function main()
+ uses console
+ console.print("{long(30)}Y{long(30)}")
+end
+--- check
+=== difference: another call (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files, clock, random
+ const now = clock.now()
+ const number = random.integer(1, to: 6)
+ console.print("You rolled {number}.")
+ files.write("roll.txt", contents: "{number}") else return
+end
+--- check
+=== difference: another sleep (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses clock
+ clock.sleep(0.02)
+end
+--- check
+=== difference: ending another way (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, random
+ const items = [1, 2]
+ console.print("{items[random.integer(0, to: 0) + 5]}")
+end
+--- check
+=== difference: waiting where the recording goes on (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, clock
+ clock.sleep(0.0)
+ const quiet = Channel<Integer>(capacity: 0)
+ select
+  case value from quiet
+   return
+  case timeout after 1.0
+   return
+ else
+  return
+ end
+ console.print("done")
+end
+--- check
+=== either way: a program that stops
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, random
+ const items = [1, 2]
+ console.print("{items[random.integer(5, to: 9)]}")
+end
+--- check
+=== either way: calls
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function long(times: Integer) returns Text
+ var text = ""
+ for time in range(1, to: times)
+  text = text + "abcdefghij"
+ end
+ return text
+end
+function main()
+ uses console, files, clock, environment
+ const text = files.read("in.txt") else "none"
+ const missing = files.read("nowhere.txt") else error.message.copy()
+ files.write_bytes("out.bin", contents: long(40).to_bytes()) else return
+ const data = files.read_bytes("out.bin") else return
+ console.print("{text} {missing} {data.length()} {environment.arguments()}")
+ console.print("{files.exists("out.bin")} {environment.variable("NOT_SET_AT_ALL")}")
+ clock.sleep(0.01)
+ console.print("{clock.now() > 0.0}")
+end
+--- check
+=== either way: every task waiting
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console
+ const quiet = Channel<Integer>(capacity: 0)
+ console.print("before")
+ const value = quiet.receive() else 0
+end
+--- check
+=== recording: how a run ended
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+record Bad
+ why: Text
+end
+function main() fails Bad
+ uses console
+ console.print("before")
+ fail Bad(why: "broken")
+end
+--- check
+=== recording: how a run ended (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, random
+ const items = [1, 2]
+ console.print("{items[random.integer(5, to: 5)]}")
+end
+--- check
+=== recording: the header
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console
+ console.print("hello")
+end
+--- primer run --record run.trace main.primer one two
+--- prints
+hello
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- has run.trace
+{"primer": "0.1", "trace": 1, "program": "main.primer", "arguments": ["one", "two"], "sources": {"main.primer": "${hash}"}}
+=== recording: every call of a standard module is an event
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ files.write("a.txt", contents: "hello") else return
+ const text = files.read("a.txt") else "none"
+ console.print("{text} {files.exists("b.txt")}")
+end
+--- primer run --record run.trace main.primer
+--- prints
+hello false
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- leaves run.trace
+{"primer": "0.1", "trace": 1, "program": "main.primer", "arguments": [], "sources": {"main.primer": "${hash}"}}
+{"call": "files.write", "module": "test", "line": 9, "args": ["a.txt", "hello"]}
+{"call": "files.read", "module": "test", "line": 10, "args": ["a.txt"], "result": "hello"}
+{"call": "files.exists", "module": "test", "line": 11, "args": ["b.txt"], "result": false}
+{"call": "console.print", "module": "test", "line": 11, "args": ["hello false"]}
+{"end": "returned"}
+=== recording: failures are recorded
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ const text = files.read("nowhere.txt") else error.message.copy()
+ console.print(text)
+end
+--- primer run --record run.trace main.primer
+--- prints
+Cannot read nowhere.txt: No such file or directory
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- has run.trace
+{"call": "files.read", "module": "test", "line": 9, "args": ["nowhere.txt"], "fails": {"record": "FileError", "fields": {"message": "Cannot read nowhere.txt: No such file or directory"}}}
+=== recording: the clock
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, clock
+ const now = clock.now()
+ clock.sleep(0.01)
+ console.print("{now > 0.0}")
+end
+--- primer run --record run.trace main.primer
+--- prints
+true
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- leaves run.trace
+{"primer": "0.1", "trace": 1, "program": "main.primer", "arguments": [], "sources": {"main.primer": "${hash}"}}
+{"time": ${first}, "at": "clock.now", "module": "test", "line": 9}
+{"time": ${second}, "at": "clock.sleep", "module": "test", "line": 10, "seconds": 0.01}
+{"time": ${third}, "query": ${asked}}
+{"call": "console.print", "module": "test", "line": 11, "args": ["true"]}
+{"end": "returned"}
+=== recording: a long value is stored once
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function long(times: Integer) returns Text
+ var text = ""
+ for time in range(1, to: times)
+  text = text + "abcdefghij"
+ end
+ return text
+end
+function main()
+ uses console, files
+ const text = long(100)
+ files.write("a.txt", contents: text) else return
+ files.write("b.txt", contents: text) else return
+ const back = files.read("a.txt") else "none"
+ console.print("{back.length()}")
+end
+--- primer run --record run.trace main.primer
+--- prints
+1000
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- leaves run.trace
+{"primer": "0.1", "trace": 1, "program": "main.primer", "arguments": [], "sources": {"main.primer": "${hash}"}}
+{"store": "${name}", "text": "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij"}
+{"call": "files.write", "module": "test", "line": 17, "args": ["a.txt", {"stored": "${name}"}]}
+{"call": "files.write", "module": "test", "line": 18, "args": ["b.txt", {"stored": "${name}"}]}
+{"call": "files.read", "module": "test", "line": 19, "args": ["a.txt"], "result": {"stored": "${name}"}}
+{"call": "console.print", "module": "test", "line": 20, "args": ["1000"]}
+{"end": "returned"}
+--- primer replay run.trace
+--- typed
+never read
+--- prints
+1000
+--- says
+The replay did what was recorded.
+=== recording: how a run that failed ended
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+record Bad
+ why: Text
+end
+function main() fails Bad
+ uses console
+ console.print("before")
+ fail Bad(why: "broken")
+end
+--- primer run --record run.trace main.primer
+--- prints
+before
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+The program failed: Bad(why: "broken")
+--- status 1
+--- has run.trace
+{"end": "failed", "value": "Bad(why: \"broken\")"}
+=== recording: how a run that stopped ended
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, random
+ const items = [1, 2]
+ console.print("{items[random.integer(5, to: 5)]}")
+end
+--- primer run --record run.trace main.primer
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+The program stopped at line 10: Index 5 is outside the list, which has 2 item(s).
+--- status 2
+--- has run.trace
+{"end": "stopped", "line": 10, ${rest}
+=== replay: what was read comes from the recording
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, clock, random, environment
+ const number = random.integer(1, to: 1000000)
+ const now = clock.now()
+ const line = console.read_line() else "nothing typed"
+ const home = environment.variable("PRIMER_TEST_HOME") else "not set"
+ console.print("{number} {now} {line} {home} {environment.arguments()}")
+end
+--- primer run --record run.trace main.primer a b
+--- set
+PRIMER_TEST_HOME=here
+--- typed
+typed text
+--- prints
+${number} ${now} typed text here ["a", "b"]
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- typed
+never read
+--- prints
+${number} ${now} typed text here ["a", "b"]
+--- says
+The replay did what was recorded.
+=== replay: files are not touched
+--- file in.txt
+from the file
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ const text = files.read("in.txt") else "none"
+ files.write("out.txt", contents: "written: {text.trim()}") else return
+ console.print("{text.trim()} {files.exists("out.txt")} {files.exists("in.txt")}")
+end
+--- primer run --record run.trace main.primer
+--- prints
+from the file true true
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- has out.txt
+written: from the file
+--- start /bin/rm in.txt out.txt
+--- primer replay run.trace
+--- typed
+never read
+--- prints
+from the file true true
+--- says
+The replay did what was recorded.
+--- gone in.txt
+--- gone out.txt
+=== replay: bytes
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ files.write_bytes("a.bin", contents: "héllo".to_bytes()) else return
+ const data = files.read_bytes("a.bin") else return
+ console.print("{data}")
+end
+--- primer run --record run.trace main.primer
+--- prints
+[104, 195, 169, 108, 108, 111]
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- typed
+never read
+--- prints
+[104, 195, 169, 108, 108, 111]
+--- says
+The replay did what was recorded.
+=== replay: failures come back
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ const text = files.read("nowhere.txt") else error.message.copy()
+ console.print(text)
+end
+--- primer run --record run.trace main.primer
+--- prints
+Cannot read nowhere.txt: No such file or directory
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- typed
+never read
+--- prints
+Cannot read nowhere.txt: No such file or directory
+--- says
+The replay did what was recorded.
+=== replay: a refusal by a scope comes back
+--- file secret.txt
+secret
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function peek(path: Text) returns Text
+ uses files under "notes/"
+ return files.read(path) else error.message.copy()
+end
+function main()
+ uses console
+ uses files under "./"
+ console.print(peek("secret.txt"))
+ console.print("{files.exists("secret.txt")}")
+end
+--- primer run --record run.trace main.primer
+--- prints
+Cannot read secret.txt: it is outside `files under "notes/"`, which is all this function may use
+true
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- typed
+never read
+--- prints
+Cannot read secret.txt: it is outside `files under "notes/"`, which is all this function may use
+true
+--- says
+The replay did what was recorded.
+=== replay: a program that fails
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+record Bad
+ why: Text
+end
+function main() fails Bad
+ uses console
+ console.print("before")
+ fail Bad(why: "broken")
+end
+--- primer run --record run.trace main.primer
+--- prints
+before
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+The program failed: Bad(why: "broken")
+--- status 1
+--- primer replay run.trace
+--- typed
+never read
+--- prints
+before
+--- says
+The program failed: Bad(why: "broken")
+The replay did what was recorded.
+--- status 1
+=== replay: a program that stops
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, random
+ const items = [1, 2]
+ console.print("{items[random.integer(5, to: 9)]}")
+end
+--- primer run --record run.trace main.primer
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+The program stopped at line 10: ${why}
+--- status 2
+--- primer replay run.trace
+--- typed
+never read
+--- says
+The program stopped at line 10: ${why}
+The replay did what was recorded.
+--- status 2
+=== replay: a call that stops the program
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses random
+ const number = random.integer(9, to: 1)
+end
+--- primer run --record run.trace main.primer
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+The program stopped at line 9: ${why}
+--- status 2
+--- primer replay run.trace
+--- typed
+never read
+--- says
+The program stopped at line 9: ${why}
+The replay did what was recorded.
+--- status 2
+=== replay: sleeping takes no time
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, clock
+ const before = clock.now()
+ clock.sleep(3.0)
+ console.print("{clock.now() - before > 2.9}")
+end
+--- primer run --record run.trace main.primer
+--- prints
+true
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- file timer.primer
+module timer
+
+import primer.clock
+import primer.console
+import primer.environment
+import primer.process
+
+// Replays the recording, and says whether that took as long as the recorded run slept.
+function main()
+    uses clock, console, environment, process
+
+    const before = clock.now()
+    const done = process.run("{environment.arguments()[0]}/primer", arguments: ["replay", "run.trace"]) else
+        console.print(error.message)
+        return
+    end
+    console.print((done.output.to_text() else "?").trim())
+    console.print((done.errors.to_text() else "?").trim())
+    if clock.now() - before < 2.9  // a replay that slept took the 3 seconds it slept, and more
+        console.print("The replay did not sleep.")
+    else
+        console.print("The replay slept.")
+    end
+end
+--- primer run timer.primer $PRIMER
+--- prints
+true
+The replay did what was recorded.
+The replay did not sleep.
+=== tasks: the order of tasks is replayed
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+
+function runner(name: Text, results: Channel<Text>) returns Integer
+    uses clock, random
+    var total = 0
+    for lap in range(1, to: 3)
+        const pause = random.integer(1, to: 12)
+        clock.sleep(pause.to_float() / 1000.0)
+        total = total + pause
+        results.send("{name} {lap}")
+    end
+    return total
+end
+
+function slow() returns Integer
+    uses clock
+    clock.sleep(30.0)
+    return 0
+end
+
+function main()
+    uses console, clock, random
+    const results = Channel<Text>(capacity: 1)
+    var totals: List<Integer> = []
+    together
+        start runner("red", results: results)
+        start runner("green", results: results)
+        start runner("blue", results: results)
+        var seen = 0
+        while seen < 9
+            select
+                case line from results
+                    console.print(line)
+                    seen = seen + 1
+                case timeout after 0.004
+                    console.print("waiting")
+            else
+                break
+            end
+        end
+    end into totals
+    console.print("{totals}")
+    var late: List<Integer> = []
+    together within 0.02
+        start slow()
+    end into late timeout
+        console.print("stopped in time")
+        return
+    end
+end
+--- primer run --record run.trace main.primer
+--- prints
+${printed}
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- has run.trace
+{"call": "console.print", "module": "test", "line": 52, "args": ["stopped in time"]}
+{"end": "returned"}
+--- primer replay run.trace
+--- typed
+never read
+--- prints
+${printed}
+--- says
+The replay did what was recorded.
+=== tasks: every task waiting
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console
+ const quiet = Channel<Integer>(capacity: 0)
+ console.print("before")
+ const value = quiet.receive() else 0
+end
+--- primer run --record run.trace main.primer
+--- prints
+before
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+The program stopped at line 11: Every task is waiting, so the program cannot go on.
+    line 11 is waiting to receive from a channel
+--- status 2
+--- primer replay run.trace
+--- typed
+never read
+--- prints
+before
+--- says
+The program stopped at line 11: Every task is waiting, so the program cannot go on.
+    line 11 is waiting to receive from a channel
+The replay did what was recorded.
+--- status 2
+=== difference: other text
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files, random
+ const number = random.integer(1, to: 6)
+ console.print("You rolled {number}.")
+ files.write("roll.txt", contents: "{number}") else return
+end
+--- primer run --record run.trace main.primer
+--- prints
+You rolled ${roll}.
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files, random
+ const number = random.integer(1, to: 6)
+ console.print("The roll is {number}.")
+ files.write("roll.txt", contents: "{number}") else return
+end
+--- primer replay run.trace
+--- typed
+never read
+--- says
+Changed since the recording: main.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      console.print("The roll is ${roll}.")   (line 10 of test)
+    recorded: console.print("You rolled ${roll}.")   (line 10 of test)
+--- status 3
+=== difference: another call
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files, random
+ const number = random.integer(1, to: 6)
+ console.print("You rolled {number}.")
+ files.write("roll.txt", contents: "{number}") else return
+end
+--- primer run --record run.trace main.primer
+--- prints
+${printed}
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files, clock, random
+ const now = clock.now()
+ const number = random.integer(1, to: 6)
+ console.print("You rolled {number}.")
+ files.write("roll.txt", contents: "{number}") else return
+end
+--- primer replay run.trace
+--- typed
+never read
+--- says
+Changed since the recording: main.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      clock.now()   (line 9 of test)
+    recorded: random.integer(1, 6)   (line 9 of test)
+--- status 3
+=== difference: other arguments
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files, random
+ const number = random.integer(1, to: 6)
+ console.print("You rolled {number}.")
+ files.write("roll.txt", contents: "{number}") else return
+end
+--- primer run --record run.trace main.primer
+--- prints
+${printed}
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files, random
+ const number = random.integer(1, to: 20)
+ console.print("You rolled {number}.")
+ files.write("roll.txt", contents: "{number}") else return
+end
+--- primer replay run.trace
+--- typed
+never read
+--- says
+Changed since the recording: main.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      random.integer(1, 20)   (line 9 of test)
+    recorded: random.integer(1, 6)   (line 9 of test)
+--- status 3
+=== difference: ending early
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files, random
+ const number = random.integer(1, to: 6)
+ console.print("You rolled {number}.")
+ files.write("roll.txt", contents: "{number}") else return
+end
+--- primer run --record run.trace main.primer
+--- prints
+You rolled ${roll}.
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, random
+ const number = random.integer(1, to: 6)
+ console.print("You rolled {number}.")
+end
+--- primer replay run.trace
+--- typed
+never read
+--- prints
+You rolled ${roll}.
+--- says
+Changed since the recording: main.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      the end of the program
+    recorded: files.write("roll.txt", "${roll}")   (line 11 of test)
+--- status 3
+=== difference: going on after the end
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files, random
+ const number = random.integer(1, to: 6)
+ console.print("You rolled {number}.")
+ files.write("roll.txt", contents: "{number}") else return
+end
+--- primer run --record run.trace main.primer
+--- prints
+You rolled ${roll}.
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files, random
+ const number = random.integer(1, to: 6)
+ console.print("You rolled {number}.")
+ files.write("roll.txt", contents: "{number}") else return
+ console.print("more")
+end
+--- primer replay run.trace
+--- typed
+never read
+--- prints
+You rolled ${roll}.
+--- says
+Changed since the recording: main.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      console.print("more")   (line 12 of test)
+    recorded: the end of the program
+--- status 3
+=== difference: ending another way
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, random
+ const items = [1, 2]
+ console.print("{items[random.integer(0, to: 0) + 0]}")
+end
+--- primer run --record run.trace main.primer
+--- prints
+1
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, random
+ const items = [1, 2]
+ console.print("{items[random.integer(0, to: 0) + 5]}")
+end
+--- primer replay run.trace
+--- typed
+never read
+--- says
+Changed since the recording: main.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      the program stopped at line 10: ${why}
+    recorded: console.print("1")   (line 10 of test)
+--- status 3
+=== difference: a long text is shown around the difference
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function long(times: Integer) returns Text
+ var text = ""
+ for time in range(1, to: times)
+  text = text + "abcdefghij"
+ end
+ return text
+end
+function main()
+ uses console
+ console.print("{long(30)}X{long(30)}")
+end
+--- primer run --record run.trace main.primer
+--- prints
+${printed}
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function long(times: Integer) returns Text
+ var text = ""
+ for time in range(1, to: times)
+  text = text + "abcdefghij"
+ end
+ return text
+end
+function main()
+ uses console
+ console.print("{long(30)}Y{long(30)}")
+end
+--- primer replay run.trace
+--- typed
+never read
+--- says
+Changed since the recording: main.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      console.print(...fghijabcdefghijabcdefghijabcdefghijYabcdefghijabcdefghijabcdefghijabcd...)   (line 16 of test)
+    recorded: console.print(...fghijabcdefghijabcdefghijabcdefghijXabcdefghijabcdefghijabcdefghijabcd...)   (line 16 of test)
+--- status 3
+=== difference: another sleep
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses clock
+ clock.sleep(0.01)
+end
+--- primer run --record run.trace main.primer
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses clock
+ clock.sleep(0.02)
+end
+--- primer replay run.trace
+--- typed
+never read
+--- says
+Changed since the recording: main.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      clock.sleep(0.02)   (line 9 of test)
+    recorded: clock.sleep(0.01)   (line 9 of test)
+--- status 3
+=== difference: a difference inside a task
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+
+function runner(name: Text, results: Channel<Text>) returns Integer
+    uses clock, random
+    var total = 0
+    for lap in range(1, to: 3)
+        const pause = random.integer(1, to: 12)
+        clock.sleep(pause.to_float() / 1000.0)
+        total = total + pause
+        results.send("{name} {lap}")
+    end
+    return total
+end
+
+function slow() returns Integer
+    uses clock
+    clock.sleep(30.0)
+    return 0
+end
+
+function main()
+    uses console, clock, random
+    const results = Channel<Text>(capacity: 1)
+    var totals: List<Integer> = []
+    together
+        start runner("red", results: results)
+        start runner("green", results: results)
+        start runner("blue", results: results)
+        var seen = 0
+        while seen < 9
+            select
+                case line from results
+                    console.print(line)
+                    seen = seen + 1
+                case timeout after 0.004
+                    console.print("waiting")
+            else
+                break
+            end
+        end
+    end into totals
+    console.print("{totals}")
+    var late: List<Integer> = []
+    together within 0.02
+        start slow()
+    end into late timeout
+        console.print("stopped in time")
+        return
+    end
+end
+--- primer run --record run.trace main.primer
+--- prints
+${printed}
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+
+function runner(name: Text, results: Channel<Text>) returns Integer
+    uses clock, random
+    var total = 0
+    for lap in range(1, to: 3)
+        const pause = random.integer(1, to: 12)
+        clock.sleep(pause.to_float() / 1000.0)
+        total = total + pause
+        results.send("{name}: {lap}")
+    end
+    return total
+end
+
+function slow() returns Integer
+    uses clock
+    clock.sleep(30.0)
+    return 0
+end
+
+function main()
+    uses console, clock, random
+    const results = Channel<Text>(capacity: 1)
+    var totals: List<Integer> = []
+    together
+        start runner("red", results: results)
+        start runner("green", results: results)
+        start runner("blue", results: results)
+        var seen = 0
+        while seen < 9
+            select
+                case line from results
+                    console.print(line)
+                    seen = seen + 1
+                case timeout after 0.004
+                    console.print("waiting")
+            else
+                break
+            end
+        end
+    end into totals
+    console.print("{totals}")
+    var late: List<Integer> = []
+    together within 0.02
+        start slow()
+    end into late timeout
+        console.print("stopped in time")
+        return
+    end
+end
+--- primer replay run.trace
+--- typed
+never read
+--- prints
+${before}
+--- says
+Changed since the recording: main.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      console.print("${who}: 1")   (line 38 of test)
+    recorded: console.print("${who} 1")   (line 38 of test)
+--- status 3
+=== difference: waiting where the recording goes on
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, clock
+ clock.sleep(0.0)
+ console.print("done")
+end
+--- primer run --record run.trace main.primer
+--- prints
+done
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, clock
+ clock.sleep(0.0)
+ const quiet = Channel<Integer>(capacity: 0)
+ select
+  case value from quiet
+   return
+  case timeout after 1.0
+   return
+ else
+  return
+ end
+ console.print("done")
+end
+--- primer replay run.trace
+--- typed
+never read
+--- says
+Changed since the recording: main.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      `select` with 1.0 seconds   (line 11 of test)
+    recorded: console.print("done")   (line 10 of test)
+--- status 3
+=== cut short: before a call
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, clock, random
+ console.print("one")
+ clock.sleep(0.01)
+ console.print("two")
+ const number = random.integer(1, to: 6)
+ console.print("three")
+end
+--- file cut.sh
+head -n 6 run.trace > cut.trace
+--- primer run --record run.trace main.primer
+--- prints
+one
+two
+three
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- start /bin/sh cut.sh
+--- primer replay cut.trace
+--- typed
+never read
+--- prints
+one
+two
+--- says
+The recording ends here: the recorded run was stopped before it finished.
+=== cut short: while asleep
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, clock, random
+ console.print("one")
+ clock.sleep(0.01)
+ console.print("two")
+ const number = random.integer(1, to: 6)
+ console.print("three")
+end
+--- file cut.sh
+head -n 3 run.trace > cut.trace
+--- primer run --record run.trace main.primer
+--- prints
+one
+two
+three
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- start /bin/sh cut.sh
+--- primer replay cut.trace
+--- typed
+never read
+--- prints
+one
+--- says
+The recording ends here: the recorded run was stopped before it finished.
+=== cut short: just before the end
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, clock, random
+ console.print("one")
+ clock.sleep(0.01)
+ console.print("two")
+ const number = random.integer(1, to: 6)
+ console.print("three")
+end
+--- file cut.sh
+head -n 7 run.trace > cut.trace
+--- primer run --record run.trace main.primer
+--- prints
+one
+two
+three
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- start /bin/sh cut.sh
+--- primer replay cut.trace
+--- typed
+never read
+--- prints
+one
+two
+three
+--- says
+The replay did what was recorded.
+=== cut short: in the middle of a line
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, clock, random
+ console.print("one")
+ clock.sleep(0.01)
+ console.print("two")
+ const number = random.integer(1, to: 6)
+ console.print("three")
+end
+--- file cut.sh
+head -n 5 run.trace > cut.trace
+sed -n 6p run.trace | cut -c1-20 | tr -d '\n' >> cut.trace
+--- primer run --record run.trace main.primer
+--- prints
+one
+two
+three
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- start /bin/sh cut.sh
+--- primer replay cut.trace
+--- typed
+never read
+--- prints
+one
+two
+--- says
+The recording ends here: the recorded run was stopped before it finished.
+=== command: record and replay
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer run --record dice.trace dice.primer a b
+--- typed
+typed
+--- prints
+["a", "b"] rolled ${roll}
+typed
+--- says
+Recording to dice.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay dice.trace
+--- prints
+["a", "b"] rolled ${roll}
+typed
+--- says
+The replay did what was recorded.
+=== command: a changed program
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer run --record dice.trace dice.primer
+--- prints
+[] rolled ${roll}
+nothing
+--- says
+Recording to dice.trace. It will hold everything the program reads, which may include secrets.
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} threw {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer replay dice.trace
+--- says
+Changed since the recording: dice.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      console.print("[] threw ${roll}")   (line 7 of dice)
+    recorded: console.print("[] rolled ${roll}")   (line 7 of dice)
+--- status 3
+=== command: a change that does not matter
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer run --record dice.trace dice.primer
+--- prints
+[] rolled ${roll}
+nothing
+--- says
+Recording to dice.trace. It will hold everything the program reads, which may include secrets.
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+// a comment
+--- primer replay dice.trace
+--- prints
+[] rolled ${roll}
+nothing
+--- says
+Changed since the recording: dice.primer. The program may no longer do what was recorded.
+The replay did what was recorded.
+=== command: the program can be named
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- primer run --record dice.trace dice.primer
+--- prints
+[] rolled ${roll}
+nothing
+--- says
+Recording to dice.trace. It will hold everything the program reads, which may include secrets.
+--- folder moved
+--- start /bin/mv dice.primer moved/dice.primer
+--- primer replay dice.trace
+--- says
+The recording is of dice.primer, which is not here. Name the program's main file: primer replay dice.trace FILE
+--- status 1
+--- primer replay dice.trace moved/dice.primer
+--- prints
+[] rolled ${roll}
+nothing
+--- says
+The replay did what was recorded.
+=== command: a cut short recording
+--- file dice.primer
+module dice
+import primer.console
+import primer.random
+import primer.environment
+function main()
+ uses console, random, environment
+ console.print("{environment.arguments()} rolled {random.integer(1, to: 1000000)}")
+ const line = console.read_line() else "nothing"
+ console.print(line)
+end
+--- file cut.sh
+head -n 3 dice.trace > cut.trace
+--- primer run --record dice.trace dice.primer
+--- prints
+[] rolled ${roll}
+nothing
+--- says
+Recording to dice.trace. It will hold everything the program reads, which may include secrets.
+--- start /bin/sh cut.sh
+--- primer replay cut.trace
+--- says
+The recording ends here: the recorded run was stopped before it finished.
+=== command: the example
+--- primer run --record dice.trace $PRIMER/examples/record_replay.primer
+--- prints
+${printed}
+--- says
+Recording to dice.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay dice.trace
+--- prints
+${printed}
+--- says
+The replay did what was recorded.
+=== damaged: a recording with nothing where the program needs a value ends the replay with a message
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console, files
+ const text = files.read("note.txt") else return
+ console.print("{text.length()} letters, the first line is {text.lines()[0]}")
+end
+--- file note.txt
+hello
+--- file go.sh
+sed 's/, "result": "hello\\n"//' run.trace > bad.trace
+grep -c '"result"' run.trace bad.trace
+"$1" replay bad.trace > printed.txt 2> said.txt
+echo "status $?"
+grep -c "it has nothing where the program needs a value" said.txt
+grep -c "Segmentation" said.txt
+--- primer run --record run.trace main.primer
+--- prints
+6 letters, the first line is hello
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- start /bin/sh go.sh $PRIMER/primer
+--- prints
+run.trace:1
+bad.trace:0
+status 1
+1
+0
+--- status 1
+=== damaged: a recording that says the wait is over at a question that is never asked is not replayed
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+function main()
+ uses console, clock
+ console.print("one")
+ clock.sleep(0.01)
+ console.print("two")
+end
+--- file go.sh
+sed 's/"query": [0-9]*/"query": 2147483648/' run.trace > bad.trace
+grep -c '"query": 2147483648' bad.trace
+--- primer run --record run.trace main.primer
+--- prints
+one
+two
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- start /bin/sh go.sh
+--- prints
+1
+--- primer replay bad.trace
+--- prints
+one
+--- says
+This file is not a recording made with `primer run --record`.
+--- status 1

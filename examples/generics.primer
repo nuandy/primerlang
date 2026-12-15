@@ -1,0 +1,110 @@
+// Generic records, variants and functions: code written once for any type.
+module generics
+
+import primer.console
+
+// A pair of values of any two types.
+record Pair<A, B>
+    first: A
+    second: B
+end
+
+// A stack of values of any one type.
+record Stack<T>
+    items: List<T>
+end
+
+// A tree that keeps its values in order. `T` is whatever the tree holds.
+variant Tree<T>
+    leaf
+    node(left: Tree<T>, value: T, right: Tree<T>)
+end
+
+function push<T>(change self: Stack<T>, move item: T)
+    self.items.add(move item)
+end
+
+// The top of the stack, or nothing if the stack is empty.
+function pop<T>(change self: Stack<T>) returns T?
+    if self.items.is_empty()
+        return nothing
+    end
+    const last = self.items.length() - 1
+    const item = self.items[last].copy()
+    self.items.remove_at(last)
+    return item
+end
+
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+    return Pair(first: move pair.second, second: move pair.first)
+end
+
+// Pairs up the items of two lists, stopping at the end of the shorter one.
+function zip<A, B>(left: List<A>, right: List<B>) returns List<Pair<A, B>>
+    var pairs: List<Pair<A, B>> = []
+    var index = 0
+    while index < left.length() and index < right.length()
+        pairs.add(Pair(first: left[index].copy(), second: right[index].copy()))
+        index = index + 1
+    end
+    return pairs
+end
+
+function size<T>(self: Tree<T>) returns Integer
+    match self
+        case leaf
+            return 0
+        case node(left, value, right)
+            return left.size() + 1 + right.size()
+    end
+end
+
+// Adds the tree's values to `items`, smallest first.
+function collect<T>(tree: Tree<T>, change items: List<T>)
+    match tree
+        case leaf
+            return
+        case node(left, value, right)
+            collect(left, items: change items)
+            items.add(value.copy())
+            collect(right, items: change items)
+    end
+end
+
+// Putting a value in its place needs `<`, which not every type has, so this is written for Integer.
+function insert(move tree: Tree<Integer>, number: Integer) returns Tree<Integer>
+    match tree
+        case leaf
+            return Tree.node(left: Tree.leaf, value: number, right: Tree.leaf)
+        case node(left, value, right)
+            if number < value
+                return Tree.node(left: insert(left.copy(), number: number), value: value, right: right.copy())
+            end
+            return Tree.node(left: left.copy(), value: value, right: insert(right.copy(), number: number))
+    end
+end
+
+function main()
+    uses console
+
+    const pair = Pair(first: 1, second: "one")  // a Pair<Integer, Text>, worked out from the values
+    console.print("{pair} swapped is {swap(pair.copy())}")
+
+    var words: Stack<Text> = Stack(items: [])
+    words.push("first")
+    words.push("second")
+    console.print("{words.pop() else "empty"} {words.pop() else "empty"} {words.pop() else "empty"}")
+
+    console.print("{zip([1, 2, 3], right: ["a", "b"])}")
+
+    var tree: Tree<Integer> = Tree.leaf  // the declared type says what `T` is
+    for number in [5, 2, 8, 1, 9]
+        tree = insert(move tree, number: number)
+    end
+    var sorted: List<Integer> = []
+    collect(tree, items: change sorted)
+    console.print("{tree.size()} values in order: {sorted}")
+
+    const nobody = Tree<Text>.leaf  // nothing to work `T` out from, so it is written
+    console.print("{nobody.size()}")
+end

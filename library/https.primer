@@ -1,0 +1,258 @@
+// HTTP over TLS: asking a server at an `https://` address. Nobody on the way can read or change what is
+// sent, and the server has proved that it is the one the address names.
+//
+//     import primer.https
+//
+//     const page = try https.get("https://example.com/notes")     // an http.Response
+//     console.print("{page.status} {page.body.to_text() else "?"}")
+//
+// The requests and answers are those of `primer.http`, and the encryption is that of `primer.tls`,
+// written in Primer. Making a connection secure needs fresh random keys, and the time, to check the dates
+// of certificates: a function that asks says `uses clock, network, random`. That is why `https://` has a
+// module of its own: a program that only asks `http://` addresses says only `uses network`.
+//
+// An `http://` address is refused here, so that nothing is sent in the open by mistake.
+module https
+
+import primer.http
+import primer.network
+import primer.tls
+
+// Asks for what is at an address, such as "https://example.com/notes?page=2".
+public function get(url: Text) returns http.Response fails http.HttpError
+    uses clock, network, random
+    return try send("GET", to: url, headers: [:], body: [])
+end
+
+// Sends `body` to an address. `content_type` says what the body is, such as "application/json".
+public function post(url: Text, body: Bytes, content_type: Text) returns http.Response fails http.HttpError
+    uses clock, network, random
+    return try send("POST", to: url, headers: ["content-type": content_type.copy()], body: body)
+end
+
+// Sends a request with any method and headers, and reads the answer. The server has to prove who it is
+// with a certificate that this machine trusts. An answer that sends the request on to another https://
+// address is followed, as `http.send` follows one; `send_once` gives back the first answer as it is.
+public function send(method: Text, to: Text, headers: Map<Text, Text>, body: Bytes) returns http.Response fails http.HttpError
+    uses clock, network, random
+    return try send_trusting(method, to: to, headers: headers, body: body, certificates: "")
+end
+
+// Sends a request and gives back the answer as it is, also one that sends the request on to another
+// address: what `send` does without following.
+public function send_once(method: Text, to: Text, headers: Map<Text, Text>, body: Bytes) returns http.Response fails http.HttpError
+    uses clock, network, random
+    return try ask_once(method, to: to, headers: headers, body: body, certificates: "")
+end
+
+// The same as `send`, but the server is believed if one of these certificates vouches for it, and not if
+// one that the machine trusts does. `certificates` is text in PEM. For a server of one's own. They are
+// trusted for every address that the request is sent on to.
+public function send_trusting(method: Text, to: Text, headers: Map<Text, Text>, body: Bytes, certificates: Text) returns http.Response fails http.HttpError
+    uses clock, network, random
+    var asked = http.Asked(method: method.copy(), to: to.copy(), headers: headers.copy(), body: body.copy())
+    for time in range(0, to: 10)  // the first request, and each that it is sent on to, as `http.send` does
+        const answer = try ask_once(asked.method, to: asked.to, headers: asked.headers, body: asked.body, certificates: certificates)
+        const next = (try http.onward(answer, after: asked, scheme: "https")) else return answer
+        asked = move next
+    end
+    fail http.HttpError(message: "{to} sent the request on more than 10 times in a row. The last address was {asked.to}")
+end
+
+// One request, and its answer as it is.
+function ask_once(method: Text, to: Text, headers: Map<Text, Text>, body: Bytes, certificates: Text) returns http.Response fails http.HttpError
+    uses clock, network, random
+    if to.to_lower().starts_with("http://")
+        fail http.HttpError(message: "Cannot use {to}: `primer.https` asks only https:// addresses, so that nothing is sent in the open. `primer.http` asks an http:// address")
+    end
+    const address = try http.parse_after(to, scheme: "https://", usual_port: 443)
+    const message = try http.request_bytes(method, address: address, headers: headers, body: body, usual_port: 443)
+    const connection = network.connect(address.host, port: address.port) else fail http.HttpError(message: error.message.copy())
+    var secure = try begin(connection, host: address.host, certificates: certificates)
+    const answer = talk(change secure, connection: connection, message: message, head_only: method == "HEAD") else
+        secure.close(connection)
+        fail error
+    end
+    secure.close(connection)
+    return answer
+end
+
+// Makes the connection secure: trusting `certificates` when they are given, or what the machine trusts.
+function begin(connection: network.Connection, host: Text, certificates: Text) returns tls.Session fails http.HttpError
+    uses clock, network, random
+    if certificates.is_empty()
+        return tls.start(connection, host: host) else fail http.HttpError(message: error.message.copy())
+    end
+    return tls.start_trusting(connection, host: host, certificates: certificates) else fail http.HttpError(message: error.message.copy())
+end
+
+// Sends the request and reads until the whole answer is there.
+function talk(change secure: tls.Session, connection: network.Connection, message: Bytes, head_only: Boolean) returns http.Response fails http.HttpError
+    secure.write(message, over: connection) else fail http.HttpError(message: error.message.copy())
+    var come: Bytes = []
+    var seen = http.nothing_seen()  // so that a body in many small pieces is not read again for each record
+    while true
+        if const answer = try http.answer_after(come, head_only: head_only, ended: false, seen: change seen)
+            return answer
+        end
+        // A server that closes without saying that it is done may have been cut off, and that fails
+        // here. An answer that says how long it is has been given back above before that is noticed.
+        const more = secure.read(connection) else fail http.HttpError(message: error.message.copy())
+        if const data = more
+            come.add_all(data)
+        else
+            break
+        end
+    end
+    return (try http.answer_after(come, head_only: head_only, ended: true, seen: change seen)) else fail http.HttpError(message: "The connection was closed before the whole message had arrived")
+end
+
+// ----- persistent HTTPS client (TLS 1.3 keep-alive) -----
+
+// A persistent HTTPS client reusing one TLS 1.3 session across multiple requests on a connection.
+public record Client
+    host: Text
+    port: Integer
+    session: tls.Session
+    waiting: Bytes
+    open: Boolean
+end
+
+// Starts a persistent HTTPS (TLS 1.3) client on `connection`, verifying the server against system roots.
+public function start(connection: network.Connection, host: Text, port: Integer) returns Client fails http.HttpError
+    uses clock, network, random
+    return try start_trusting(connection, host: host, port: port, certificates: "")
+end
+
+// Starts a persistent HTTPS (TLS 1.3) client on `connection`, trusting the given PEM `certificates`
+// (or system roots if `certificates` is empty).
+public function start_trusting(connection: network.Connection, host: Text, port: Integer, certificates: Text) returns Client fails http.HttpError
+    uses clock, network, random
+    var sess = try begin(connection, host: host, certificates: certificates)
+    return Client(host: host.copy(), port: port, session: move sess, waiting: [], open: true)
+end
+
+// True if the persistent HTTPS client is still open for further requests.
+public function is_open(self: Client) returns Boolean
+    return self.open
+end
+
+// Cleanly closes the TLS session on a persistent HTTPS client.
+public function close(change self: Client, connection: network.Connection)
+    if self.open
+        self.open = false
+        self.session.close(connection)
+    end
+end
+
+// Sends one HTTP/1.1 request over the persistent TLS 1.3 session and reads its response, keeping any
+// buffered bytes of a subsequent response intact.
+public function exchange(change self: Client, connection: network.Connection, method: Text, target: Text, headers: Map<Text, Text>, body: Bytes) returns http.Response fails http.HttpError
+    if not self.open
+        fail http.HttpError(message: "The persistent HTTPS connection to {self.host}:{self.port} is closed")
+    end
+    const addr = http.Address(host: self.host.copy(), port: self.port, target: target.copy())
+    const message = try http.request_bytes_keep_alive(method, address: addr, headers: headers, body: body, usual_port: 443)
+    self.session.write(message, over: connection) else
+        self.open = false
+        fail http.HttpError(message: error.message.copy())
+    end
+    var come = self.waiting.copy()
+    self.waiting.clear()
+    var seen = http.nothing_seen()
+    const head_only = method == "HEAD"
+    while true
+        const maybe = http.answer_consumed(come, head_only: head_only, ended: false, seen: change seen) else
+            self.open = false
+            fail error
+        end
+        if const parsed = maybe
+            self.waiting = come.slice(parsed.consumed, length: come.length() - parsed.consumed)
+            const conn_hdr = (parsed.response.headers.get("connection") else "").to_lower()
+            for part in conn_hdr.split(",")
+                if part.trim() == "close"
+                    self.open = false
+                end
+            end
+            return parsed.response.copy()
+        end
+        const more = self.session.read(connection) else
+            self.open = false
+            fail http.HttpError(message: error.message.copy())
+        end
+        if const data = more
+            come.add_all(data)
+        else
+            break
+        end
+    end
+    self.open = false
+    const final_parsed = (try http.answer_consumed(come, head_only: head_only, ended: true, seen: change seen)) else fail http.HttpError(message: "The connection was closed before the whole message had arrived")
+    return final_parsed.response.copy()
+end
+
+// Sends a GET request on a persistent HTTPS client.
+public function fetch(change self: Client, connection: network.Connection, target: Text) returns http.Response fails http.HttpError
+    return try self.exchange(connection, method: "GET", target: target, headers: [:], body: [])
+end
+
+// Sends a POST request on a persistent HTTPS client.
+public function send_post(change self: Client, connection: network.Connection, target: Text, body: Bytes, content_type: Text) returns http.Response fails http.HttpError
+    return try self.exchange(connection, method: "POST", target: target, headers: ["content-type": content_type.copy()], body: body)
+end
+
+// ----- TLS 1.3 keep-alive server & chunked streaming requests -----
+
+// Serves one or more HTTP/1.1 requests over a TLS 1.3 server `session` until the peer closes or
+// either side requests `connection: close`.
+public function serve_session(change session: tls.Session, connection: network.Connection, limit: Integer, handle: function(http.Request) returns http.Response fails http.HttpError) fails http.HttpError
+    uses what handle uses
+    var waiting: Bytes = []
+    var eof = false
+    while true
+        const maybe = try http.parse_request_buffer(waiting, limit: limit, ended: eof)
+        if const parsed = maybe
+            waiting = waiting.slice(parsed.consumed, length: waiting.length() - parsed.consumed)
+            const client_keep = parsed.request.wants_keep_alive() and parsed.version == "HTTP/1.1"
+            const response = try handle(parsed.request)
+            const server_close = (response.headers.get("connection") else "").to_lower() == "close"
+            const keep = client_keep and not server_close
+            const raw = try http.response_bytes(response, keep_alive: keep)
+            session.write(raw, over: connection) else fail http.HttpError(message: error.message.copy())
+            if not keep
+                return
+            end
+        else if eof
+            return
+        else
+            const more = session.read(connection) else fail http.HttpError(message: error.message.copy())
+            if const data = more
+                waiting.add_all(data)
+            else
+                eof = true
+            end
+        end
+    end
+end
+
+// Sends a `Transfer-Encoding: chunked` streaming HTTP/1.1 request over a TLS 1.3 `session`.
+public function write_streaming_request(change session: tls.Session, connection: network.Connection, method: Text, address: http.Address, headers: Map<Text, Text>, produce: function(Integer) returns Bytes? fails Failure) fails http.HttpError
+    uses what produce uses
+    const head = try http.chunked_request_head(method, address: address, headers: headers, usual_port: 443)
+    session.write(head, over: connection) else fail http.HttpError(message: error.message.copy())
+    var index = 0
+    while true
+        const next = produce(index) else fail http.HttpError(message: error.message.copy())
+        if const chunk = next
+            if chunk.is_empty()
+                break
+            end
+            const frame = http.chunk_frame(chunk)
+            session.write(frame, over: connection) else fail http.HttpError(message: error.message.copy())
+            index = index + 1
+        else
+            break
+        end
+    end
+    session.write("0\r\n\r\n".to_bytes(), over: connection) else fail http.HttpError(message: error.message.copy())
+end

@@ -1,0 +1,89 @@
+// The network: a small server and the programs that call it, all in this one program.
+//
+// `network.listen` waits for connections, and `network.connect` makes one. A connection is held by a
+// variable or a parameter, and it is closed when that owner goes away: nothing here closes one by hand.
+// Reading and writing wait for the other side, so each connection is given to a task of its own.
+//
+// Run with:  ./primer run examples/network.primer
+module network_example
+
+import primer.console
+import primer.network
+
+// One line of text from the other side, without the end of the line.
+function read_line(connection: network.Connection) returns Text fails NetError
+    var line = "".to_bytes()
+    while not line.contains(10)
+        if const more = try connection.read()
+            line.add_all(more)
+        else
+            break  // the other side has closed the connection
+        end
+    end
+    return (line.to_text() else "?").trim()
+end
+
+// The server's side of one connection. The connection is given to this function with `move`, so it is
+// closed when the function ends, whether it returns or fails.
+function answer(move connection: network.Connection) fails NetError
+    const word = try read_line(connection)
+    try connection.write("{word.to_upper()}!\n".to_bytes())
+end
+
+// Takes as many connections as it is told to, and answers each one in a task of its own. Accepting
+// needs no `uses network`: the listener it was given is all it can reach.
+function serve(listener: network.Listener, callers: Integer) returns Text fails NetError
+    var taken = 0
+    try together
+        for number in range(1, to: callers)
+            const connection = listener.accept() else
+                break  // no more callers can be taken: those that were are still answered
+            end
+            taken = taken + 1
+            start answer(move connection)
+        end
+    end
+    return "the server answered {taken} callers"
+end
+
+// A caller: connects, sends a word, and gives back the server's answer. Opening a connection is what
+// needs `uses network`, and the scope says where to.
+function shout(port: Integer, word: Text) returns Text fails NetError
+    uses network to "localhost"
+    const connection = try network.connect("localhost", port: port)
+    try connection.write("{word}\n".to_bytes())
+    return try read_line(connection)
+end
+
+// The server and its callers run at the same time. What they return is collected in the order they
+// were started.
+function run(words: List<Text>) returns List<Text> fails NetError
+    uses network to "localhost"
+    // Port 0 asks the system for any port that is free, and `port()` says which one it chose.
+    const listener = try network.listen("localhost", port: 0)
+    const port = listener.port()
+    var results: List<Text> = []
+    try together
+        start serve(listener, callers: words.length())
+        for word in words
+            start shout(port, word: word)
+        end
+    end into results
+    return results
+end
+
+function main()
+    uses console
+    uses network to "localhost"
+    const results = run(["hello", "from", "primer"]) else
+        console.print("The network let us down: {error.message}")
+        return
+    end
+    for result in results
+        console.print(result)
+    end
+
+    // Nothing listens on port 1, so this fails, with a message that says why.
+    const nobody = shout(1, word: "anyone?") else error.message
+    console.print(nobody)
+end

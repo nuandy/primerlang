@@ -1,0 +1,57 @@
+// Views that end at their last use, and fields named after keywords.
+module views
+
+import primer.console
+
+record Signature
+    name: Text
+    returns: Text
+    fails: List<Text>
+    module: Integer
+end
+
+variant Slot
+    full(items: List<Text>, label: Text)
+    empty
+end
+
+function describe(signature: Signature) returns Text
+    return "{signature.name} returns {signature.returns} fails {signature.fails} in {signature.module}"
+end
+
+function main()
+    uses console
+
+    var words = ["alpha", "beta", "gamma"]
+    const first = words[0]
+    const size = first.length()
+    console.print("{first} {size}")
+    words.remove_at(0)  // allowed: `first` is not used again
+    words.add("delta")
+    const second = words[1]
+    const shout = second.to_upper()
+    words[1] = "replaced"
+    console.print("{words} {shout}")
+
+    var signature = Signature(name: "parse", returns: "Tree", fails: ["ParseError"], module: 2)
+    const errors = signature.fails
+    const count = errors.length()
+    signature.fails.add("LexError")
+    signature.module = signature.module + count
+    signature.returns = "Program"
+    console.print(describe(signature))
+
+    var slot = Slot.full(items: ["x", "y"], label: "letters")
+    var total = 0
+    for round in range(1, to: 3)
+        match slot
+            case full(items, label)
+                total = total + items.length() + label.length()
+                slot = Slot.empty  // allowed: the fields are not used again
+            case empty
+                total = total + 100
+                slot = Slot.full(items: ["{round}"], label: "n")
+        end
+    end
+    console.print("{total} {slot}")
+end

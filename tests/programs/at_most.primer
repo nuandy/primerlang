@@ -1,0 +1,79 @@
+// `together at most n`: only so many tasks of a block run at once. The argument is the limit to try.
+module at_most
+
+import primer.console
+import primer.environment
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function wait_for(pair: Channel<Integer>) returns Integer
+    return pair.receive() else -1
+end
+
+function give(pair: Channel<Integer>) returns Integer
+    pair.send(7)
+    return 0
+end
+
+record Oops
+    at: Integer
+end
+
+function risky(n: Integer) returns Integer fails Oops
+    if n == 5
+        fail Oops(at: n)
+    end
+    return n
+end
+
+function inner(n: Integer) returns Integer
+    var parts: List<Integer> = []
+    together at most 1
+        start square(n)
+        start square(n + 1)
+        start square(n + 2)
+    end into parts
+    return parts[0] + parts[1] + parts[2]
+end
+
+function main()
+    uses console, environment
+    const room = environment.arguments().at(0) else "2"
+    const limit = room.to_integer() else 2
+    var done: List<Integer> = []
+    together at most limit
+        for n in range(1, to: 200)
+            start square(n)
+        end
+    end into done
+    console.print("{done.length()} {done[0]} {done[199]}")
+
+    // one task waits for what the next one sends, so both must be allowed to run at once
+    const pair = Channel<Integer>(capacity: 0)
+    var met: List<Integer> = []
+    together at most limit
+        start wait_for(pair)
+        start give(pair)
+    end into met
+    console.print("{met}")
+
+    var sums: List<Integer> = []
+    together at most limit + 1
+        for n in range(1, to: 20)
+            start inner(n)
+        end
+    end into sums
+    console.print("{sums[0]} {sums[19]}")
+
+    var tried: List<Integer> = []
+    together at most limit
+        for n in range(1, to: 50)
+            start risky(n)
+        end
+    end into tried else
+        console.print("failed at {error.at} with {tried}")
+        return
+    end
+end

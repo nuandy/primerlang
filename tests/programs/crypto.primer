@@ -1,0 +1,39 @@
+// `primer.crypto`, a standard module written in Primer with the 32-bit whole numbers: SHA-256 of data
+// of every length around the size of a block, and of sixteen thousand bytes.
+module crypto_program
+
+import primer.console
+import primer.crypto
+import primer.encoding
+
+function hash_of(text: Text) returns Text
+    return encoding.to_hex(crypto.sha256(text.to_bytes()))
+end
+
+function main()
+    uses console
+    console.print(hash_of(""))
+    console.print(hash_of("abc"))
+    console.print(hash_of("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))
+    console.print(hash_of("żółw 🐢"))
+
+    // every length from 0 to 130 bytes, which crosses one block and two
+    var data: Bytes = []
+    var all: Bytes = []
+    for length in range(0, to: 130)
+        all.add_all(crypto.sha256(data))
+        data.add((length * 7 % 256).to_byte() else 0)
+    end
+    console.print("{all.length()} {encoding.to_hex(crypto.sha256(all))}")
+
+    // sixteen thousand bytes
+    var large: Bytes = []
+    var seed: UInt32 = 2463534242
+    for count in range(1, to: 16000)
+        seed = seed.bit_xor(seed.wrapping_shifted_left(13))
+        seed = seed.bit_xor(seed.shifted_right(17))
+        seed = seed.bit_xor(seed.wrapping_shifted_left(5))
+        large.add(seed.bit_and(0xFF).to_integer().to_byte() else 0)
+    end
+    console.print("{large.length()} {encoding.to_hex(crypto.sha256(large))}")
+end

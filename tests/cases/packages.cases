@@ -1,0 +1,1276 @@
+=== packages: the examples of the module
+--- primer test $PRIMER/compiler/packages.primer
+--- prints
+72 example(s) passed, 0 failed.
+=== packages: published, added to a program after showing what they can use, and imported
+--- file shades/primer.toml
+name = "shades"
+version = "1.0.2"
+about = "Mixing colors"
+--- file shades/mix.primer
+// Mixing.
+module mix
+
+public function half(value: Integer) returns Integer
+    example half(10) == 5
+    return value.divided_by(2)
+end
+--- file shades/README.md
+Shades.
+--- file shades/notes.txt
+Not published.
+--- file colors/primer.toml
+name = "colors"
+version = "1.2.0"
+
+[dependencies]
+shades = "1.0.2"
+--- file colors/palette.primer
+module palette
+
+import primer.files
+import shades.mix
+import names
+
+public record Color
+    red: Integer
+    name: Text
+end
+
+public function darker(color: Color) returns Color
+    return Color(red: mix.half(color.red), name: "dark {names.of(color.red)}")
+end
+
+public function describe(self: Color) returns Text
+    return "{self.name} ({self.red})"
+end
+
+public function saved(color: Color, path: Text) returns Boolean
+    uses files under "cache/"
+    files.write(path, contents: color.describe()) else return false
+    return true
+end
+--- file colors/names.primer
+module names
+
+public function of(red: Integer) returns Text
+    example of(255) == "red"
+    if red > 200
+        return "red"
+    end
+    return "brown"
+end
+--- file names.primer
+module names
+
+public function mine() returns Text
+    return "names of my own"
+end
+--- file main.primer
+module main
+
+import primer.console
+import colors.palette
+import names
+
+function main()
+    uses console, files
+    const dark = palette.darker(palette.Color(red: 250, name: "red"))
+    console.print(dark.describe())
+    console.print(names.mine())
+    console.print("{palette.saved(dark, path: "cache/dark.txt")} {palette.saved(dark, path: "dark.txt")}")
+end
+--- folder cache
+--- file publish.sh
+cd shades && "$1/primer" publish --to ../shelf && cd ../colors && "$1/primer" get --shelf ../shelf --yes && "$1/primer" publish --to ../shelf
+--- start /bin/sh publish.sh $PRIMER
+--- prints
+Published shades 1.0.2 to ../shelf: 3 file(s), ${size} bytes packed.
+    README.md, mix.primer, primer.toml
+    sha256 ${shades}
+    signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855
+It uses nothing outside the program: it only computes.
+shades 1.0.2, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+The packages are in the folder `packages`: shades.
+Published colors 1.2.0 to ../shelf: 3 file(s), ${other} bytes packed.
+    names.primer, palette.primer, primer.toml
+    sha256 ${colors}
+    signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855
+It can use:
+    files under cache/
+--- has shelf/colors/index.json
+    "name": "colors",
+        "1.2.0": {
+            "sha256": "${colors}",
+                "shades": "1.0.2"
+--- primer add colors --shelf shelf
+--- typed
+no
+--- prints
+colors 1.2.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, can use:
+    files under cache/
+shades 1.0.2, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+Write `yes` to take this into the program:
+--- says
+Nothing was changed.
+--- status 1
+--- gone packages
+--- gone primer.toml
+--- gone primer.lock
+--- primer add colors --shelf shelf
+--- typed
+yes
+--- prints
+colors 1.2.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, can use:
+    files under cache/
+shades 1.0.2, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+Write `yes` to take this into the program:
+Added colors 1.2.0. Its modules: `import colors.names`, `import colors.palette`.
+--- leaves primer.toml
+[dependencies]
+colors = "1.2.0"
+--- leaves primer.lock
+# Written by `primer add` and `primer get`: the packages this program is built with, the hash of what
+# was fetched for each, and what each can use. Keep it with the program.
+
+[colors]
+version = "1.2.0"
+sha256 = "${colors}"
+key = "e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855"
+needs = ["shades 1.0.2"]
+uses = ["files under cache/"]
+
+[shades]
+version = "1.0.2"
+sha256 = "${shades}"
+key = "e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855"
+needs = []
+uses = []
+--- leaves packages/shades/README.md
+Shades.
+--- gone packages/shades/notes.txt
+--- run
+--- prints
+dark red (125)
+names of my own
+true false
+--- check --effects
+--- prints
+console
+files under cache/
+--- test
+--- prints
+0 example(s) passed, 0 failed.
+--- primer test packages/colors/names.primer
+--- prints
+1 example(s) passed, 0 failed.
+--- primer get --shelf shelf
+--- prints
+The packages are in the folder `packages`: colors, shades.
+--- primer add colors 1.2.0 --shelf shelf
+--- prints
+Added colors 1.2.0. Its modules: `import colors.names`, `import colors.palette`.
+--- primer remove colors
+--- prints
+colors 1.2.0 is not needed any more.
+shades 1.0.2 is not needed any more.
+Removed colors.
+--- leaves primer.toml
+[dependencies]
+--- gone packages
+=== packages: a module of a package that is not there, and two modules that would have one name
+--- file packages/colors/palette.primer
+module palette
+
+import names
+
+function best() returns Text
+    return names.first()
+end
+--- file packages/colors/names.primer
+module names
+
+import missing
+
+public function first() returns Text
+    example first() == "red"
+    return "red"
+end
+--- file names.primer
+module names
+--- file main.primer
+module main
+
+import colors.palette
+import tints.all
+import colors.absent
+import colors.names
+import names
+import colors
+
+function main()
+end
+--- check
+--- problems
+main.primer:4:1 Cannot find module `tints.all`. It should be the file `packages/tints/all.primer` beside the program's main file. `primer add tints` puts the package `tints` there, if it is not there yet.
+main.primer:5:1 Cannot find module `colors.absent`. It should be the file `packages/colors/absent.primer` beside the program's main file. `primer add colors` puts the package `colors` there, if it is not there yet.
+main.primer:7:1 `colors.names` and `names` would both be called `names` in this file. A file can import only one of them.
+main.primer:8:1 Cannot find module `colors`. It should be a file named `colors.primer` next to this one. Standard modules are written `primer.name`.
+packages/colors/names.primer:3:1 Cannot find module `colors.missing`. It should be the file `packages/colors/missing.primer` beside the program's main file. `primer add colors` puts the package `colors` there, if it is not there yet.
+=== packages: of each package the highest version that is asked for, and two that do not go together
+--- file base/primer.toml
+name = "base"
+version = "1.0.0"
+--- file base/sound.primer
+module sound
+
+public function loud(text: Text) returns Text
+    return text.to_upper()
+end
+--- file louder.primer
+module sound
+
+import primer.console
+
+public function loud(text: Text) returns Text
+    return text.to_upper()
+end
+
+function shout(text: Text)
+    uses console
+    console.print(loud(text))
+end
+--- file left/primer.toml
+name = "left"
+version = "1.0.0"
+
+[dependencies]
+base = "1.0.0"
+--- file left/l.primer
+module l
+
+import base.sound
+
+public function said() returns Text
+    return sound.loud("left")
+end
+--- file right/primer.toml
+name = "right"
+version = "1.0.0"
+
+[dependencies]
+base = "1.1.0"
+--- file right/r.primer
+module r
+
+import base.sound
+
+public function said() returns Text
+    return sound.loud("right")
+end
+--- file wrong/primer.toml
+name = "wrong"
+version = "1.0.0"
+
+[dependencies]
+base = "2.0.0"
+--- file wrong/w.primer
+module w
+
+import base.sound
+
+function said() returns Text
+    return sound.loud("wrong")
+end
+--- file publish.sh
+set -e
+cd base
+"$1/primer" publish --to ../shelf > /dev/null
+sed -i.old 's/1.0.0/1.1.0/' primer.toml
+cp ../louder.primer sound.primer
+"$1/primer" publish --to ../shelf > /dev/null
+sed -i.old 's/1.1.0/2.0.0/' primer.toml
+"$1/primer" publish --to ../shelf > /dev/null
+for one in left right wrong; do
+    cd ../$one
+    "$1/primer" get --shelf ../shelf --yes > /dev/null
+    "$1/primer" publish --to ../shelf > /dev/null
+done
+--- file main.primer
+module main
+
+import primer.console
+import left.l
+import right.r
+
+function main()
+    uses console
+    console.print("{l.said()} {r.said()}")
+end
+--- start /bin/sh publish.sh $PRIMER
+--- primer add left --shelf shelf --yes
+--- prints
+base 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+left 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+Added left 1.0.0. Its modules: `import left.l`.
+--- primer add right --shelf shelf
+--- typed
+yes
+--- prints
+base 1.1.0, in place of 1.0.0, can use:
+    console    <- more than before
+right 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+Write `yes` to take this into the program:
+Added right 1.0.0. Its modules: `import right.r`.
+--- run
+--- prints
+LEFT RIGHT
+--- primer add wrong --shelf shelf --yes
+--- says
+wrong 1.0.0 asks for base 2.0.0, and right 1.0.0 asks for base 1.1.0. A program has one version of a package, and these two do not go together: their first numbers differ.
+--- status 1
+--- primer add base --shelf shelf --yes
+--- says
+left 1.0.0 asks for base 1.0.0, and this program asks for base 2.0.0. A program has one version of a package, and these two do not go together: their first numbers differ.
+--- status 1
+--- primer add base 3.0.0 --shelf shelf --yes
+--- says
+This program asks for base 3.0.0, and the shelf does not have that version. It has: 1.0.0, 1.1.0, 2.0.0.
+--- status 1
+--- primer add base 1.0.0 --shelf shelf
+--- prints
+Added base 1.0.0, and the program has 1.1.0, which another package asks for. Its modules: `import base.sound`.
+--- leaves primer.toml
+[dependencies]
+left = "1.0.0"
+right = "1.0.0"
+base = "1.0.0"
+--- has primer.lock
+[base]
+version = "1.1.0"
+uses = ["console"]
+[left]
+[right]
+--- primer remove right --shelf shelf
+--- typed
+yes
+--- prints
+base 1.0.0, in place of 1.1.0, uses nothing outside the program: it only computes.
+right 1.0.0 is not needed any more.
+Write `yes` to take this into the program:
+Removed right.
+--- gone packages/right
+--- primer remove nothing_such
+--- says
+primer.toml does not name `nothing_such` under `[dependencies]`.
+--- status 1
+=== packages: what is refused before anything is put into the program
+--- bytes shelf/sly/sly-1.0.0.tar.gz
+1f8b08000000000002ffedd4410e82301085e1ae3945c301ea5451571e86842e4828252d98787b0b2131612f46fdbfcd9b76d34ddf0cb1f52e9a31f84ebd8b6497aa5a32dba6c8e9fa9ae77b2bb612a545ed604a631df3f3ea3ff5b577faa6cbd43dcae2ee626a433f9fad112365a1f0db8c3984694c6de3ccb0ac824ff4df6efb6fe57ca4ff7bf0a1993aa7d73f40df010000000000000000000000becd131cbfd09100280000
+--- file shelf/sly/index.json
+{"name": "sly", "key": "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", "versions": {"1.0.0": {"signature": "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", "sha256": "2b9e7316d05f411bddd1f61559f990bb01a9f4a7423481f232697d44567e786b", "dependencies": {}}}}
+--- bytes shelf/linked/linked-1.0.0.tar.gz
+1f8b08000000000002ffedd33b0ec230104551d75985950538e360858ac544d845447eb2036c3f9f06291454a1807b9af734cd4c33636cba10cd3474ad3a8a2c2ae7b65cec53c495afbeceadd893535ad417dcd354c765bdfa4f7ddd057dd179dbf4b7e0f3ec11626a867e1d592346f24ce1878d754acf21fa74e08e8fffbfefd69e2bab745984e95a6c177afe1f00000000000000000000000078370350cffa0200280000
+--- file shelf/linked/index.json
+{"name": "linked", "key": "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", "versions": {"1.0.0": {"signature": "Tqu2Og1rtGpkfJQx2wt3Qc7VHqCucAJF6XZy5g8BC9J6C5iDr0kefDdBaq8mOxmK62MwW6IaqCGVF0fHXxa42NozcyZqYEpkmo/wRzSz9hlsGALZghrOw9OOwxnFDVM6KUQ8Hf4aUVe+XE2Weom58+NsZe6oUqfm0xPoEX/c+/fC4In8DMP0jCPZUPtwqn6HDVGtCbHayOwPPddCEdALm0Rp83jMPxrgblyqjrroiLbyKIpz1wDws3V8xVbHrbMIZigmvVhW/X/SBAYf4xJLrEAwqU5z4Lgco1DzjiluoyjrPgtqWLsjOb7XekVvcHnFxPr8AFAgeI6/cl/aqBkifXKPLe5O5/G1HQOfEhIXwiELM7rGAC/ZWEcAYOBwSb/PlhVDWV/25ueub1kqaF5mrBuoFnmBz0Y1p4BhyeHnlcbeGkyh0uiIZoxl1lCFEnpxDCokjAY/fXrtMakVHqmowJrNncJd7GbPouJ20K0xB3aHnEcTuUlxxSDIEJr5qw1706AimUpZs2InFBENdibmkNkMSCU/diyldvCK1tC8Ktx/QVDwycR5G2mqIvscccja+8LMBUShV2fsom30aypj+zsqqtnMt46V4dS3SP4fzsAcbQKyCOfdyjfRAvqKY3R2FehOf2YmZxWtpO9/zN9HVYsZIWrpZ14+x3l7f+UQwQ7wGjDYv3HUQ59QQQA8jz4gko8YrG9hhR2druVv/I1Re4wCcSz3l84QjLwphNA7p4Wm5xQerC0F0YXAKQeE8NojYnw+7rzMUW+6mSywkYj375G2e3bey5fa+6s5ygyoNBpWlyjUuPsdhavToHmbXh2MVqHX72Pbd0wBwJq8LjP+c8W9MGouDN0nBEbkcuqsowqFIi9/W957OQJUyzwGZu6f+quphUAketzYEEqEAmQjqjlY4B7p0ah7hWb3SdlzhWhxrXFaMD77gfLro40Q04OQrORso87S9H6xwGnejgN3YVH936c7Bu+yfac8xAYmFszZUucX4wQEMPLXUoI4Z2bdMQaszvaO5QvAP+F9W085TOMhfqXTWi0HEo8jvi0krfZWjPUsvJfg5TAyaA0onlC+ObBszI+F2h5lqO0IgS9jvuLoqRaI7k2TcofK6Pin0dYG/2pD7ujogMlnzmFTh1m7/0DFbhX+UihNAI0Bkz0p5RrgLwn2bzG57jO+M6r2kmN5d5u4f/gzHIrl63pvP7dB3PkEPIsBittt5jr9i7YFO3cS5e0t3pv19K694TPmB/SdToYrEnWe95BywFXOo5DLtDpD4nUPjcxDt+PczLq8ysoORjib23eV11r9GGq7Hxrn/VH22VEx2WqtLK/gSqHKx8CJ1xgP5GcM+xlmvYVTWQJ2qUtd48N60Kg1IyIUj76WzmJV1w42yz5MhufNDWxnd4g8z5Nz6+Y5piwY5+1pM9z01wFYlvFOkVAVN/cH1iFpG58o0xlqEb3skeB0w4eEXyOPCiYFJgmVbIxav5bKw6BPZaKjAT6MylvmGo8+tiIIG/FOOqFZnuBMVdn/wLsf8+xQlEAzijMRKcf8bNOrXrNwML5z71PK6uLXOZysO5U6wYYpEb7iND/+ec9ewIcxYCbhFByrA2021wxbdXDHM9bwGR80BKJj/BuAPicB1r+Gny312hXpfQhE9VQI4HD7Wx5lju9r0/bZnd+o4f3CaJlXoLe0NCGkYK+ZDFb2uw7D9+ny7bN+dAcGq/8sRTzrMMvhGhAZJNLgMrAw6ohanpVtSNhaSCHKMIRfA6oTqJ+raysN5oLYx+7M/Q5F2ETC2sicrnewmzH/LjNtBmUnXj7X8Q2UMty72h4c6LjZM8mCCoJaejncxgUgLzsa9Xyn0ioGoUwR7z5rZp0Jph97I6AFoMEIJKJlU9xP3GNvlYyi8Dl6rV7SBqcMSV9k5QRdVkgvMfowzfyzzvPGtUsdmYxXVC7AY/09Y1W4LRiYEa9D3+3+bSp2Hcz4GkoQBpYKe14DfAmuSkNgT4jWkGE7T9mMytSwslcS4jX+5WA+uHJNB9RjyxcyiGWkDnYR8blsppiON6fJFpGAhxS2L05f6xI/QisREjj4yldnawiqpDcXA62UfyEzY1dAG5fYWHsx8OlbP7muu5d1WgA7vEmhlFHgg/3sYXPIo9qDQLKT8qeDUy1C7nLSIrxy5zJMbXOuqsoL92l0kJaRcsqkBZvpy8TpTA/Sbnzq1miHNl6tKUiaONVPzSbuToZWy0cRetev4dAh3RC984E61IuYMpqLMz8V0Jh1FCYNIMXt5Boi79kdZTJG4w7VEkrinX3T21NNaB4aCt134pNSDU3QtIkrk1IKUnvLN68EM4qHhYDNJhzi/DRa5QIAQqGZTYOoBlscN4krnfzdW0xMAvhmmGmpt5D/TkaX+w+EXEflpDIoU8d9SoacfrKTv2w4RDVwzAplu4mKeYz+F+msR0jpBkE3/dSzM514Tb5rxwoarK7RZLcaWubrrpXnfNjGS3jI0+QEoq2TWBD/2zXGb+qvQZ4HXn7aHSttkVyfQxtUhLpa8ILQU19iiBTKpw5265gU8wu9NLRb4vA6zH5JoIGQUGDo3NFo9avh3Pvykg4PMRHCjabrUcAK+vokiLq4UX6seaJpyB9I/fJ+UOic0qtK1VPs10g3LH/u0dpAi0QZ1fP4PoPdIC1bMmOOACScf30fjNH9akF7j4QVkfdSRylS5eZx2fhlEf92y7w5W7lULi5Vo44e+CI+M0rd1FWPpztstOTt40FQJszrChi29utFvjeutHzDlybYmFcsyYA7xemKnjGlOe974Jc/DgonzuPvW23IsUcuZZiiYZRNu2DcY18fzg2n+bxFLof4jFb9PwXILgrYc/DS8E+P/cABuTwy8IM9lrK2nAXXFcOQGbN4/dzuLil+eC73oa2KMWbIdOW4LS5XQg9MQaVZKO4I2vLnTnhAC1O9SXaf5H0ij7E9ToJ3m9i+KzXGF5+oYb7MiU+eW+Niq4CpJm0aesdUrLe3S7sG8Cicyx8WY6jVOdtbUeqS0Nsjqk+wXfPG01dPG+SiraodYO2LZPfsI7wRzTovUSuYGMtX0akF/rMAXb1BAKjtnT9PvzMLUZlEf1SSB7Q+K+y1xHjEfJ0BeKgAWxBOj4FDnOyyu+68S834xuayIv2mOPXv5GOLuB4rfOk/aRUaBmucTVDD1BjMwjVrcqduijqrbL25gVAuf8+aBhWgtX+UETJ7USuoiyPFA3Dvdf+AURB9elq8SE36rANkMfc/tRDMq2Zp2TZKDsTFhL5cs8CJmMytI75KTEslBFlaLUXGZgmxZE3M44PglIR1SEjHJBKWNnyyHNQzTyaD433BNZMn//HhMwD2KLsVWMYSFdllMHAryX4CITrjVEZQ7F7qVP3SbkWgXLsbhZibfzMvrWYpb7JF3iM3fdJKLFPIvPc2qlVMy9O+EKegyeiKd+SS0L3rJVxHAuLOl/uCf8mXak4IbZdFJVNonr6Qgx0NEqzGr1Rgf1TcUI3008QIb77SyzZSXOx+voEaYbYwl/+fgiFDh3Q4GaBYvQIdHt6zLhBS5K/2P+vhG36foNlJvKG+h44quN1RKpwKLEmbjBXS5QH05rcr0unl+6FqOgU5YGXiZ0rQg5CHd4qG403ay1wX43yAU6ClIWycRFKnFVbKBAw/nLD2a299rvUfzGML7Es47JObCISyQJ4Zo7PTufp1C4L9tGsM9agkTdV+Pcq/TyQLqJ8Z0uVO4GJiLXxdSb8Ucc1STRdbS3v8PWDuYOM6d/F/RWz3qX3YlTFivtICNsjN2gtaqS90EmLlSeU5cbzfDuK65M7wtG4KAqE9o8ILBohVi4kJ1xDawdokA8U3pKTPoTOFgjU0GpN9lKCzIBqG050ab0LAwhxGuY4BsJ87IWNY/ui5N3Np5+UyrjsVpgEtxmKEdGaMs6DyCC7u2RDo8q+XDnQUaTSRZ2d/1jXjtLk6wpu7rMfpWLqw32oXNSZpsyZ5Fpo+cESyUYA+2zyVIQjj6RhVkgoTjM4jxTCRKh2aeX+polyas1igCnyfNPspXOB0AYO1gQn1biZztxpQS0oqSzZ8Z0y1O/5yNZ31D5A1VUH+UrpVTtBMFMBALp0A26maPj43AZwz94mBX1DnWaB7twm6fzIov+invFCxf7Zl3m8IfXFrUV14ZENzBIxGBsQxjYWuKaeWtjLEw/dkr7UkoZqbmzmWFpzMIB4R69NyskgUIFAIAWdRtAvvct8AhIPT8xjgUlhbZTrDT+c0hBb0pLbWebt8PdZGUIkAIpIE06ltEjz/mptyseO1+x6lf8njq/JEpc5MRVl3fMXkP8QREy12uNZMmrzT8hcYPEiFqSoxX4Kk2SeR7O9QX+HnAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABgsRFxsf", "sha256": "4885158aff3c33a594a5eac7c1ff20973fa400115b8b1f83a4a5e8bd93391494", "dependencies": {}}}}
+--- bytes shelf/broken/broken-1.0.0.tar.gz
+1f8b08000000000002ffedd43b6e0231148561d75e85e50a9a9187587459409631810b42601bf9c1fae3812252a80189fc5f73ad234b6e7cee391f82e4a1a670528fe2bab5f7d7d9fd9dcef9d5ef79ce47377e78659c7a8256ea94fbf3ea7f8a5310f369ec774e4789565f2497438a73340e6e70562bbcb1d24219ced725f0b2fef7badff5dfd3ffa70869db4e62e66fa0f5aec54d9ddb9fa22c96264b6d3916f315abec256bd3dd3263fb0dab256e590f000000000000000000000000aff50325ff228b00280000
+--- file shelf/broken/index.json
+{"name": "broken", "key": "sOrXgK8nt/l0UyzYW/P4YBC1cYJsn6uogYOuJ7l0YwkmnTWTxwAaN1W0HT60K3rrFyyze/0hnIfyP9frre7aemAjmskGTCjLgPPNlQgamgKejoizYjGTAXgiVBSJL/llQF91SY+yzBse6yHVLVBgLaHtLuw8Bg/wnzK4DQZ0LuT0mAtBlRTGaAXzcuAh5x/f/+dUptWdEdMuSVipsJ2UCz9yKZvGlIngPdc8uPYPMuT3Eq5GD+qC/pKKCqvSUYF7W3Q2JWq0hsxq0ong7bkXvx4FHzCjkVyHhxQPpW8m8iW+djxXzD9BpKn7tplXcw0I5VkY5lFrC8BAe9ji9ujHpaqcQbF+oBGM7/9/c65hASWaO8vwP97z0Fy73cLMcVg/dULLVpph4xFCinOzFh+q+88ZX0Tlxn3kgXUrBBhIyZtw/EEmF0BSVNGkzxc/Pfc4t2WCg1BZNz4+xetzaxBzRbqP2w/GgIcmuvmPm871LPRnP+/yTxU7wFFGb49CQglRPRQTWamuZTF0ZNKkG/c9nagbkLYLEYGroqKLC2ZZYKolHSTCI1iXr/QQILDx5+gpDYzmB3qt4h5eN2UO9s8nCgRP+E84KSz7JGaxhKyPa4czhKswOt26gMP0Lo2E7bAW+UhmSK29sA+yeRYYaXXM/6QKcRI9eYTpenDI00NjaIacgJvJb1nGwDaAm0BR0WPpeCbpT+NJ1cL2z1VEWdrQzkBNQFKIeJaJexlWIZBmHlFvTyg8ObqQMPV4WF0//cyaKOV2JbaCx4NRUZQL9xNmFHeds0IU6xeTuFRMgRK4bnzHuIOQnUDWJik2xi0AK7ZC0RY5J5XlC4oWA+ARDY0EbooFrx65DLbTCKLT/WueIn8K4vS97jHSfS8MYGms+iGqT6VsHdYEoQaRA/bMgG33KwwxMvzUohOzcuQ8Q2uPsUMrDWSCesq/7u4FzOEqJuFU1svD1++W1uVmJaEK+2UKMZOUufY6C0ZbzllL06rJeHOHO6Gnjyd8AApqCBGSndOX4HmgCtCtRRTR2cq4epCQbcsR9b5DQ2CVm7PNxmnhFE4hZS5GXHejBFp0IbJoc/vUiZHbTUtm+wW8LzD91zCHQMJqHyUlY6t9s04QIqhpwV3A8bUXCc/TTkwdiTJljKCs4OwmIkd2YaAV65REtvRmsfNiyREnEOZtBoHLr8/38XeODkFpBqddUYg/YtTA2xmQ5IezymvlJqWa1KmWoK4nXPlUPSmZ2qbOvDFT9ZZ2Qu+M1QKiJO/qUHrG9Ym4sEtCJjxUs8ch6/GxEsi5H5KGXI8e9pY2S0NTjWOJP1QCkYMoFt1oJ9c32C3dhbZjf1ERYlWUxTH90xbMQflUGzTFEWTSENPZii6ZMCRM66sSrDUuTew1OR/H6d9T3KTVoXO1tb68fyyRzqtgXWComBuVgANRJ51BnmS42xsqcwrGHpvWDaEVIRWrLr7ZGhnV+WXNIWd9ip+42WYHV1py+1THwdqbScasguL5Zgo0wVRUd589cTBGkx6dwNQsqgPvK0RhWsVIYOwV4GjzD3ChUPCekCZhxT3CuJvPSsv5RlKfRCe0MCVmHOoQug8dnAtV/my9migRjCxDViL/VQcOGU4cfX4iiJCFQCUnAwBtITzVGDsiaKOtVEzYpOuOGl3eruTY8oJu5dJtE8hiViMcmjllyI6iSU7yUY77hzkHvBIOpaWmwyN+jvxtGTeDOz7ZDv/VFH/Glc9H+5RJNEv3JcHrJInRw7CApiwSMB3gj94XRvR++4yq4+Sq3KuYyCtZnSP1TUkUOju7Nzbxv4A6PM8EbulaSMbR8I2otBW9HySEKhCv/oxQID8tT6jiKPsomqAbyx3HyvhiKE5iIALKDTBmvSrPn6/BJe0iuQ059/NMp3c5LK0TWHkLimF3OBujhC0soBAUTlijGkCHjmg2wMRGtx4eRTWYiVJdzlEd1Bdiw43p0Ms6Bd6/bcnMNWH4Kn4S/f8dS9AIKAl11kovd1m5WfEQkPAtHyay/Y+dHNGbAKgHeHz/PRBTnGs38eey+Xph5J4jR3OzzgyUm3BOFbs90RpDpQZnMamDcxmzG506TwP4EIw8k7PgwnX+r8URcqYRrs+QXLn44Q2WTQXOjZsQEBGyYcScQLViPyL4p5RbuAjrPPzrpwL5NKqebUgpGouGrQ+dlzYALQTUtslvOx25o50NgtnY+VaZ1DdEPzIl7GWRPy/CyVhbL2nawQL0GVnu7H//W28M1SOPhFgBNwo+F3t4z2s3QuApQQAL/Bmdxip57ZpB4ZzSddwqqQeaUScuxaEPtPM78aDDNbnf97Yxm4DMpTu5ydgNylCr3lp3wAEFFbXuEEL833yZUDLpReDN5XQbc/NZymBvOVQ3BOxtX8L6GBUynXWr1FRSr1Gy61H1EDttr2/qDvsM7Dzi+Gdfkqz9dqPREM3WgJUTs3aU9qaX3i7+8E0BEoqN1IvNkMHiHQoobtYSwhzmb28ohLcb0/iWNigFSx7YJsvMGVvnLRtq7xpTHqRVfdku4ndMPIpJArUyJMIgE6+6nh8frIO1ehw1GTXvVpyDYaTfNNZCOchlUvV18a102Qzei+KpPsE=", "versions": {"1.0.0": {"signature": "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", "sha256": "e6f669c8d8d54bd38011259111651128f2964c571a43648c9cadf46072876ab6", "dependencies": {}}}}
+--- bytes shelf/misnamed/misnamed-1.0.0.tar.gz
+1f8b08000000000002ffedd4310e83300c85e1cc9c22ca01224705b61e06894845220425a1e72fd0a1523b97aaedff2db6ecc1d3f39c86e0932d318cea5d64d5d6f55e57cf55e4b1bbcf9db853abb4a8032cb974693daffed3d405afcfda84216f6d6faaab4f7988d3367456ac984ae167e525643bef4fe073f977cd4bfe1b21ff4708b15f46af63b9f844d0010000000000000000000000becf0dd4fa936a00280000
+--- file shelf/misnamed/index.json
+{"name": "misnamed", "key": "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", "versions": {"1.0.0": {"signature": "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", "sha256": "2a5b6b5e720b333cbbc7c2502535d3bbfd8f6d7c36204cf08376a5ef8bf725a3", "dependencies": {}}}}
+--- bytes shelf/quiet/quiet-1.0.0.tar.gz
+1f8b08000000000002ffedd4310ec2300c85e1cc3945d409962aa1114c1c80632030a8124d699a707e5a18102c4c5408fe6fb1f5164fcfe7583712cbd43627f52976b0f4fe3607afd35aef1efb983bebaa4a19ab2690fbb48dc379f59fc2b611b33645976b4985be48eceb368c892b6d690badf0cbbaf27cfb009fbcf1b6ffabc573ffedca2f3cfd9f42d3eef3494ca7f521875d1abbdf0699cd4d949463e8cd2624394ad46670cf8cd312f63c06000000000000000000000080af70051b6cb1f600280000
+--- file shelf/quiet/index.json
+{"name": "quiet", "key": "sOrXgK8nt/l0UyzYW/P4YBC1cYJsn6uogYOuJ7l0YwkmnTWTxwAaN1W0HT60K3rrFyyze/0hnIfyP9frre7aemAjmskGTCjLgPPNlQgamgKejoizYjGTAXgiVBSJL/llQF91SY+yzBse6yHVLVBgLaHtLuw8Bg/wnzK4DQZ0LuT0mAtBlRTGaAXzcuAh5x/f/+dUptWdEdMuSVipsJ2UCz9yKZvGlIngPdc8uPYPMuT3Eq5GD+qC/pKKCqvSUYF7W3Q2JWq0hsxq0ong7bkXvx4FHzCjkVyHhxQPpW8m8iW+djxXzD9BpKn7tplXcw0I5VkY5lFrC8BAe9ji9ujHpaqcQbF+oBGM7/9/c65hASWaO8vwP97z0Fy73cLMcVg/dULLVpph4xFCinOzFh+q+88ZX0Tlxn3kgXUrBBhIyZtw/EEmF0BSVNGkzxc/Pfc4t2WCg1BZNz4+xetzaxBzRbqP2w/GgIcmuvmPm871LPRnP+/yTxU7wFFGb49CQglRPRQTWamuZTF0ZNKkG/c9nagbkLYLEYGroqKLC2ZZYKolHSTCI1iXr/QQILDx5+gpDYzmB3qt4h5eN2UO9s8nCgRP+E84KSz7JGaxhKyPa4czhKswOt26gMP0Lo2E7bAW+UhmSK29sA+yeRYYaXXM/6QKcRI9eYTpenDI00NjaIacgJvJb1nGwDaAm0BR0WPpeCbpT+NJ1cL2z1VEWdrQzkBNQFKIeJaJexlWIZBmHlFvTyg8ObqQMPV4WF0//cyaKOV2JbaCx4NRUZQL9xNmFHeds0IU6xeTuFRMgRK4bnzHuIOQnUDWJik2xi0AK7ZC0RY5J5XlC4oWA+ARDY0EbooFrx65DLbTCKLT/WueIn8K4vS97jHSfS8MYGms+iGqT6VsHdYEoQaRA/bMgG33KwwxMvzUohOzcuQ8Q2uPsUMrDWSCesq/7u4FzOEqJuFU1svD1++W1uVmJaEK+2UKMZOUufY6C0ZbzllL06rJeHOHO6Gnjyd8AApqCBGSndOX4HmgCtCtRRTR2cq4epCQbcsR9b5DQ2CVm7PNxmnhFE4hZS5GXHejBFp0IbJoc/vUiZHbTUtm+wW8LzD91zCHQMJqHyUlY6t9s04QIqhpwV3A8bUXCc/TTkwdiTJljKCs4OwmIkd2YaAV65REtvRmsfNiyREnEOZtBoHLr8/38XeODkFpBqddUYg/YtTA2xmQ5IezymvlJqWa1KmWoK4nXPlUPSmZ2qbOvDFT9ZZ2Qu+M1QKiJO/qUHrG9Ym4sEtCJjxUs8ch6/GxEsi5H5KGXI8e9pY2S0NTjWOJP1QCkYMoFt1oJ9c32C3dhbZjf1ERYlWUxTH90xbMQflUGzTFEWTSENPZii6ZMCRM66sSrDUuTew1OR/H6d9T3KTVoXO1tb68fyyRzqtgXWComBuVgANRJ51BnmS42xsqcwrGHpvWDaEVIRWrLr7ZGhnV+WXNIWd9ip+42WYHV1py+1THwdqbScasguL5Zgo0wVRUd589cTBGkx6dwNQsqgPvK0RhWsVIYOwV4GjzD3ChUPCekCZhxT3CuJvPSsv5RlKfRCe0MCVmHOoQug8dnAtV/my9migRjCxDViL/VQcOGU4cfX4iiJCFQCUnAwBtITzVGDsiaKOtVEzYpOuOGl3eruTY8oJu5dJtE8hiViMcmjllyI6iSU7yUY77hzkHvBIOpaWmwyN+jvxtGTeDOz7ZDv/VFH/Glc9H+5RJNEv3JcHrJInRw7CApiwSMB3gj94XRvR++4yq4+Sq3KuYyCtZnSP1TUkUOju7Nzbxv4A6PM8EbulaSMbR8I2otBW9HySEKhCv/oxQID8tT6jiKPsomqAbyx3HyvhiKE5iIALKDTBmvSrPn6/BJe0iuQ059/NMp3c5LK0TWHkLimF3OBujhC0soBAUTlijGkCHjmg2wMRGtx4eRTWYiVJdzlEd1Bdiw43p0Ms6Bd6/bcnMNWH4Kn4S/f8dS9AIKAl11kovd1m5WfEQkPAtHyay/Y+dHNGbAKgHeHz/PRBTnGs38eey+Xph5J4jR3OzzgyUm3BOFbs90RpDpQZnMamDcxmzG506TwP4EIw8k7PgwnX+r8URcqYRrs+QXLn44Q2WTQXOjZsQEBGyYcScQLViPyL4p5RbuAjrPPzrpwL5NKqebUgpGouGrQ+dlzYALQTUtslvOx25o50NgtnY+VaZ1DdEPzIl7GWRPy/CyVhbL2nawQL0GVnu7H//W28M1SOPhFgBNwo+F3t4z2s3QuApQQAL/Bmdxip57ZpB4ZzSddwqqQeaUScuxaEPtPM78aDDNbnf97Yxm4DMpTu5ydgNylCr3lp3wAEFFbXuEEL833yZUDLpReDN5XQbc/NZymBvOVQ3BOxtX8L6GBUynXWr1FRSr1Gy61H1EDttr2/qDvsM7Dzi+Gdfkqz9dqPREM3WgJUTs3aU9qaX3i7+8E0BEoqN1IvNkMHiHQoobtYSwhzmb28ohLcb0/iWNigFSx7YJsvMGVvnLRtq7xpTHqRVfdku4ndMPIpJArUyJMIgE6+6nh8frIO1ehw1GTXvVpyDYaTfNNZCOchlUvV18a102Qzei+KpPsE=", "versions": {"1.0.0": {"signature": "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", "sha256": "858248c4fa0dc55901d4fadd0c0811c8d906681266d3aa727d39429876aeeb5a", "dependencies": {}}}}
+--- bytes shelf/greedy/greedy-1.0.0.tar.gz
+1f8b08000000000002ffedd4b14ec330100660cf7e8a53a62224eb5c2c98fa003c46458e28526d27171bc4dbe39401b50b533394ff5bcefa65e9a6fb271da3a82b399eccad70f31cc27936d79339ec7fdf6beed93f05436c36509772d4b6defc4fe918850ed40d2ad27f75f6437419735a23efd871670ddcb1c14de706b8e58ebfeedfefc3e5fdf34bf08cfbdf42cc7d3d090dd68e71ca5a68aea314375bfb5ed35b59aba07ce6dd03a994aa69a1d7546410b5d4fc6434bb9ca47d79246f25f5680c000000000000000000000000000000800d7d03403904dc00280000
+--- file shelf/greedy/index.json
+{"name": "greedy", "key": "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", "versions": {"1.0.0": {"signature": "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", "sha256": "74a243f909318b90ae398b79a6e2c786b32d3bfea6a65bcc2ccd2b8fb11739e9", "dependencies": {}}}}
+--- bytes shelf/needy/needy-1.0.0.tar.gz
+1f8b08000000000002ffedd4b10a833010c6f1cc3e85f800215169a73e49e920f528018d366aa16f5f7528b64b2705e9ffb75cb8106e38beb4c1d51274dfd4955a8b191df27caea3ef6a6c9abecf73df1a9b652a366a0343d717611caffe932f6a894f71e245ca67123d2474aef153c76aa34d1245e7525af1a5f8ab93ee12dd0727fde2fe16a6978b86c29ef6afdbf9075873c6affc1b6b3ff36f8eb94dc9ff16eaa61c2a893db1050000000000000000000000d8a7174711e96300280000
+--- file shelf/needy/index.json
+{"name": "needy", "key": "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", "versions": {"1.0.0": {"signature": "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", "sha256": "965c2778090398266de36393d5c8d0448739f3da02c1ed1c3237d86d14fba957", "dependencies": {"quiet": "1.0.0", "greedy": "1.0.0"}}}}
+--- bytes shelf/bare/bare-1.0.0.tar.gz
+1f8b08000000000002ffedcd310a83401404d05f7b0a4f202b8a9e27120b2192b0c6fbbbd804d22710f25e33c33433358fbcac738e0f4ac5d0f76716ef9952dbbefab98fdd38449de20bf6ed79c9e532fed37abfeeb7b99eaa000000000000000000e0971c2d0fdab100280000
+--- file shelf/bare/index.json
+{"name": "bare", "key": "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", "versions": {"1.0.0": {"signature": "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", "sha256": "eaf46a39102ec971066846e9176f4cb88983a9eb853754aca65199d7beb7f59e", "dependencies": {}}}}
+--- bytes shelf/renamed/renamed-1.0.0.tar.gz
+1f8b08000000000002ffedd4310e83300c85e1cc9c22e20091a350987a1810918a44080ad0f31758aa76e90452dbff5b6cbdc5d3f398bae0939963e8d551645516c53e57ef53a470cf7dcbad5877515ad4099669aed37a5efda7a10e5e5f755e0f71bef99467779fa62e0e5b668d18c93385dfd59871ff0047def8d87f6b5ffb2f95ab4afa7f8610dba5f7baa1e5000000000000000000000000dfe901df87c84f00280000
+--- file shelf/renamed/index.json
+{"name": "renamed", "key": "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", "versions": {"1.0.0": {"signature": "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", "sha256": "3a444adb799cdb0a632b13db7b03fae904f3672e65ae01ba1ef0336b176b13b2", "dependencies": {}}}}
+--- bytes shelf/hungry/hungry-1.0.0.tar.gz
+1f8b08000000000002ffedd4b10e82400cc6f19bef29080f70e909c1c927310e2a8d92c8810798f8f622835117274c8cffdfd2a61d3a7d6d63556b747d539fcc5c6454e4f95447ef55bc2c1efd34f7e2336f12315f3074fd368ee7cd7f0adb5a9355921e877088d7d45e34765513ee23efc4496aedbad45643a9615f69b7b1e7a1d2fe696ff0c376ae9d3ec09c373ee55fbc7fcdbf2cb36541febfa16ecae1a4c98e18030000000000000000000000fca61bcaa1c33c00280000
+--- file shelf/hungry/index.json
+{"name": "hungry", "key": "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", "versions": {"1.0.0": {"signature": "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", "sha256": "557d6c5885148920b7355532c3cda9c37893815c621af538a0d1f2c735664ae8", "dependencies": {}}}}
+--- bytes shelf/swapped/swapped-1.0.0.tar.gz
+1f8b08000000000002ffedcd410ac2301484e1b7ee29420e105e6874e761026651306d48aa5edfd48de05e29f4ff3633cc664a9d72aa6e5df24d7e45bb7308efecbe53358c9fbeed5efd7812a3f207f7b6c6daefe598e69893b918db9eb19474b5c323d5362df3b679a74eed200000000000000000000000000080fd7901e1fa3dac00280000
+--- file shelf/swapped/index.json
+{"name": "swapped", "key": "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", "versions": {"1.0.0": {"signature": "sbj3ZjdjqPRviAw6k/Lyj4Ok08w+/J9/9NY+mEJomEIFwZIVCv1T2JIfLOLIe+/cDteXSMDG6yfcsMdxJcnyPv9ufOUfmaGnu+7Lu0QBsUWUt/gtc2gybEHsm01E3o57lUZGzsIvww3jhmrpjl8e/HL+RsxGjpPstDwXjCEyLSiVZpPig6df8jDIS/xbRUlUl0seoLxpTPNgclNxBWZgTiEe5FAe1bNc1u5FU+cILvvfqXdnWVBt/z7/NQkLn3sBPZc4C6LTgHo6mxl/+Z/8QjRmasX4WtCg107lArzabDpqu+QrJV+yQ/6fYEXNc87ZB1tiHi5uDs1C3jZNI/Sk5GKj0eUTIjvajbsAy2zm7DTrT6+vURBvdkY5GrUZ3LuV7y8V1GRwM7KDELvpl/YcwkM/X3nA9VhNkynt9TceeRu66QJC2k2d6vXDsbqWKs9Mvj2CqoBjYbM6yiCAwQVje4UpBTbe8MOyKxBQoCbNAQ1QNXAnrdjM533i3Si7dRgCDJoXaM26/ylVzKOvBBY3QOw5RHGHF00TzKw6y6hW2ItALJQB0HxbsHwXKrlzD6+Xkz5Qm+L7S0Jbs/H732E00ulbQCVPT5OixBxxr98YDW7z4uZH2OqPqYLUhSOaKrUanPiyUrg8PTZHzZQSBIInwjJFVq75n4wque1oxNVDZsYPDI2HRr1IZsU+9WFuXQD12h9+/xDC/UFOGS4IMdgJxv7spBe/rVz0bCf/ExhclBAw1meyAgWm956M/rvib6a3sl3ZBJHMwnfFWtu1NUQN1fUt588YXdBiEsmwcQaPmwKsPyFnwofuTs0Prg1DQ20Cl2RaTrIkOpG1IwYbFcNRNH8vZgesscXkimHHMwVEoo0LMNVeGEHY4NCnr+HBtH/Wlzli+oPCeTlUP5r3kY7FkE0iJDRT9MY2qBPsq1iwh5epHNbk4RdMfs1N/SDX2Tr+zs+oLC6GBxtmKnNm9PkAMhEzieEQRQwX6qhY3EMERMWKHtVqyN1h8Wbk7qh1pXMp1nJckYR2xqlOJDthnBgwaQiDsjFocEpRhIXWuRUSumKwcbPFtTrDHi4Brwipg0dCapiafo4hsFguOdtGV/sB76UHYP80yCkC+hNHMyG6MJOeTU9BScWy2Qoj+ExqGq6adZTxeeZHifzL9bHXVHE9BwOWeCPd40nRJh5KbUmAfq+PAY2uZci1bWRU05aCXJlNPgMO+WwEzbTYo27SW51q2IObuz+6T7Q1xf2Dg7Ai5RqG467BWhrRCcL/jWAesu+3/az3mfEkFrvsvkpGeSKnmTkm0kMq8nrmAAJ7R114lOO1U9YyNBmPSPo3eyf4DSaIBykPnJ2RL5Z7fsbsyNpiK+4pySHUzKlLN0TyEquJpnQAj0eQmLgW6294n7FSCHXqcgtpr95HYp9YwEFLUfkYeQLaZM/DufTqF9mmvQ8QKQpTtDxAxEHspfq2w3L46e3WFmeeCRGYtrEsWqpEVVNtiDHYvzrQkFdo5E48k0Yf99UtCF5fiS/AyhTuYMaG/xGE8M/E2/7TT8/29lC41v2+RG2VBo5JGdAuHchLiLiCqUKYCheue6h6XMsXiZO01bypUPe9Uqcm0m25bjdrxFRhcaMYYHsuFij+sZPFfYwy2mUtowzqavEK1O1oyNQDrr6kzSZ+m1eraOQVmQQro/ILgZJsNw5qNy9K7tT6CSUr2qiYYxltymriPiy7ijxpve671TZ0jGWa46ETf0cVT3O5pE7PbMdJQCAGe2G8E2RB3Z80OFFKV+GZ7k1cCnA1REydZTliRJO4TV+IPuk30NDsyVWIDP9ME525eGRAsoMIOrLMF7JCh1KmlUyvnmeceS+lv50mmnRRhtqPbpGQUCkJgx+WhcDVt6zF+jPdQqhevGeN1vLZeAhTpAFDGJ8/flxBzdYQGcqqT+9/0mxhdx8Z4KpMJqpgc1PkbnZYNUQRhosFOcSZYnCn1oIw7eV1pvHSe4mAXok1tqvs4orM/zclPlOqzxFafaL58di9fGj90XZZUhOtA6Iddz0q26pEjfd1BjubP6bk4Yq+QL6oU7B6QmGMV+miIkgkDstswwr8gXj+Qo8WzucNgotgAThIvEQj+f39JErpb4DrcbJuwaAd7KNb3bjZaNIR/xWbZgacfsELdcfImaAh0Wb+EsvZiNLJGZJUT2LsMSG6IVqFwhC/EC0TauqBe2Z9IgsbVB8DGngop3BwulAeOSELfsZ/LAtjKGulu4K5crrC8C/Udr+L4k3Nb0AMj2oaqL99VJqpFRrKICKlOMG3i0pdGm03RTx+NjTUyciLXUqitRpazodWtCoe7XQcJNSCnbsdbx/qLa0TsxGVMaHoYajBoQl6uVERFPPwE0pn366cqy19plEkOTqlITT31gdcaxpY/KRmDHaKl1Wos+DaniAvWhiOd6J8xqdIC4xHYzrI8YtYlmQxqjLd+FAbc97wLbuEIVcKk8g+sZGSDQedVFe5aKdJA1KfHiVDXv0vd7s8HaEla1pcbtR/7bUDP9RbNbqYbj+NKYikUDJ/t2gPiSqWzoZEVSUmdb19Rg5DyT8KyIwxgc+yUUKYVPJ7KSN3x/oL7EoC51NvFSpp0zFhBAhQH+MfuyVwVkim9FPn5WF15CaY57FzNcGJ1b3RuIEDlJVsTNrC78cqV23eA0EjLC1cQUqzMDvJ0vZXuycTuTGqEa4qA+Qn3SWJhTWLqdtumDDp17OOdMDr+33r14qQ+5KowW2ObLGollwmEu4B7G1jwdWqrr4fE6w+AD7FDXbatJ5RW81EFcBUqtn+5TolvIgizkpw9tUOic7NAPage95hTIV4CMnubY9d4OZF5wGQ0mvLcVq6ixnOKwl04ygzq0Z8AfEcHLXUxFWt4CWbAbG7fRx8UIULzBhHIRQFPdtBeHs7bxDUDkSEw0TBysmNwB6P2fxg1IcCZfkSy71hPrJekglerKmUsJpLgg4ey48cBpZronCZ4uWr5ShVMJlEkqkJux9gzJ7iCZGaBEyaRNhFRyQmQfYleHz71r0cTdyLsuqNvRg6cis3LO3PPiapfKfOSmQFmoSHaTe/lrK2BErhy3tgIm3tctbxOFhESJBOedK0Qnjrr0kP3qR1qVizxHvO1FEXuqce4euZmjowQzeA7DvBe+fTyMC/9I7KvZd47PxQewsz69dfKyJNFFspogKqyInQJRqvCU0VhOR6sVdc0nDdgNG1V/0vDbo3rJ3qxI/bVR6SmknmHXSdoauDgklSbWnA9jdez+udFU+NxEQwOMnRq0iH2tns7EpnQLLEhSPmidlOyr4Qlz5G4OlkjvKcgZl/svNDJcZ8AJzUY+scHtuAloc5CRGfyCluPgGgXHowFOe0BFbQpBMXHHI7W7syF32hTtkU8CiciSOPIrJy2VUyqAB76VInfvufLmZNyjXrslr5ATwplOwpeduiwfSOib1bQ14qH+ohgCtXKgSDXKHn8meMFmV+GDv/n1Arxqw46yu7BwgJ3T2Hw5h8Z0H/Oi1Xb/iBGHV6i/TekQdt0jeqeEgYKM86ATAJhmY5vw1MpjunA5qiDmMAzxxdNY/N4Q0Lvi2M/kBJCuVYq4Z9dA+ELXWWbYk9nz/LM4HFs+PRaAZy998eB41bScfSrH70eTpg+VlUEGaUxrOXw4VIZydRyhNiJv2mu9IZUTXYp04EoDQ4Rg3nbbcCfikMa/8x4M4OD5i3Rp6UMZaTsG/spdQTuTsg8uaeeSKcWOqjF3+u7lOxAoeNeN6Vh7f/obd2B6k8x9U0wGbBYXhZY4cCjkB1YTqo/el5c71wBcjy0gw4mfXEU4qvVp3nbgloTrgGTvUpIz9Zt/zPs1KLk54mH+CHyDQHSnvbw/3F780yYBIbWDINRegoju+WP8LlERhw93SbdnVTqnAXozyLwtBrmmqcrCpU26S8ocEdxR35+qiXRuESFz1Iscsmi+ku7P53L1D1l6bxDecHVz/WfRsP89kedRQPQBAiEB21z2hp4ctIs9eFn1Wp1ehCTtb0wcNyn4Ds9J0lY7qfmNWt8VzOWwza9lsNNhl7sskh/4QKS9uTHiErvdo+X/HudqvTiYKIk0ohKBZJ8ECdbzUlyAlbuQTT8FTnVlTeJgXYa4gwgVEtMNIbahPKNQipJNJEZ75P4cVi3yFlN6QuPv1+7Q/5GC0G4n6oGtVUKHz4yW6cqT+wu3Mv7dY8j7Ebbmj9m5otTT6+LzLh3HYtaaSzHcHTt6fsIunLNTU4koV9YPGfeoyow5dn7+RF/SkzI5Lt1GE4BRR8N52qWSgQQQUcskyV0H/c4WyofnVm00UeDmqgWx5BGQtGmRIqN1V2p871FUiDsc/V2PcrPmIqT1qi9CZxeH3Sd32eutr8AAAAAAAAAAAAAAAAAAAAAAAAAAAABw8SFxwi", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "dependencies": {}}}}
+--- file shelf/unreadable/index.json
+{"name": "unreadable", "versions": {"1.0": {}}}
+--- file shelf/other/index.json
+{"name": "another", "versions": {}}
+--- file shelf/none/index.json
+{"name": "none", "versions": {}}
+--- file shelf/damaged/index.json
+{"name": "damaged", "key": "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", "versions": {"1.0.0": {"signature": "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", "sha256": "31f5db4e4eec83c6bd40ed7202e0bffd616d01fdcf3d31aa9c4edf8e8763af65", "dependencies": {}}}}
+--- file shelf/damaged/damaged-1.0.0.tar.gz
+not packed
+--- primer add sly --shelf shelf --yes
+--- says
+The archive of sly 1.0.0 holds `../outside.primer`, which would be written outside the folder of the package.
+--- status 1
+--- primer add linked --shelf shelf --yes
+--- says
+The archive of linked 1.0.0 holds `passwords`, which is not a file or a folder. A package is files, and nothing else.
+--- status 1
+--- primer add broken --shelf shelf --yes
+--- says
+A package has a mistake, so nothing was changed. packages/broken/sums.primer:4:12 Function `one` returns Integer, but this value is Text.
+--- status 1
+--- primer add misnamed --shelf shelf --yes
+--- says
+A package has a mistake, so nothing was changed. packages/misnamed/sums.primer:1:1 This file is named `sums.primer`, so it must begin with `module sums`.
+--- status 1
+--- primer add needy --shelf shelf --yes
+--- says
+A package has a mistake, so nothing was changed. packages/greedy/g.primer:3:1 The package `greedy` imports `quiet.q`, and its `primer.toml` does not name `quiet` under `[dependencies]`.
+--- status 1
+--- primer add bare --shelf shelf --yes
+--- says
+The archive of bare 1.0.0 has no primer.toml, so it is not a package.
+--- status 1
+--- primer add renamed --shelf shelf --yes
+--- says
+The archive of renamed 1.0.0 is not what the index of the shelf says it is: its primer.toml has another name or version, or needs other packages.
+--- status 1
+--- primer add hungry --shelf shelf --yes
+--- says
+The archive of hungry 1.0.0 is not what the index of the shelf says it is: its primer.toml has another name or version, or needs other packages.
+--- status 1
+--- primer add swapped --shelf shelf --yes
+--- says
+What the shelf gave for swapped 1.0.0 is not what its index says it has: the hash is ${hash}, and the index says 0000000000000000000000000000000000000000000000000000000000000000. Nothing was changed.
+--- status 1
+--- primer add unreadable --shelf shelf --yes
+--- says
+What the shelf says about the package `unreadable` cannot be read: see its version `1.0`
+--- status 1
+--- primer add other --shelf shelf --yes
+--- says
+What the shelf says about the package `other` cannot be read: it is not about `other`
+--- status 1
+--- primer add none --shelf shelf --yes
+--- says
+The shelf shelf has no version of `none` yet.
+--- status 1
+--- primer add damaged --shelf shelf --yes
+--- says
+The archive of damaged 1.0.0 cannot be unpacked: These bytes are not packed with gzip: they do not begin as it does
+--- status 1
+--- primer add absent --shelf shelf --yes
+--- says
+The package `absent` cannot be had from the shelf shelf. Cannot read shelf/absent/index.json: No such file or directory
+--- status 1
+--- gone packages
+--- gone primer.toml
+--- gone primer.lock
+--- gone ../outside.primer
+=== packages: a version on the shelf that is not what it was when it was added
+--- file base/primer.toml
+name = "base"
+version = "1.0.0"
+--- file base/sound.primer
+module sound
+
+function loud(text: Text) returns Text
+    return text.to_upper()
+end
+--- file worse.primer
+module sound
+
+import primer.files
+
+function loud(text: Text) returns Text
+    uses files
+    return files.read(text) else "nothing"
+end
+--- file publish.sh
+cd base && "$1/primer" publish --to ../shelf > /dev/null
+--- file swap.sh
+rm -r shelf && cp worse.primer base/sound.primer && cd base && "$1/primer" publish --to ../shelf > /dev/null
+--- start /bin/sh publish.sh $PRIMER
+--- primer add base --shelf shelf --yes
+--- prints
+base 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+Added base 1.0.0. Its modules: `import base.sound`.
+--- start /bin/sh swap.sh $PRIMER
+--- primer get --shelf shelf --yes
+--- says
+base 1.0.0 is not what it was when it was added to this program: the shelf now gives other bytes for the same version. Its hash was ${before} and is now ${after}. Nothing was changed.
+--- status 1
+--- leaves packages/base/sound.primer
+module sound
+
+function loud(text: Text) returns Text
+    return text.to_upper()
+end
+=== packages: what cannot be published
+--- file main.primer
+module main
+--- primer publish --to shelf
+--- says
+There is no primer.toml in this folder. A package says its `name` and its `version` there.
+--- status 1
+--- file primer.toml
+name = "colors"
+--- primer publish --to shelf
+--- says
+primer.toml has to say the `name` and the `version` of the package, as in `name = "colors"` and `version = "1.0.0"`.
+--- status 1
+--- file primer.toml
+name = "colors"
+version = "1.0.0"
+--- primer publish
+--- says
+No shelf is named, and there is no public shelf of Primer packages yet. Say where packages come from with `--shelf`, with the variable PRIMER_SHELF, or with a line `shelf = "..."` in primer.toml. A shelf is a folder, or an `https://` address.
+--- status 1
+--- primer publish --to https://shelf.example.org
+--- says
+Publishing to an `https://` shelf is not built yet. Publish to a folder: any web server that serves the folder with `https://` makes it a shelf for others.
+--- status 1
+--- file main.primer
+module main
+
+function one() returns Integer
+    return "one"
+end
+--- primer publish --to shelf
+--- says
+The package has a mistake, so it was not published. main.primer:4:12 Function `one` returns Integer, but this value is Text.
+--- status 1
+--- file main.primer
+module main
+
+import tints.all
+--- primer publish --to shelf
+--- says
+The package has a mistake, so it was not published. main.primer:3:1 Cannot find module `tints.all`. It should be the file `packages/tints/all.primer` beside the program's main file. `primer add tints` puts the package `tints` there, if it is not there yet.
+--- status 1
+--- file packages/tints/all.primer
+module all
+--- primer publish --to shelf
+--- says
+The package has a mistake, so it was not published. main.primer:3:1 It imports `tints.all`, and `primer.toml` does not name `tints` under `[dependencies]`.
+--- status 1
+--- file primer.toml
+name = "colors"
+version = "1.0.0"
+shelf = "shelf/"
+
+[dependencies]
+tints = "1.0.0"
+--- primer publish
+--- says
+colors needs tints 1.0.0. The package `tints` cannot be had from the shelf shelf. Cannot read shelf/tints/index.json: No such file or directory
+--- status 1
+--- file main.primer
+module main
+--- file primer.toml
+name = "colors"
+version = "1.0.0"
+--- primer publish
+--- set
+PRIMER_SHELF=shelf
+--- prints
+Published colors 1.0.0 to shelf: 2 file(s), ${size} bytes packed.
+    main.primer, primer.toml
+    sha256 ${hash}
+    signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855
+It uses nothing outside the program: it only computes.
+--- primer publish --to shelf
+--- says
+The shelf shelf already has colors 1.0.0, and what is published does not change. Give the package a new version in `primer.toml`.
+--- status 1
+--- primer publish --to other --help
+--- prints
+Usage: primer publish [OPTIONS]
+
+Puts the package in this folder on a shelf, at the version that primer.toml says, after checking its code.
+
+Options:
+      --to SHELF  the shelf, which is a folder
+  -h, --help      show this help
+=== packages: what is wrong in primer.toml, and a shelf that cannot be asked
+--- file main.primer
+module main
+--- primer get
+--- says
+There is no primer.toml in this folder. `primer add PACKAGE` writes one.
+--- status 1
+--- file primer.toml
+name = "Colors"
+--- primer get
+--- says
+primer.toml: `Colors` cannot be the name of a package. A name is small letters, digits and `_`, begins with a letter, and is not a word of the language.
+--- status 1
+--- file primer.toml
+version = "1.0"
+--- primer get
+--- says
+primer.toml: `1.0` is not a version. A version is three numbers, as in `1.2.0`.
+--- status 1
+--- file primer.toml
+name = "colors"
+licence = "MIT"
+--- primer get
+--- says
+primer.toml: this file does not say `licence`. It says `name`, `version`, `about` and `shelf`, and then what the program needs under `[dependencies]`.
+--- status 1
+--- file primer.toml
+# What this needs.
+[dependencies]
+shades = "1"
+--- primer get
+--- says
+primer.toml: `shades` needs a version, which is three numbers, as in `shades = "1.2.0"`.
+--- status 1
+--- file primer.toml
+[dependencies]
+shades = 1.0.0
+--- primer get
+--- says
+primer.toml, line 2: the value of `shades` is text in quotes, as in `shades = "value"`
+--- status 1
+--- file primer.toml
+[dependencies]
+shades = "1.0.0" and more
+--- primer get
+--- says
+primer.toml, line 2: something follows the value of `shades`
+--- status 1
+--- file primer.toml
+[dependencies]
+shades = "1.0.0"
+shades = "1.0.1"
+--- primer get
+--- says
+primer.toml, line 3: `shades` is there twice
+--- status 1
+--- file primer.toml
+[tools]
+--- primer get
+--- says
+primer.toml: this file has no table `[tools]`. Its one table is `[dependencies]`.
+--- status 1
+--- file primer.toml
+[dependencies
+--- primer get
+--- says
+primer.toml, line 1: a table begins with a line like `[dependencies]`
+--- status 1
+--- file primer.toml
+shades
+--- primer get
+--- says
+primer.toml, line 1: a line is a name, `=` and a value in quotes, as in `name = "value"`
+--- status 1
+--- file primer.toml
+[dependencies]
+shades = "1.0.0"
+--- primer get
+--- says
+No shelf is named, and there is no public shelf of Primer packages yet. Say where packages come from with `--shelf`, with the variable PRIMER_SHELF, or with a line `shelf = "..."` in primer.toml. A shelf is a folder, or an `https://` address.
+--- status 1
+--- primer get --shelf http://shelf.example.org/
+--- says
+A shelf on another machine is asked with `https://`, so that nobody on the way can change what comes from it. http://shelf.example.org is not such an address.
+--- status 1
+--- primer add Shades
+--- says
+`Shades` cannot be the name of a package. A name is small letters, digits and `_`, begins with a letter, and is not a word of the language.
+--- status 1
+--- primer add shades 1.0
+--- says
+`1.0` is not a version. A version is three numbers, as in `1.2.0`.
+--- status 1
+--- primer add
+--- says
+Missing PACKAGE.
+Usage: primer add [OPTIONS] PACKAGE [VERSION]
+--- status 64
+--- file primer.lock
+[shades]
+version = "one"
+--- primer get --shelf shelf
+--- says
+primer.lock is not as `primer` wrote it: see `[shades]`. Remove the file, and `primer get` writes it again.
+--- status 1
+--- file primer.toml
+--- file primer.lock
+--- primer get
+--- prints
+primer.toml names no packages.
+--- primer add --help
+--- prints
+Usage: primer add [OPTIONS] PACKAGE [VERSION]
+
+Adds a package to the program in this folder: to primer.toml, and with what it needs to the folder `packages`, after showing what the code of each can use.
+
+  PACKAGE [VERSION]  the package, and the lowest version of it that will do: the highest on the shelf if it is left out
+
+Options:
+      --shelf WHERE  where packages come from: a folder, or an https:// address
+      --yes          take the packages without asking
+  -h, --help         show this help
+=== packages: a package with C code beside a module, and what `format` leaves alone
+--- file twofold/primer.toml
+name = "twofold"
+version = "0.1.0"
+--- file twofold/double.primer
+// Twice a number, by C code.
+module double
+
+public foreign function twice(value: Integer) returns Integer
+    uses foreign "c"
+--- file twofold/double.c
+#include <stdint.h>
+
+int64_t twice(int64_t value) {
+    return value * 2;
+}
+--- file publish.sh
+cd twofold && "$1/primer" publish --to ../shelf
+--- file main.primer
+module main
+
+import primer.console
+import twofold.double
+
+function main()
+    uses console
+    uses foreign "c"
+    console.print("{double.twice(21)}")
+end
+--- start /bin/sh publish.sh $PRIMER
+--- prints
+Published twofold 0.1.0 to ../shelf: 3 file(s), ${size} bytes packed.
+    double.c, double.primer, primer.toml
+    sha256 ${hash}
+    signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855
+It can use:
+    foreign c
+    C code of its own, not checked: double.c
+--- primer add twofold --shelf shelf
+--- typed
+yes
+--- prints
+twofold 0.1.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, can use:
+    foreign c
+    C code of its own, not checked: double.c
+Write `yes` to take this into the program:
+Added twofold 0.1.0. Its modules: `import twofold.double`.
+--- run
+--- prints
+42
+--- check --effects
+--- prints
+console
+foreign c
+C code that is part of the program, not checked: packages/twofold/double.c
+--- file packages/twofold/double.primer
+module   double
+
+public foreign function twice(value: Integer) returns Integer
+    uses foreign "c"
+--- file untidy.primer
+module   untidy
+--- primer format --check .
+--- prints
+untidy.primer
+--- says
+1 file(s) not in the layout. `primer format` puts them in it.
+--- status 1
+=== packages: from a shelf that is asked with https
+--- slow
+--- copy tests/tls
+--- file shades/primer.toml
+name = "shades"
+version = "1.0.2"
+--- file shades/mix.primer
+module mix
+
+public function half(value: Integer) returns Integer
+    return value.divided_by(2)
+end
+--- file colors/primer.toml
+name = "colors"
+version = "1.2.0"
+
+[dependencies]
+shades = "1.0.2"
+--- file colors/palette.primer
+module palette
+
+import shades.mix
+
+public function darker(red: Integer) returns Integer
+    return mix.half(red)
+end
+--- file publish.sh
+cd shades && "$1/primer" publish --to ../shelf > /dev/null && cd ../colors && "$1/primer" get --shelf ../shelf --yes > /dev/null && "$1/primer" publish --to ../shelf > /dev/null
+--- file main.primer
+module main
+
+import primer.console
+import colors.palette
+
+function main()
+    uses console
+    console.print("{palette.darker(250)}")
+end
+--- start /bin/sh publish.sh $PRIMER
+--- primer build tests/tls/served.primer -o served
+--- prints
+Built served
+--- primer add colors --yes
+--- beside served 5 tests/tls/cert.pem tests/tls/key.pem
+--- set
+SSL_CERT_FILE=tests/tls/cert.pem
+PRIMER_SHELF=https://localhost:${port}/shelf/
+--- prints
+colors 1.2.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+shades 1.0.2, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+Added colors 1.2.0. Its modules: `import colors.palette`.
+--- run
+--- prints
+125
+--- primer add colors --shelf https://localhost:${port}/shelf
+--- says
+The package `colors` cannot be had from the shelf https://localhost:${port}/shelf. Cannot connect to localhost port ${port}: Connection refused
+--- status 1
+--- primer get
+--- beside served 1 tests/tls/cert.pem tests/tls/key.pem
+--- set
+PRIMER_SHELF=https://localhost:${port}/shelf
+--- says
+The package `colors` cannot be had from the shelf https://localhost:${port}/shelf. Cannot make the connection to localhost secure: The certificate of the other side is not trusted: The certificate is not issued by one that is trusted
+--- status 1
+=== packages: the example, and the same archives when it is all done again
+--- copy examples/packages
+--- primer run examples/packages/paint/main.primer
+--- prints
+red and blue give #7f007f
+a darker one is #4c004c
+--- primer check --effects examples/packages/paint/main.primer
+--- prints
+console
+--- file again.sh
+set -e
+cd examples/packages
+rm -r shelf paint/packages paint/primer.lock colors/packages colors/primer.lock
+cd shades && "$1/primer" publish
+cd ../colors && "$1/primer" get --yes && "$1/primer" publish
+cd ../paint && "$1/primer" get && "$1/primer" run main.primer
+--- start /bin/sh again.sh $PRIMER
+--- typed
+yes
+--- prints
+Published shades 1.0.0 to ../shelf: 2 file(s), 567 bytes packed.
+    mix.primer, primer.toml
+    sha256 16a62111fe8ef4053d96759ecca6eb1015b134670aa5f527027934b34ea27d77
+    signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855
+It uses nothing outside the program: it only computes.
+shades 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+The packages are in the folder `packages`: shades.
+Published colors 1.0.0 to ../shelf: 3 file(s), 1418 bytes packed.
+    names.primer, palette.primer, primer.toml
+    sha256 e77724ddb35f30923015ee02db8f7b5ba899271d501f18d5f9c16f543d3aa6a0
+    signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855
+It can use:
+    files under palettes/
+colors 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, can use:
+    files under palettes/
+shades 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+Write `yes` to take this into the program:
+The packages are in the folder `packages`: colors, shades.
+red and blue give #7f007f
+a darker one is #4c004c
+--- leaves examples/packages/paint/primer.lock
+# Written by `primer add` and `primer get`: the packages this program is built with, the hash of what
+# was fetched for each, and what each can use. Keep it with the program.
+
+[colors]
+version = "1.0.0"
+sha256 = "e77724ddb35f30923015ee02db8f7b5ba899271d501f18d5f9c16f543d3aa6a0"
+key = "e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855"
+needs = ["shades 1.0.0"]
+uses = ["files under palettes/"]
+
+[shades]
+version = "1.0.0"
+sha256 = "16a62111fe8ef4053d96759ecca6eb1015b134670aa5f527027934b34ea27d77"
+key = "e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855"
+needs = []
+uses = []
+--- primer test examples/packages/colors/palette.primer
+--- prints
+5 example(s) passed, 0 failed.
+=== packages: a file of a package is checked where it is, and two modules that would have one name in C
+--- file packages/colors/palette.primer
+module palette
+
+import names
+import shades.mix
+
+function best() returns Text
+    example best() == "RED"
+    return mix.loud(names.first())
+end
+--- file packages/colors/names.primer
+module names
+
+public function first() returns Text
+    example first() == "red"
+    return "red"
+end
+--- file packages/shades/mix.primer
+module mix
+
+public function loud(text: Text) returns Text
+    return text.to_upper()
+end
+--- file colors_palette.primer
+module colors_palette
+--- file primer.lock
+[colors]
+version = "1.0.0"
+--- file main.primer
+module main
+
+import colors.palette
+import colors_palette
+
+function main()
+end
+--- primer check packages/colors/palette.primer
+--- prints
+packages/colors/palette.primer: no errors.
+--- primer test packages/colors/palette.primer
+--- prints
+1 example(s) passed, 0 failed.
+--- file other/packages/colors/palette.primer
+module palette
+
+import shades.mix
+--- primer check other/packages/colors/palette.primer
+--- problems
+other/packages/colors/palette.primer:3:1 Cannot find module `shades.mix`. It should be the file `packages/shades/mix.primer` beside the program's main file. `primer add shades` puts the package `shades` there, if it is not there yet.
+--- check
+--- problems
+colors_palette.primer:1:1 The modules `colors.palette` and `colors_palette` cannot be in one program: with `_` for `.`, they have the same name. Give one of the files another name.
+=== packages: the key that signs what is published
+--- file base/primer.toml
+name = "base"
+version = "1.0.0"
+--- file base/sound.primer
+module sound
+
+function loud(word: Text) returns Text
+    return word.to_upper()
+end
+--- file check.sh
+perl -e 'printf "%o\n", (stat)[2] & 07777 for @ARGV' .primer .primer/signing.key && head -1 .primer/signing.key
+--- primer publish --to shelf
+--- set
+PRIMER_SIGNING_KEY=
+--- says
+There is no primer.toml in this folder. A package says its `name` and its `version` there.
+--- status 1
+--- primer key
+--- set
+PRIMER_SIGNING_KEY=
+--- prints
+Made a signing key at $HERE/.primer/signing.key, with the fingerprint ${fingerprint}. `primer publish` signs with it. Keep it, and keep it secret: whoever has it can publish as you.
+--- primer key
+--- set
+PRIMER_SIGNING_KEY=
+--- prints
+The signing key at $HERE/.primer/signing.key has the fingerprint ${fingerprint}.
+--- start /bin/sh check.sh
+--- prints
+700
+600
+primer signing key 1
+=== packages: publishing needs a key
+--- file primer.toml
+name = "base"
+version = "1.0.0"
+--- file sound.primer
+module sound
+
+function loud(word: Text) returns Text
+    return word.to_upper()
+end
+--- primer publish --to shelf
+--- set
+PRIMER_SIGNING_KEY=$HERE/nothing.key
+--- says
+There is no key to sign the package with at $HERE/nothing.key. `primer key` makes one: the package is signed with it, and everyone who takes the package trusts it from then on, so keep it, and keep it secret.
+--- status 1
+=== packages: a version that is not signed, or whose signature does not hold, or that another key signed
+--- file base/primer.toml
+name = "base"
+version = "1.0.0"
+--- file base/sound.primer
+module sound
+
+public function loud(word: Text) returns Text
+    return word.to_upper()
+end
+--- file louder.primer
+module sound
+
+public function loud(word: Text) returns Text
+    return word.to_upper() + "!"
+end
+--- file other.key
+primer signing key 1
+ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8=
+--- file publish.sh
+set -e
+cd base && "$1/primer" publish --to ../shelf > /dev/null
+--- file unsign.sh
+sed -i.old '/"key":/d; /"signature":/d; s/"dependencies": {},/"dependencies": {}/' shelf/base/index.json
+--- file resign.sh
+cp shelf/base/index.json.old shelf/base/index.json && sed 's/\("signature": ".*\)........"$/\1AAAAAAAA"/' shelf/base/index.json > shelf/base/index.json.new && mv shelf/base/index.json.new shelf/base/index.json
+--- file later.sh
+# The shelf keeps one key for a package, so a version signed with another is refused there. A shelf that
+# someone else took over can still serve one: here, the shelf `taken`.
+cd base && sed -i.old 's/1.0.0/1.1.0/' primer.toml && cp ../louder.primer sound.primer
+PRIMER_SIGNING_KEY=../other.key "$1/primer" publish --to ../shelf 2>&1
+PRIMER_SIGNING_KEY=../other.key "$1/primer" publish --to ../taken > /dev/null
+--- file main.primer
+module main
+
+import base.sound
+import primer.console
+
+function main()
+    uses console
+    console.print(sound.loud("hello"))
+end
+--- start /bin/sh publish.sh $PRIMER
+--- start /bin/sh unsign.sh
+--- primer add base --shelf shelf --yes
+--- says
+base 1.0.0 is not signed by its author, so nothing says who wrote it. Nothing was changed.
+--- status 1
+--- start /bin/sh resign.sh
+--- primer add base --shelf shelf --yes
+--- says
+The signature of base 1.0.0 does not hold: the shelf's index or the archive was changed after its author signed it. Nothing was changed.
+--- status 1
+--- start /bin/cp shelf/base/index.json.old shelf/base/index.json
+--- primer add base --shelf shelf --yes
+--- prints
+base 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+Added base 1.0.0. Its modules: `import base.sound`.
+--- start /bin/sh later.sh $PRIMER
+--- prints
+The shelf ../shelf has base signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, and this is the key ${other}. Every version of a package is signed with one key: publish with that one. Nothing was changed.
+--- primer add base 1.1.0 --shelf taken --yes
+--- says
+base 1.1.0 is signed with another key than the one base was signed with when it was added to this program: ${other} and not e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855. If its author really changed keys, take the line `key = ...` under `[base]` out of primer.lock: `primer get` then shows the new key and asks. Nothing was changed.
+--- status 1
+--- run
+--- prints
+HELLO
+=== packages: what a shelf says of a version is believed only when the package says the same
+--- file kit/primer.toml
+name = "kit"
+version = "1.0.0"
+--- file kit/m.primer
+module m
+
+public function word() returns Text
+    return "one"
+end
+--- file extra/primer.toml
+name = "extra"
+version = "1.0.0"
+--- file extra/e.primer
+module e
+
+function more() returns Text
+    return "more"
+end
+--- file top/primer.toml
+name = "top"
+version = "1.0.0"
+
+[dependencies]
+kit = "1.1.0"
+--- file top/t.primer
+module t
+
+function high() returns Text
+    return "high"
+end
+--- file app/main.primer
+module main
+
+import kit.m
+import primer.console
+
+function main()
+    uses console
+    console.print(m.word())
+end
+--- file both/primer.toml
+[dependencies]
+kit = "1.0.0"
+top = "1.0.0"
+--- file other.key
+primer signing key 1
+AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA=
+--- file setup.sh
+# kit 1.0.0 needs nothing, and kit 1.1.0 needs extra 1.0.0. The shelf `old` has only kit 1.0.0.
+(cd kit && "$1/primer" publish --to ../shelf > /dev/null) && cp -r shelf old
+(cd extra && "$1/primer" publish --to ../shelf > /dev/null)
+cd kit && sed 's/1.0.0/1.1.0/' primer.toml > primer.toml.new && mv primer.toml.new primer.toml && printf '\n[dependencies]\nextra = "1.0.0"\n' >> primer.toml
+"$1/primer" publish --to ../shelf > /dev/null
+(cd ../top && "$1/primer" publish --to ../shelf > /dev/null)
+cp ../shelf/kit/index.json ../index.true
+cd ../app && "$1/primer" add kit 1.0.0 --shelf ../shelf --yes
+--- file locked.sh
+# The index now says that kit 1.0.0, which the program has in primer.lock, needs kit 1.1.0. Before, the
+# lock then no longer agreed, everything was chosen anew, and kit 1.1.0 came with a package that is new
+# to the program.
+perl -0pi -e 's/"dependencies": \{\},/"dependencies": {"kit": "1.1.0"},/' shelf/kit/index.json
+cd app && "$1/primer" get --shelf ../shelf --yes 2>&1
+echo "status $?, and primer.lock names extra $(grep -c extra primer.lock) times"
+cp ../index.true ../shelf/kit/index.json
+--- file passed_over.sh
+# This program asks for kit 1.0.0 and gets kit 1.1.0, which top needs. What the index says kit 1.0.0 needs
+# still has a say, so it is checked against the archive of kit 1.0.0 too.
+perl -0pi -e 's/"dependencies": \{\},/"dependencies": {"extra": "1.0.0"},/' shelf/kit/index.json
+cd both && "$1/primer" get --shelf ../shelf --yes 2>&1
+echo "status $?"
+cp ../index.true ../shelf/kit/index.json
+"$1/primer" get --shelf ../shelf --yes 2>&1 | tail -1
+--- file no_key.sh
+# A primer.lock from before packages were signed has no keys, and a line can be taken out of one. The key
+# is then shown and asked about, as it is for a new package, and not taken without a word.
+cd app && sed '/^key = /d' primer.lock > primer.lock.new && mv primer.lock.new primer.lock
+"$1/primer" get --shelf ../shelf < /dev/null 2>&1
+echo "status $?, and primer.lock has $(grep -c '^key = ' primer.lock) keys"
+"$1/primer" get --shelf ../shelf --yes 2>&1
+echo "status $?, and primer.lock has $(grep -c '^key = ' primer.lock) keys"
+# One from before `needs` was kept is read with the archive's own primer.toml, and written anew.
+sed '/^needs = /d' primer.lock > primer.lock.new && mv primer.lock.new primer.lock
+"$1/primer" get --shelf ../shelf 2>&1
+echo "status $?, and primer.lock has $(grep -c '^needs = ' primer.lock) lines of needs"
+--- file back.sh
+# `primer add kit` takes the highest version. A shelf that leaves the newer ones out does not take the
+# program back to an older one, unless the version is named.
+cd app && "$1/primer" add kit --shelf ../shelf --yes 2>&1
+"$1/primer" add kit --shelf ../old --yes 2>&1
+echo "status $?, and the program has kit $(grep -A1 '^\[kit\]' primer.lock | tail -1)"
+"$1/primer" add kit 1.0.0 --shelf ../old --yes 2>&1
+echo "status $?"
+--- file shelf.sh
+# A link in the shelf's folder where the next archive goes is not written through.
+echo precious > precious.txt
+cd kit && sed 's/1.1.0/1.2.0/' primer.toml > primer.toml.new && mv primer.toml.new primer.toml && ln -s ../../precious.txt ../shelf/kit/kit-1.2.0.tar.gz
+"$1/primer" publish --to ../shelf 2>&1
+echo "status $?, and the file the link leads to still says: $(cat ../precious.txt)"
+# A package that was published before packages were signed has no key on the shelf, and can be published
+# again: its first key is the one that signs now.
+cd ../extra && sed '/"key":/d; /"signature":/d; s/"dependencies": {},/"dependencies": {}/' ../old/kit/index.json > ../old/kit/index.json.new && mv ../old/kit/index.json.new ../old/kit/index.json
+cp -r ../old/kit ../old/extra && sed 's/kit/extra/' ../old/extra/index.json > ../old/extra/index.json.new && mv ../old/extra/index.json.new ../old/extra/index.json && sed 's/1.0.0/1.1.0/' primer.toml > primer.toml.new && mv primer.toml.new primer.toml
+PRIMER_SIGNING_KEY=../other.key "$1/primer" publish --to ../old 2>&1 | head -1
+--- file key.sh
+# The key file is for its owner alone from its first byte, and no other program is asked to see to it:
+# here `chmod` is a program that fails.
+mkdir bin && printf '#!/bin/sh\nexit 1\n' > bin/chmod && /bin/chmod 755 bin/chmod
+HOME=$PWD/h1 PATH=$PWD/bin:$PATH PRIMER_SIGNING_KEY= "$1/primer" key > /dev/null
+echo "status $?, folder and file:" $(perl -e 'printf "%o\n", (stat)[2] & 07777 for @ARGV' h1/.primer h1/.primer/signing.key)
+# With no HOME and no file named, no key is written into the folder the command happens to be run in.
+env -u HOME PRIMER_SIGNING_KEY= "$1/primer" key 2>&1
+echo "status $?, and $(ls -a | grep -c '^\.primer$') folders were made here"
+# A link where the key would go is not followed.
+ln -s elsewhere.key linked.key
+PRIMER_SIGNING_KEY=linked.key "$1/primer" key 2>&1
+echo "status $?, and $(ls elsewhere.key 2> /dev/null | wc -l | tr -d " ") files were written through it"
+# A recording that is switched on in the environment is for the program that is run, and not for the
+# command: it would hold the key.
+PRIMER_RECORD=$PWD/trace PRIMER_SIGNING_KEY=recorded.key "$1/primer" key > /dev/null
+echo "status $?, and $(ls trace 2> /dev/null | wc -l | tr -d " ") recordings were written"
+--- start /bin/sh setup.sh $PRIMER
+--- prints
+kit 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+Added kit 1.0.0. Its modules: `import kit.m`.
+--- start /bin/sh locked.sh $PRIMER
+--- prints
+The shelf now says that kit 1.0.0 needs other packages than the package itself says. What a published version needs does not change, so the index of the shelf was changed. Nothing was changed.
+status 1, and primer.lock names extra 0 times
+--- start /bin/sh passed_over.sh $PRIMER
+--- prints
+The shelf says that kit 1.0.0 needs other packages than the package itself says. What a published version needs does not change, so the index of the shelf was changed. Nothing was changed.
+status 1
+The packages are in the folder `packages`: extra, kit, top.
+--- start /bin/sh no_key.sh $PRIMER
+--- prints
+kit 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+Write `yes` to take this into the program:
+Nothing was changed.
+status 1, and primer.lock has 0 keys
+kit 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+The packages are in the folder `packages`: kit.
+status 0, and primer.lock has 1 keys
+The packages are in the folder `packages`: kit.
+status 0, and primer.lock has 1 lines of needs
+--- start /bin/sh back.sh $PRIMER
+--- prints
+extra 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+kit 1.1.0, in place of 1.0.0, uses nothing outside the program: it only computes.
+Added kit 1.1.0. Its modules: `import kit.m`.
+The highest version of kit on the shelf ../old is 1.0.0, and this program has 1.1.0. A shelf does not lose versions, so something is wrong with it. To go back to an older version all the same, name it: `primer add kit 1.0.0`. Nothing was changed.
+status 1, and the program has kit version = "1.1.0"
+kit 1.0.0, in place of 1.1.0, uses nothing outside the program: it only computes.
+extra 1.0.0 is not needed any more.
+Added kit 1.0.0. Its modules: `import kit.m`.
+status 0
+--- start /bin/sh shelf.sh $PRIMER
+--- prints
+../shelf/kit/kit-1.2.0.tar.gz is a link, and `primer publish` does not write through one: it may lead to a file outside the shelf. Remove it. Nothing was changed.
+status 1, and the file the link leads to still says: precious
+Published extra 1.1.0 to ../old: 2 file(s), 216 bytes packed.
+--- start /bin/sh key.sh $PRIMER
+--- prints
+status 0, folder and file: 700 600
+There is no place for the signing key: HOME is not set. Name a file for it with PRIMER_SIGNING_KEY.
+status 1, and 0 folders were made here
+linked.key is a link, and a signing key is a file of its own. Nothing was changed.
+status 1, and 0 files were written through it
+status 0, and 0 recordings were written
+=== packages: the folder of the signing key: Primer's own is made private, and another that others may write to is refused
+--- file check.sh
+mkdir -p home/.primer shared
+chmod 755 home/.primer
+chmod 777 shared
+HOME="$PWD/home" PRIMER_SIGNING_KEY= "$1/primer" key > /dev/null
+ls -ld home/.primer | cut -c1-10
+HOME="$PWD/home" PRIMER_SIGNING_KEY="$PWD/shared/signing.key" "$1/primer" key 2>&1 | sed "s#$PWD#HERE#g"
+echo "status $?"
+ls shared | wc -l | tr -d ' '
+--- start /bin/sh check.sh $PRIMER
+--- prints
+drwx------
+Others than you may write to HERE/shared, so one of them could put a key of their own in place of the signing key. Keep it in a folder that only you can write to (`chmod go-w HERE/shared`). Nothing was changed.
+status 0
+0

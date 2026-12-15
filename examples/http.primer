@@ -1,0 +1,96 @@
+// HTTP: a small web server and the programs that ask it for pages, all in this one program.
+//
+// `primer.http` is written in Primer, on top of `primer.network`. A server accepts connections itself
+// and gives each one to a task, which reads one request and writes one answer. `http.get` and
+// `http.post` ask a server for a page.
+//
+// Run with:  ./primer run examples/http.primer
+module http_example
+
+import primer.console
+import primer.http
+import primer.network
+
+// What the server answers to a request. It touches nothing, so it has no `uses` line and can be tried
+// out with examples.
+function answer_to(request: http.Request) returns http.Response
+    example answer_to(http.Request(method: "GET", target: "/hello?name=Ada", headers: [:], body: [])).status == 200
+    example answer_to(http.Request(method: "GET", target: "/nowhere", headers: [:], body: [])).status == 404
+
+    const asked = request.path()
+    if asked == "/hello" and request.method == "GET"
+        const name = request.query().get("name") else "stranger"
+        return http.reply(200, text: "Hello, {name}!")
+    else if asked == "/shout" and request.method == "POST"
+        const said = request.body.to_text() else return http.reply(400, text: "That was not text.")
+        return http.reply(200, text: said.to_upper())
+    end
+    return http.reply(404, text: "There is no page at {asked}.")
+end
+
+// Reads one request from a caller and answers it. The connection is closed when this function ends.
+// Reading and writing need no `uses network`: the connection it was given is all it can reach.
+function serve_one(move connection: network.Connection) returns Text
+    const asked = http.read_request(connection, limit: 10000) else
+        const problem = error.message.copy()
+        http.write_response(connection, response: http.reply(400, text: problem)) else return problem
+        return problem
+    end
+    const request = move asked else return "a caller left without asking"
+    const answer = answer_to(request)
+    http.write_response(connection, response: answer) else return error.message.copy()
+    return "{request.method} {request.target}: {answer.status}"
+end
+
+// The server: gives every caller to a task of its own, and says at the end what each one asked.
+function serve(listener: network.Listener, callers: Integer) returns Text
+    var asked: List<Text> = []
+    together
+        for number in range(1, to: callers)
+            const connection = listener.accept() else
+                break
+            end
+            start serve_one(move connection)
+        end
+    end into asked
+    return "The server answered: {asked.sort().join(", ")}"  // sorted: the callers come in any order
+end
+
+// A caller. `http.get` can reach any host, but called from here it can only reach `localhost`:
+// the scope of this function goes with the call.
+function ask(url: Text) returns Text
+    uses network to "localhost"
+    const answer = http.get(url) else return "No answer: {error.message}"
+    return "{answer.status} {answer.body.to_text() else "?"}"
+end
+
+function shout(url: Text, words: Text) returns Text
+    uses network to "localhost"
+    const answer = http.post(url, body: words.to_bytes(), content_type: "text/plain") else return "No answer: {error.message}"
+    return "{answer.status} {answer.body.to_text() else "?"}"
+end
+
+function main()
+    uses console
+    uses network to "localhost"
+    // Port 0 asks the system for any port that is free.
+    const listener = network.listen("localhost", port: 0) else
+        console.print(error.message)
+        return
+    end
+    const here = "http://localhost:{listener.port()}"
+    var results: List<Text> = []
+    together
+        start serve(listener, callers: 3)
+        start ask("{here}/hello?name=Primer")
+        start shout("{here}/shout", words: "quiet words")
+        start ask("{here}/nowhere")
+    end into results
+    for result in results
+        console.print(result)
+    end
+
+    // The scope holds inside the library too.
+    console.print(ask("http://example.com/"))
+    console.print(ask("https://localhost/"))
+end

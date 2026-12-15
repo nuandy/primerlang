@@ -1,0 +1,94 @@
+// `primer.json`: reading JSON, taking it apart, and writing it.
+// tests/cases/json.cases gives this program texts in a file and compares what it prints with what
+// a JSON reader outside Primer made of them, which the cases keep. The arguments say which part to run, and on which file.
+module json_program
+
+import primer.console
+import primer.environment
+import primer.files
+import primer.json
+
+// A value made in the program, not read from text.
+function made() returns json.Value
+    const control: Bytes = [1, 31, 127]
+    return json.Value.object(fields: [
+        "name": json.Value.text(value: "Zoë \"Zed\" O'Hara\\"),
+        "age": json.Value.integer(value: -42),
+        "ratio": json.Value.float(value: 0.1),
+        "large": json.Value.float(value: 123456789012345678901234567890.0),
+        "small": json.Value.float(value: 0.000000125),
+        "tags": json.Value.list(items: [json.Value.text(value: "a\tb\nc\r"), json.Value.null, json.Value.boolean(value: false)]),
+        "empty": json.Value.object(fields: [:]),
+        "": json.Value.list(items: []),
+        "control": json.Value.text(value: control.to_text() else ""),
+    ])
+end
+
+// Takes a document apart with the functions that never stop the program.
+function apart() fails json.JsonError
+    uses console
+    const order = try json.parse("\{\"id\": 7, \"buyer\": \{\"name\": \"Ada\", \"vip\": true, \"since\": 1815.5\}, \"items\": [\{\"what\": \"tea\", \"count\": 2\}, \{\"what\": \"milk\", \"count\": 1\}], \"note\": null\}")
+    console.print("id: {order.get("id").as_integer() else -1}")
+    console.print("buyer: {order.get("buyer").get("name").as_text() else "nobody"}")
+    console.print("vip: {order.get("buyer").get("vip").as_boolean() else false}")
+    console.print("since: {order.get("buyer").get("since").as_float() else 0.0}")
+    console.print("id as a float: {order.get("id").as_float() else 0.0}")
+    console.print("second item: {order.get("items").item(1).get("what").as_text() else "none"}")
+    console.print("third item: {order.get("items").item(2).get("what").as_text() else "none"}")
+    console.print("a field of a text: {order.get("buyer").get("name").get("first").as_text() else "none"}")
+    console.print("an item of an object: {order.get("buyer").item(0).as_text() else "none"}")
+    console.print("the note is absent: {order.get("note").is_absent()}, a missing field is: {order.get("missing").is_absent()}, the id is: {order.get("id").is_absent()}")
+    console.print("wrong kinds: {order.get("id").as_text() else "not text"}, {order.get("buyer").as_integer() else -1}, {order.get("items").as_boolean() else false}, {order.get("since").as_float() else -1.0}")
+    var count = 0
+    for one in order.get("items").items()
+        count = count + (one.get("count").as_integer() else 0)
+    end
+    console.print("things ordered: {count}")
+    console.print("fields: {order.fields().keys().join(", ")}; of the buyer: {order.get("buyer").fields().keys().join(", ")}; of the id: {order.get("id").fields().length()}")
+    console.print("items of the id: {order.get("id").items().length()}")
+
+    // a value can also be taken apart with `match`, which copies nothing
+    match order
+        case object(held)
+            console.print("an object with {held.length()} fields")
+        else
+            console.print("not an object")
+    end
+
+    console.print(json.write(made()))
+    console.print(json.write_lines(made()))
+    const back = try json.parse(json.write_lines(made()))
+    console.print("read back the same: {back == made()}")
+end
+
+function main()
+    uses console, environment, files
+    const arguments = environment.arguments()
+    const what = arguments.at(0) else "apart"
+    if what == "apart"
+        apart() else console.print(error.message)
+        return
+    end
+    const name = arguments.at(1) else ""
+    const text = files.read(name) else
+        console.print(error.message)
+        return
+    end
+    if what == "lines"  // one text of JSON on each line: written back, or what is wrong with it
+        for line in text.split("\n")
+            if not line.is_empty()
+                const value = json.parse(line) else
+                    console.print("! {error.message}")
+                    continue
+                end
+                console.print(json.write(value))
+            end
+        end
+    else if what == "whole"  // one text of JSON in the whole file, written for a person to read
+        const value = json.parse(text) else
+            console.print("! {error.message}")
+            return
+        end
+        console.print(json.write_lines(value))
+    end
+end

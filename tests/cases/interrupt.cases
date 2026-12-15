@@ -1,0 +1,268 @@
+=== interrupt: Ctrl-C stops the tasks of a block with an `interrupted` clause, and the clause runs
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+import primer.process
+
+// What Ctrl-C would send: the program sends it to itself, through a shell, whose parent it is.
+function press_ctrl_c() fails ProcessError
+    uses process
+    const done = try process.run("sh", arguments: ["-c", "kill -INT $PPID"])
+end
+
+function work()
+    uses clock
+    while true
+        clock.sleep(0.05)
+    end
+end
+
+function main() fails ProcessError
+    uses clock, console, process
+    console.print("working")
+    try together
+        start work()
+        start press_ctrl_c()
+    end interrupted
+        console.print("interrupted: stopping tidily")
+    end
+    console.print("after the block")
+end
+--- run
+--- prints
+working
+interrupted: stopping tidily
+after the block
+--- primer build main.primer -o main
+--- prints
+Built main
+--- start ./main
+--- prints
+working
+interrupted: stopping tidily
+after the block
+=== interrupt: a server waiting for callers stops on a signal to end
+--- file main.primer
+module main
+
+import primer.console
+import primer.network
+import primer.process
+
+function serve(listener: network.Listener) fails NetError
+    while true
+        const caller = try listener.accept()
+    end
+end
+
+function end_it() fails NetError
+    uses process
+    const done = process.run("sh", arguments: ["-c", "kill -TERM $PPID"]) else fail NetError(message: error.message.copy())
+end
+
+function main() fails NetError
+    uses console, network, process
+    const listener = try network.listen("127.0.0.1", port: 0)
+    try together
+        start serve(listener)
+        start end_it()
+    end interrupted
+        console.print("stopped taking callers")
+    end
+end
+--- run
+--- prints
+stopped taking callers
+--- primer build main.primer -o main
+--- prints
+Built main
+--- start ./main
+--- prints
+stopped taking callers
+=== interrupt: the clause can return, fail or go on, and the program can be interrupted again
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+import primer.process
+
+function press_ctrl_c() fails ProcessError
+    uses process
+    const done = try process.run("sh", arguments: ["-c", "kill -INT $PPID"])
+end
+
+function work()
+    uses clock
+    while true
+        clock.sleep(0.05)
+    end
+end
+
+function once() returns Text fails ProcessError
+    uses clock, process
+    try together
+        start work()
+        start press_ctrl_c()
+    end interrupted return "interrupted, and returned"
+    return "not interrupted"
+end
+
+function main() fails ProcessError
+    uses clock, console, process
+    console.print(try once())
+    console.print(try once())
+    together
+        start work()
+        start press_ctrl_c()
+    end else return interrupted
+        console.print("the third time, it ends the program at the next Ctrl-C")
+        try press_ctrl_c()
+        while true
+            clock.sleep(0.05)
+        end
+    end
+end
+--- file run.sh
+./main
+echo "status $?"
+--- primer build main.primer -o main
+--- prints
+Built main
+--- start /bin/sh run.sh
+--- prints
+interrupted, and returned
+interrupted, and returned
+the third time, it ends the program at the next Ctrl-C
+status 130
+=== interrupt: without an `interrupted` clause, Ctrl-C ends the program, and its temporary files go with it
+--- file main.primer
+module main
+
+import primer.clock
+import primer.files
+import primer.process
+
+function main() fails ProcessError
+    uses clock, files, process
+    const folder = files.temporary_folder() else return
+    const file = files.temporary_file() else return
+    files.write("made.txt", contents: "{folder}\n{file}\n") else return
+    files.write("{folder}/inside.txt", contents: "kept until the end") else return
+    const done = try process.run("sh", arguments: ["-c", "kill -INT $PPID"])
+    while true
+        clock.sleep(0.05)
+    end
+end
+--- file run.sh
+./main
+echo "status $?"
+while read path; do
+    if [ -e "$path" ]; then echo "still there"; else echo "removed"; fi
+done < made.txt
+--- primer build main.primer -o main
+--- prints
+Built main
+--- start /bin/sh run.sh
+--- prints
+status 130
+removed
+removed
+=== interrupt: a recording says where the program was interrupted, and a replay is interrupted there
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+import primer.process
+
+function press_ctrl_c() fails ProcessError
+    uses process
+    const done = try process.run("sh", arguments: ["-c", "kill -INT $PPID"])
+end
+
+function work()
+    uses clock
+    while true
+        clock.sleep(0.05)
+    end
+end
+
+function main() fails ProcessError
+    uses clock, console, process
+    try together
+        start work()
+        start press_ctrl_c()
+    end interrupted
+        console.print("interrupted")
+    end
+end
+--- file check.sh
+grep -c '"interrupt": ' t.trace
+--- primer run --record t.trace main.primer
+--- prints
+interrupted
+--- says
+Recording to t.trace. It will hold everything the program reads, which may include secrets.
+--- start /bin/sh check.sh
+--- prints
+1
+--- primer replay t.trace main.primer
+--- prints
+interrupted
+--- says
+The replay did what was recorded.
+=== interrupt: an `interrupted` clause after `into` has to leave
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+
+function one() returns Integer
+    uses clock
+    clock.sleep(0.05)
+    return 1
+end
+
+function main()
+    uses clock, console
+    var got: List<Integer> = []
+    together
+        start one()
+    end into got interrupted
+        console.print("interrupted")
+    end
+    console.print("{got}")
+end
+--- check
+--- problems
+main.primer:18:9 This `interrupted` block must leave: end it with `return`, `fail`, `break` or `continue`. The list after `into` was given nothing, and the lines after the block would go on as if it had been.
+=== interrupt: `interrupted` comes last, after `else`, `stopped` and `timeout`
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+
+function one() fails Problem
+    uses clock
+    clock.sleep(0.05)
+end
+
+record Problem
+    message: Text
+end
+
+function main()
+    uses clock, console
+    together within 5.0
+        start one()
+    end else return stopped return timeout return interrupted return
+    console.print("done")
+end
+--- run
+--- prints
+done

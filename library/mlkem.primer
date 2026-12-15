@@ -1,0 +1,468 @@
+// ML-KEM-768 (FIPS 203): key exchange that a quantum computer is not known to break. TLS uses it
+// together with X25519 (X25519MLKEM768), so that a connection stays safe if either one is broken.
+//
+//     import primer.mlkem
+//
+//     const keys = try mlkem.keys_from_seed(seed)         // seed: 64 secret random bytes
+//     const sent = try mlkem.encapsulate_with(keys.public, message: random_32_bytes)
+//     // sent.ciphertext goes to the owner of the keys, and both sides then have sent.secret:
+//     const secret = try mlkem.decapsulate(keys.private, ciphertext: sent.ciphertext)
+//
+// A program should use `crypto.new_exchange_keys`, which makes the random bytes itself and adds X25519.
+//
+// Constant time (SECURITY.md): what is secret (the private key, the message, the noise) is
+// only added, multiplied and reduced with masks, never compared or used as an index. Sampling the
+// matrix rejects some bytes, with a branch, but those come from the public seed.
+module mlkem
+
+import primer.crypto
+
+public record MlKemError
+    message: Text
+end
+
+// An encapsulation key (1184 bytes, public) and its decapsulation key (2400 bytes, secret).
+public secret record KeyPair
+    public: Bytes
+    private: Bytes
+end
+
+// What encapsulation gives: the shared secret (32 bytes) and the ciphertext to send (1088 bytes).
+public secret record Encapsulated
+    secret: Bytes
+    ciphertext: Bytes
+end
+
+// ----- numbers modulo q = 3329 -----
+
+// x modulo q, for x below 2^35, with no branch: Barrett's reduction, then q taken off with a mask.
+// From about 2^35.7 the estimate is too far off and the answer is wrong. Nothing here gives it more
+// than the product of two numbers below q, which is under 2^24.
+public function reduced(x: UInt64) returns UInt64
+    const estimate = x.wrapping_multiply(330282856).shifted_right(40)        // 2^40 / q, rounded down
+    const remainder = x.wrapping_subtract(estimate.wrapping_multiply(3329))  // 0 to 2q - 1
+    const less = remainder.wrapping_subtract(3329)
+    const zero: UInt64 = 0
+    const keep = zero.wrapping_subtract(less.shifted_right(63))              // all ones when remainder was below q
+    return remainder.bit_and(keep).bit_or(less.bit_and(keep.bit_not()))
+end
+
+// 17 to the power of the 7 bits of i turned around, for i from 0 to 127: the roots of the NTT.
+function zetas() returns List<UInt64>
+    return [
+        1, 1729, 2580, 3289, 2642, 630, 1897, 848, 1062, 1919, 193, 797, 2786, 3260, 569, 1746,
+        296, 2447, 1339, 1476, 3046, 56, 2240, 1333, 1426, 2094, 535, 2882, 2393, 2879, 1974, 821,
+        289, 331, 3253, 1756, 1197, 2304, 2277, 2055, 650, 1977, 2513, 632, 2865, 33, 1320, 1915,
+        2319, 1435, 807, 452, 1438, 2868, 1534, 2402, 2647, 2617, 1481, 648, 2474, 3110, 1227, 910,
+        17, 2761, 583, 2649, 1637, 723, 2288, 1100, 1409, 2662, 3281, 233, 756, 2156, 3015, 3050,
+        1703, 1651, 2789, 1789, 1847, 952, 1461, 2687, 939, 2308, 2437, 2388, 733, 2337, 268, 641,
+        1584, 2298, 2037, 3220, 375, 2549, 2090, 1645, 1063, 319, 2773, 757, 2099, 561, 2466, 2594,
+        2804, 1092, 403, 1026, 1143, 2150, 2775, 886, 1722, 1212, 1874, 1029, 2110, 2935, 885, 2154
+    ]
+end
+
+// 17 to the power 2 BitRev7(i) + 1: the roots of the products of pairs in the NTT.
+function gammas() returns List<UInt64>
+    return [
+        17, 3312, 2761, 568, 583, 2746, 2649, 680, 1637, 1692, 723, 2606, 2288, 1041, 1100, 2229,
+        1409, 1920, 2662, 667, 3281, 48, 233, 3096, 756, 2573, 2156, 1173, 3015, 314, 3050, 279,
+        1703, 1626, 1651, 1678, 2789, 540, 1789, 1540, 1847, 1482, 952, 2377, 1461, 1868, 2687, 642,
+        939, 2390, 2308, 1021, 2437, 892, 2388, 941, 733, 2596, 2337, 992, 268, 3061, 641, 2688,
+        1584, 1745, 2298, 1031, 2037, 1292, 3220, 109, 375, 2954, 2549, 780, 2090, 1239, 1645, 1684,
+        1063, 2266, 319, 3010, 2773, 556, 757, 2572, 2099, 1230, 561, 2768, 2466, 863, 2594, 735,
+        2804, 525, 1092, 2237, 403, 2926, 1026, 2303, 1143, 2186, 2150, 1179, 2775, 554, 886, 2443,
+        1722, 1607, 1212, 2117, 1874, 1455, 1029, 2300, 2110, 1219, 2935, 394, 885, 2444, 2154, 1175
+    ]
+end
+
+// ----- polynomials: 256 numbers modulo q -----
+
+// The number-theoretic transform (FIPS 203, Algorithm 9), in place.
+function ntt(change f: List<UInt64>)
+    const roots = zetas()
+    var i = 1
+    var length = 128
+    while length >= 2
+        var start = 0
+        while start < 256
+            const zeta = roots[i]
+            i = i + 1
+            for j in range(start, to: start + length - 1)
+                const t = reduced(zeta.wrapping_multiply(f[j + length]))
+                f[j + length] = reduced(f[j].wrapping_add(3329).wrapping_subtract(t))
+                f[j] = reduced(f[j].wrapping_add(t))
+            end
+            start = start + 2 * length
+        end
+        length = length.divided_by(2)
+    end
+end
+
+// Its inverse (Algorithm 10), in place.
+function inverse_ntt(change f: List<UInt64>)
+    const roots = zetas()
+    var i = 127
+    var length = 2
+    while length <= 128
+        var start = 0
+        while start < 256
+            const zeta = roots[i]
+            i = i - 1
+            for j in range(start, to: start + length - 1)
+                const t = f[j]
+                f[j] = reduced(t.wrapping_add(f[j + length]))
+                f[j + length] = reduced(zeta.wrapping_multiply(f[j + length].wrapping_add(3329).wrapping_subtract(t)))
+            end
+            start = start + 2 * length
+        end
+        length = length * 2
+    end
+    for j in range(0, to: 255)
+        f[j] = reduced(f[j].wrapping_multiply(3303))  // 1 / 128 modulo q
+    end
+end
+
+// The product of two polynomials in the NTT form (Algorithm 11), added to `sum`.
+function add_product(change sum: List<UInt64>, f: List<UInt64>, g: List<UInt64>)
+    const roots = gammas()
+    for i in range(0, to: 127)
+        const a0 = f[2 * i]
+        const a1 = f[2 * i + 1]
+        const b0 = g[2 * i]
+        const b1 = g[2 * i + 1]
+        const c0 = reduced(a0.wrapping_multiply(b0).wrapping_add(reduced(a1.wrapping_multiply(b1)).wrapping_multiply(roots[i])))
+        const c1 = reduced(a0.wrapping_multiply(b1).wrapping_add(a1.wrapping_multiply(b0)))
+        sum[2 * i] = reduced(sum[2 * i].wrapping_add(c0))
+        sum[2 * i + 1] = reduced(sum[2 * i + 1].wrapping_add(c1))
+    end
+end
+
+function zeros() returns List<UInt64>
+    var f: List<UInt64> = []
+    for i in range(0, to: 255)
+        f.add(0)
+    end
+    return f
+end
+
+function added(f: List<UInt64>, g: List<UInt64>) returns List<UInt64>
+    var sum: List<UInt64> = []
+    for i in range(0, to: 255)
+        sum.add(reduced(f[i].wrapping_add(g[i])))
+    end
+    return sum
+end
+
+function subtracted(f: List<UInt64>, g: List<UInt64>) returns List<UInt64>
+    var difference: List<UInt64> = []
+    for i in range(0, to: 255)
+        difference.add(reduced(f[i].wrapping_add(3329).wrapping_subtract(g[i])))
+    end
+    return difference
+end
+
+// ----- sampling -----
+
+// A polynomial in the NTT form, from the public seed and two indexes (Algorithm 7). Three bytes give two
+// candidates of 12 bits each, and a candidate that is not below q is left out.
+function sample_ntt(seed: Bytes, j: Integer, i: Integer) returns List<UInt64>
+    var input = seed.copy()
+    input.add(j.to_byte() else 0)
+    input.add(i.to_byte() else 0)
+    var length = 840
+    while true
+        const stream = crypto.shake128(input, length: length)
+        var f: List<UInt64> = []
+        var at = 0
+        while f.length() < 256 and at + 3 <= stream.length()
+            const b0 = stream[at].to_uint64()
+            const b1 = stream[at + 1].to_uint64()
+            const b2 = stream[at + 2].to_uint64()
+            const d1 = b0.bit_or(b1.bit_and(15).wrapping_shifted_left(8))
+            const d2 = b1.shifted_right(4).bit_or(b2.wrapping_shifted_left(4))
+            if d1 < 3329
+                f.add(d1)
+            end
+            if d2 < 3329 and f.length() < 256
+                f.add(d2)
+            end
+            at = at + 3
+        end
+        if f.length() == 256
+            return f
+        end
+        length = length + 168
+    end
+    return zeros()
+end
+
+// A polynomial with small numbers, from -2 to 2, from 128 secret bytes (Algorithm 8, with eta = 2).
+// Each number is two bits added up, less two others.
+function sample_small(bytes: Bytes) returns List<UInt64>
+    var f: List<UInt64> = []
+    for index in range(0, to: 127)
+        const byte = bytes[index].to_uint64()
+        for half in [0, 4]
+            const bits = byte.shifted_right(half)
+            const x = bits.bit_and(1).wrapping_add(bits.shifted_right(1).bit_and(1))
+            const y = bits.shifted_right(2).bit_and(1).wrapping_add(bits.shifted_right(3).bit_and(1))
+            f.add(reduced(x.wrapping_add(3329).wrapping_subtract(y)))
+        end
+    end
+    return f
+end
+
+// PRF of FIPS 203: SHAKE256 of the seed and one byte, 128 bytes.
+function noise(seed: Bytes, count: Integer) returns List<UInt64>
+    var input = seed.copy()
+    input.add(count.to_byte() else 0)
+    return sample_small(crypto.shake256(input, length: 128))
+end
+
+// ----- encoding -----
+
+// The polynomial with `bits` bits for each number, packed lowest first (Algorithm 5).
+function encoded(f: List<UInt64>, bits: Integer) returns Bytes
+    var out: Bytes = []
+    var buffer: UInt64 = 0
+    var held = 0
+    for value in f
+        buffer = buffer.bit_or(value.wrapping_shifted_left(held))
+        held = held + bits
+        while held >= 8
+            out.add(buffer.wrapping_to_byte())
+            buffer = buffer.shifted_right(8)
+            held = held - 8
+        end
+    end
+    return out
+end
+
+// The numbers of `bits` bits each in `data` from `at` (Algorithm 6): 32 times `bits` bytes. With 12 bits
+// a number may be up to 4095: the caller reduces it, or checks that it is below q.
+function decoded(data: Bytes, at: Integer, bits: Integer) returns List<UInt64>
+    var f: List<UInt64> = []
+    var buffer: UInt64 = 0
+    var held = 0
+    var position = at
+    const one: UInt64 = 1
+    const mask = one.wrapping_shifted_left(bits).wrapping_subtract(1)
+    while f.length() < 256
+        while held < bits
+            buffer = buffer.bit_or(data[position].to_uint64().wrapping_shifted_left(held))
+            position = position + 1
+            held = held + 8
+        end
+        f.add(buffer.bit_and(mask))
+        buffer = buffer.shifted_right(bits)
+        held = held - bits
+    end
+    return f
+end
+
+// round(2^bits x / q) modulo 2^bits (Compress), with no division: floor((2^(bits+1) x + q) / 2q).
+function compressed(f: List<UInt64>, bits: Integer) returns List<UInt64>
+    var out: List<UInt64> = []
+    const one: UInt64 = 1
+    const mask = one.wrapping_shifted_left(bits).wrapping_subtract(1)
+    for x in f
+        const n = x.wrapping_shifted_left(bits + 1).wrapping_add(3329)
+        var estimate = n.wrapping_multiply(165141428).shifted_right(40)                                               // 2^40 / 2q, rounded down
+        const remainder = n.wrapping_subtract(estimate.wrapping_multiply(6658))
+        estimate = estimate.wrapping_add(one.wrapping_subtract(remainder.wrapping_subtract(6658).shifted_right(63)))  // one more when remainder was at least 2q
+        out.add(estimate.bit_and(mask))
+    end
+    return out
+end
+
+// round(q y / 2^bits) (Decompress).
+function decompressed(f: List<UInt64>, bits: Integer) returns List<UInt64>
+    var out: List<UInt64> = []
+    const one: UInt64 = 1
+    for y in f
+        out.add(y.wrapping_multiply(3329).wrapping_add(one.wrapping_shifted_left(bits - 1)).shifted_right(bits))
+    end
+    return out
+end
+
+// ----- K-PKE (Algorithms 13 to 15) -----
+
+function matrix_entry(seed: Bytes, row: Integer, column: Integer) returns List<UInt64>
+    return sample_ntt(seed, j: column, i: row)
+end
+
+function vector_encoded(v: List<List<UInt64>>, bits: Integer) returns Bytes
+    var out: Bytes = []
+    for f in v
+        out.add_all(encoded(f, bits: bits))
+    end
+    return out
+end
+
+// The public key and the secret key of K-PKE from 32 secret bytes.
+function pke_keys(d: Bytes) returns KeyPair
+    var input = d.copy()
+    input.add(3)  // k
+    const both = crypto.sha3_512(input)
+    return pke_keys_from(both.slice(0, length: 32), sigma: both.slice(32, length: 32))
+end
+
+// The same from the two seeds that d gives: rho, which is public (it is part of the public key), and
+// sigma, which is secret.
+public function pke_keys_from(rho: Bytes, sigma: Bytes) returns KeyPair
+    var s: List<List<UInt64>> = []
+    var e: List<List<UInt64>> = []
+    for i in range(0, to: 2)
+        var f = noise(sigma, count: i)
+        ntt(change f)
+        s.add(move f)
+    end
+    for i in range(0, to: 2)
+        var f = noise(sigma, count: 3 + i)
+        ntt(change f)
+        e.add(move f)
+    end
+    var t: List<List<UInt64>> = []
+    for i in range(0, to: 2)
+        var sum = e[i].copy()
+        for j in range(0, to: 2)
+            add_product(change sum, f: matrix_entry(rho, row: i, column: j), g: s[j])
+        end
+        t.add(move sum)
+    end
+    var public = vector_encoded(t, bits: 12)
+    public.add_all(rho)
+    return KeyPair(public: move public, private: vector_encoded(s, bits: 12))
+end
+
+function pke_encrypt(public: Bytes, message: Bytes, r: Bytes) returns Bytes
+    var t: List<List<UInt64>> = []
+    for i in range(0, to: 2)
+        t.add(decoded(public, at: i * 384, bits: 12))
+    end
+    const rho = public.slice(1152, length: 32)
+    var y: List<List<UInt64>> = []
+    for i in range(0, to: 2)
+        var f = noise(r, count: i)
+        ntt(change f)
+        y.add(move f)
+    end
+    var ciphertext: Bytes = []
+    for i in range(0, to: 2)
+        var sum = zeros()
+        for j in range(0, to: 2)
+            add_product(change sum, f: matrix_entry(rho, row: j, column: i), g: y[j])  // the transpose of A
+        end
+        inverse_ntt(change sum)
+        const u = added(sum, g: noise(r, count: 3 + i))
+        ciphertext.add_all(encoded(compressed(u, bits: 10), bits: 10))
+    end
+    var sum = zeros()
+    for i in range(0, to: 2)
+        add_product(change sum, f: t[i], g: y[i])
+    end
+    inverse_ntt(change sum)
+    const mu = decompressed(decoded(message, at: 0, bits: 1), bits: 1)
+    const v = added(added(sum, g: noise(r, count: 6)), g: mu)
+    ciphertext.add_all(encoded(compressed(v, bits: 4), bits: 4))
+    return ciphertext
+end
+
+function pke_decrypt(private: Bytes, ciphertext: Bytes) returns Bytes
+    var sum = zeros()
+    for i in range(0, to: 2)
+        var u = decompressed(decoded(ciphertext, at: i * 320, bits: 10), bits: 10)
+        ntt(change u)
+        var s = decoded(private, at: i * 384, bits: 12)
+        for j in range(0, to: 255)
+            s[j] = reduced(s[j])
+        end
+        add_product(change sum, f: s, g: u)
+    end
+    inverse_ntt(change sum)
+    const v = decompressed(decoded(ciphertext, at: 960, bits: 4), bits: 4)
+    return encoded(compressed(subtracted(v, g: sum), bits: 1), bits: 1)
+end
+
+// ----- ML-KEM-768 (Algorithms 16 to 18) -----
+
+// The key pair from a seed of 64 secret bytes: d and then z, as FIPS 203 keeps a private key.
+public function keys_from_seed(seed: Bytes) returns KeyPair fails MlKemError
+    if seed.length() != 64
+        fail MlKemError(message: "An ML-KEM seed is 64 bytes, and this one is {seed.length()}")
+    end
+    const pke = pke_keys(seed.slice(0, length: 32))
+    var private = pke.private.copy()
+    private.add_all(pke.public)
+    private.add_all(crypto.sha3_256(pke.public))
+    private.add_all(seed.slice(32, length: 32))
+    return KeyPair(public: pke.public.copy(), private: move private)
+end
+
+// Checks an encapsulation key as FIPS 203 says: its length, and every number below q.
+function check_public(public: Bytes) fails MlKemError
+    if public.length() != 1184
+        fail MlKemError(message: "An ML-KEM-768 encapsulation key is 1184 bytes, and this one is {public.length()}")
+    end
+    for i in range(0, to: 2)
+        for value in decoded(public, at: i * 384, bits: 12)
+            if value >= 3329
+                fail MlKemError(message: "This ML-KEM-768 encapsulation key holds a number that is not below q")
+            end
+        end
+    end
+end
+
+// A shared secret and the ciphertext that carries it to the owner of `public`, from 32 secret random
+// bytes. Fails when the key is not one.
+public function encapsulate_with(public: Bytes, message: Bytes) returns Encapsulated fails MlKemError
+    try check_public(public)
+    if message.length() != 32
+        fail MlKemError(message: "ML-KEM encapsulates 32 random bytes, and this is {message.length()}")
+    end
+    var input = message.copy()
+    input.add_all(crypto.sha3_256(public))
+    const both = crypto.sha3_512(input)
+    return Encapsulated(secret: both.slice(0, length: 32), ciphertext: pke_encrypt(public, message: message, r: both.slice(32, length: 32)))
+end
+
+// The shared secret in a ciphertext. A ciphertext that was changed gives another secret, made from the
+// private key and the ciphertext, and not a failure, so that nobody learns whether it was accepted
+// ("implicit rejection"). Fails only for lengths that are wrong, or a private key that does not hold
+// the hash of its own public key.
+public function decapsulate(private: Bytes, ciphertext: Bytes) returns Bytes fails MlKemError
+    if private.length() != 2400
+        fail MlKemError(message: "An ML-KEM-768 decapsulation key is 2400 bytes, and this one is {private.length()}")
+    end
+    if ciphertext.length() != 1088
+        fail MlKemError(message: "An ML-KEM-768 ciphertext is 1088 bytes, and this one is {ciphertext.length()}")
+    end
+    const pke_private = private.slice(0, length: 1152)
+    const public = private.slice(1152, length: 1184)
+    const hash = private.slice(2336, length: 32)
+    const z = private.slice(2368, length: 32)
+    if crypto.sha3_256(public) != hash
+        fail MlKemError(message: "This ML-KEM-768 decapsulation key does not hold the hash of its encapsulation key")
+    end
+    const message = pke_decrypt(pke_private, ciphertext: ciphertext)
+    var input = message.copy()
+    input.add_all(hash)
+    const both = crypto.sha3_512(input)
+    var rejection_input = z.copy()
+    rejection_input.add_all(ciphertext)
+    const rejection = crypto.shake256(rejection_input, length: 32)
+    const again = pke_encrypt(public, message: message, r: both.slice(32, length: 32))
+    // The secret if `again` is the ciphertext, and `rejection` if not, chosen with a mask.
+    var difference: Byte = 0
+    for index in range(0, to: 1087)
+        difference = difference.bit_or(again[index].bit_xor(ciphertext[index]))
+    end
+    const zero: UInt32 = 0
+    const equal = difference.to_uint32().wrapping_subtract(1).shifted_right(31)  // 1 when no byte differed
+    const keep = zero.wrapping_subtract(equal).wrapping_to_byte()
+    var secret: Bytes = []
+    for index in range(0, to: 31)
+        secret.add(both[index].bit_and(keep).bit_or(rejection[index].bit_and(keep.bit_not())))
+    end
+    return secret
+end

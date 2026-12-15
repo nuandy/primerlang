@@ -1,0 +1,2182 @@
+=== editor: the examples of the modules
+--- primer test $PRIMER/compiler/editor.primer
+--- prints
+94 example(s) passed, 0 failed.
+=== editor: what the server writes, word for word
+--- copy tests/editor
+--- file main.primer
+module main
+
+variant Light
+    red
+    green
+end
+
+function double(amount: Integer) returns Integer
+    return amount * 2
+end
+
+function main()
+    const four = double(2)
+    const light = Light.red
+    missing(four)
+end
+--- file talk.txt
+raw
+open main.primer
+where main.primer 13 19
+what main.primer 13 19
+offer main.primer 14 25
+layout main.primer
+--- primer run tests/editor/talk.primer talk.txt $PRIMER
+--- set
+PRIMER_TASKS=no-waiting
+--- prints
+{"jsonrpc":"2.0","id":0,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":1},"definitionProvider":true,"hoverProvider":true,"completionProvider":{"triggerCharacters":["."]},"signatureHelpProvider":{"triggerCharacters":["(",","]},"referencesProvider":true,"renameProvider":true,"documentFormattingProvider":true},"serverInfo":{"name":"primer"}}}
+main.primer 15:5-15:12 error: Unknown function `missing`.
+{"jsonrpc":"2.0","id":1,"result":{"uri":"main.primer","range":{"start":{"line":7,"character":9},"end":{"line":7,"character":15}}}}
+{"jsonrpc":"2.0","id":2,"result":{"contents":{"kind":"markdown","value":"```primer\nfunction double(amount: Integer) returns Integer\n```"}}}
+{"jsonrpc":"2.0","id":3,"result":[{"label":"red","kind":20,"detail":""},{"label":"green","kind":20,"detail":""}]}
+{"jsonrpc":"2.0","id":4,"result":[]}
+{"jsonrpc":"2.0","id":5,"result":null}
+The server ended with 0.
+=== editor: the problems of a file are told again when it changes
+--- copy tests/editor
+--- file stock.primer
+// What the shop has.
+module stock
+
+import primer.console
+
+// One thing on a shelf.
+public record Item
+    name: Text  // as the label says
+    count: Integer
+end
+
+// What a thing looks like from above.
+variant Shape
+    round(radius: Decimal)
+    square
+end
+
+record StockError
+    message: Text
+end
+
+interface Counted
+    function size(self) returns Integer
+end
+
+// How many there are of everything together.
+public function total(items: List<Item>) returns Integer
+    var sum = 0
+    for item in items
+        sum = sum + item.count
+    end
+    return sum
+end
+
+// Whether there is none left.
+function is_gone(self: Item) returns Boolean
+    return self.count == 0
+end
+
+// The first thing with this name.
+function find(items: List<Item>, name: Text) returns Item fails StockError
+    uses console
+    console.print("looking for {name}")
+    for item in items
+        if item.name == name
+            return item.copy()
+        end
+    end
+    fail StockError(message: "There is no {name}")
+end
+--- file main.primer
+module main
+
+import primer.console
+import stock
+
+function main()
+    uses console
+    console.print("{stock.total([])}")
+end
+--- file wrong.primer
+module main
+
+import primer.console
+import primer.files
+import stock
+
+function main()
+    uses console
+    uses files under "/etc/"
+    console.print("{stock.total([])}")
+    const text: Integer = files.read("/etc/hosts") else ""
+    console.print(tex)
+end
+--- file stock_wrong.primer
+// What the shop has.
+module stock
+
+import primer.console
+
+// One thing on a shelf.
+public record Item
+    name: Text  // as the label says
+    count: Integer
+end
+
+// What a thing looks like from above.
+variant Shape
+    round(radius: Decimal)
+    square
+end
+
+record StockError
+    message: Text
+end
+
+interface Counted
+    function size(self) returns Integer
+end
+
+// How many there are of everything together.
+public function total(items: List<Item>) returns Integer
+    var sum = 0
+    for item in items
+        sum = sum + item.price
+    end
+    return sum
+end
+
+// Whether there is none left.
+function is_gone(self: Item) returns Boolean
+    return self.count == 0
+end
+
+// The first thing with this name.
+function find(items: List<Item>, name: Text) returns Item fails StockError
+    uses console
+    console.print("looking for {name}")
+    for item in items
+        if item.name == name
+            return item.copy()
+        end
+    end
+    fail StockError(message: "There is no {name}")
+end
+--- file stock_broken.primer
+// What the shop has.
+module stock
+
+import primer.console
+
+// One thing on a shelf.
+public record Item
+    name: Text  // as the label says
+    count: Integer
+end
+
+// What a thing looks like from above.
+variant Shape
+    round(radius: Decimal)
+    square
+end
+
+record StockError
+    message: Text
+end
+
+interface Counted
+    function size(self) returns Integer
+end
+
+// How many there are of everything together.
+public function total(items: List<Item>) returns
+    var sum = 0
+    for item in items
+        sum = sum + item.count
+    end
+    return sum
+end
+
+// Whether there is none left.
+function is_gone(self: Item) returns Boolean
+    return self.count == 0
+end
+
+// The first thing with this name.
+function find(items: List<Item>, name: Text) returns Item fails StockError
+    uses console
+    console.print("looking for {name}")
+    for item in items
+        if item.name == name
+            return item.copy()
+        end
+    end
+    fail StockError(message: "There is no {name}")
+end
+--- file talk.txt
+open main.primer
+what main.primer 1 1
+change main.primer wrong.primer
+what main.primer 1 1
+change main.primer main.primer
+open stock.primer
+change stock.primer stock_wrong.primer
+what main.primer 1 1
+change stock.primer stock_broken.primer
+what main.primer 1 1
+close stock.primer
+what main.primer 1 1
+--- primer run tests/editor/talk.primer talk.txt $PRIMER
+--- set
+PRIMER_TASKS=no-waiting
+--- prints
+main.primer: no problems
+| nothing
+main.primer 11:52-11:56 error: `text` is declared as Integer, but this value is Text.
+main.primer 12:19-12:22 error: Unknown name `tex`.
+main.primer 9:22-9:23 warning: Function `main` may use files outside the folder the program runs in: "/etc/".
+| nothing
+main.primer 4:1-4:7 error: `stock.primer`, line 30: Record `Item` has no field `price`. Its fields are: name, count.
+stock.primer 30:26-30:31 error: Record `Item` has no field `price`. Its fields are: name, count.
+| nothing
+main.primer 4:1-4:7 error: `stock.primer`, line 27: Expected a type, but found the end of the line.
+stock.primer 27:49-27:49 error: Expected a type, but found the end of the line.
+| nothing
+stock.primer: no problems
+main.primer: no problems
+| nothing
+=== editor: where a name is declared, and what it is
+--- copy tests/editor
+--- file stock.primer
+// What the shop has.
+module stock
+
+import primer.console
+
+// One thing on a shelf.
+public record Item
+    name: Text  // as the label says
+    count: Integer
+end
+
+// What a thing looks like from above.
+public variant Shape
+    round(radius: Decimal)
+    square
+end
+
+public record StockError
+    message: Text
+end
+
+interface Counted
+    function size(self) returns Integer
+end
+
+// How many there are of everything together.
+public function total(items: List<Item>) returns Integer
+    var sum = 0
+    for item in items
+        sum = sum + item.count
+    end
+    return sum
+end
+
+// Whether there is none left.
+public function is_gone(self: Item) returns Boolean
+    return self.count == 0
+end
+
+// The first thing with this name.
+public function find(items: List<Item>, name: Text) returns Item fails StockError
+    uses console
+    console.print("looking for {name}")
+    for item in items
+        if item.name == name
+            return item.copy()
+        end
+    end
+    fail StockError(message: "There is no {name}")
+end
+--- file main.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file talk.txt
+open main.primer
+where main.primer 4 16
+where main.primer 37 24
+where main.primer 37 53
+where main.primer 38 49
+where main.primer 5 9
+what main.primer 5 9
+where main.primer 7 29
+what main.primer 7 29
+where main.primer 7 44
+what main.primer 7 44
+where main.primer 9 15
+what main.primer 9 15
+where main.primer 10 21
+what main.primer 10 21
+where main.primer 17 15
+what main.primer 17 15
+where main.primer 17 26
+what main.primer 17 26
+where main.primer 17 31
+what main.primer 17 31
+where main.primer 18 10
+what main.primer 18 10
+where main.primer 26 27
+what main.primer 26 27
+where main.primer 26 21
+what main.primer 26 21
+where main.primer 27 20
+what main.primer 27 20
+where main.primer 28 28
+what main.primer 28 28
+where main.primer 28 43
+what main.primer 28 43
+where main.primer 28 62
+what main.primer 28 62
+where main.primer 28 14
+what main.primer 28 14
+where main.primer 31 10
+what main.primer 31 10
+where main.primer 31 16
+what main.primer 31 16
+where main.primer 32 26
+what main.primer 32 26
+where main.primer 34 32
+what main.primer 34 32
+where main.primer 34 26
+what main.primer 34 26
+where main.primer 36 26
+what main.primer 36 26
+where main.primer 38 28
+what main.primer 38 28
+where main.primer 38 71
+what main.primer 38 71
+where main.primer 39 47
+what main.primer 39 47
+where main.primer 39 12
+what main.primer 39 12
+where main.primer 40 2
+what main.primer 40 2
+--- primer run tests/editor/talk.primer talk.txt $PRIMER
+--- set
+PRIMER_TASKS=no-waiting
+--- prints
+main.primer: no problems
+-> PRIMER/library/json.primer
+-> PRIMER/library/json.primer
+-> PRIMER/library/json.primer
+-> PRIMER/library/json.primer
+-> stock.primer 2:1-2:1
+| ```primer
+| module stock
+| ```
+|
+| What the shop has.
+-> stock.primer 13:16-13:21
+| ```primer
+| public variant Shape
+| ```
+|
+| What a thing looks like from above.
+-> nowhere
+| nothing
+-> stock.primer 14:5-14:10
+| ```primer
+| round(radius: Decimal)
+| ```
+-> main.primer 9:20-9:26
+| ```primer
+| radius: Decimal
+| ```
+-> main.primer 17:14-17:17
+| ```primer
+| cut: Integer
+| ```
+-> stock.primer 8:5-8:9
+| ```primer
+| name: Text  // as the label says
+| ```
+-> nowhere
+| ```primer
+| index_of(part: Text) returns Integer?
+| ```
+-> main.primer 16:41-16:45
+| ```primer
+| into: List<Text>
+| ```
+-> stock.primer 7:15-7:19
+| ```primer
+| public record Item
+| ```
+|
+| One thing on a shelf.
+-> stock.primer 2:1-2:1
+| ```primer
+| module stock
+| ```
+|
+| What the shop has.
+-> main.primer 26:11-26:16
+| ```primer
+| items: List<Item>
+| ```
+-> stock.primer 27:17-27:22
+| ```primer
+| public function total(items: List<Item>) returns Integer
+| ```
+|
+| How many there are of everything together.
+-> main.primer 27:11-27:16
+| ```primer
+| first: Item
+| ```
+-> stock.primer 36:17-36:24
+| ```primer
+| public function is_gone(self: Item) returns Boolean
+| ```
+|
+| Whether there is none left.
+-> nowhere
+| ```primer
+| console.print(text: Text)
+| ```
+-> main.primer 16:10-16:15
+| ```primer
+| function label(item: stock.Item, change into: List<Text>)
+| ```
+-> main.primer 30:19-30:23
+| ```primer
+| item: Item
+| ```
+-> main.primer 30:9-30:17
+| ```primer
+| position: Integer
+| ```
+-> stock.primer 14:5-14:10
+| ```primer
+| round(radius: Decimal)
+| ```
+-> stock.primer 13:16-13:21
+| ```primer
+| public variant Shape
+| ```
+|
+| What a thing looks like from above.
+-> stock.primer 41:17-41:21
+| ```primer
+| public function find(items: List<Item>, name: Text) returns Item fails StockError
+|     uses console
+| ```
+|
+| The first thing with this name.
+-> stock.primer 9:5-9:10
+| ```primer
+| count: Integer
+| ```
+-> nowhere
+| ```primer
+| range(from: Integer, to: Integer) returns List<Integer>
+| ```
+-> main.primer 39:41-39:44
+| ```primer
+| one: Item
+| ```
+-> main.primer 39:11-39:16
+| ```primer
+| short: List<Item>
+| ```
+-> nowhere
+| nothing
+=== editor: names in generic code and interfaces, and none in a file that cannot be read
+--- copy tests/editor
+--- file shapes.primer
+module shapes
+
+interface Sized
+    function size(self) returns Integer
+end
+
+record Box<T> implements Sized
+    inside: List<T>
+end
+
+function size<T>(self: Box<T>) returns Integer
+    return self.inside.length()
+end
+
+function larger<T>(first: T, second: T) returns T
+    where T is Sized
+    if first.size() > second.size()
+        return first.copy()
+    end
+    return second.copy()
+end
+
+function twice(amount: Integer) returns Integer
+    return amount * 2
+end
+
+function main()
+    const small = Box<Integer>(inside: [1])
+    const large = Box<Integer>(inside: [1, 2])
+    const chosen = larger(small, second: large)
+    const count = chosen.inside.length()
+    const check = twice
+end
+--- file broken.primer
+module shapes
+
+interface Sized
+    function size(self) returns Integer
+end
+
+record Box<T> implements Sized
+    inside: List<T>
+end
+
+function size<T>(self: Box<T>) returns Integer
+    return self.inside.length()
+end
+
+function larger<T>(first: T, second: T) returns T
+    where T is Sized
+    if first.size() > second.size()
+        return first.copy()
+    end
+    return second.copy()
+end
+
+function twice(amount: Integer) returns Integer
+    return amount * 2
+end
+
+function main()
+    const small = Box<Integer>(inside: [1])
+    const large = Box<Integer>(inside: [1, 2])
+    const chosen = larger(small, second: large)
+    const count = chosen.inside.length()
+    const check = twice(
+end
+--- file talk.txt
+open shapes.primer
+where shapes.primer 7 27
+what shapes.primer 7 27
+where shapes.primer 16 17
+what shapes.primer 16 17
+where shapes.primer 12 18
+what shapes.primer 12 18
+where shapes.primer 17 15
+what shapes.primer 17 15
+where shapes.primer 28 20
+what shapes.primer 28 20
+where shapes.primer 30 21
+what shapes.primer 30 21
+where shapes.primer 31 27
+what shapes.primer 31 27
+where shapes.primer 31 20
+what shapes.primer 31 20
+where shapes.primer 32 20
+what shapes.primer 32 20
+change shapes.primer broken.primer
+where shapes.primer 30 21
+what shapes.primer 30 21
+--- primer run tests/editor/talk.primer talk.txt $PRIMER
+--- set
+PRIMER_TASKS=no-waiting
+--- prints
+shapes.primer: no problems
+-> shapes.primer 3:11-3:16
+| ```primer
+| interface Sized
+| ```
+-> shapes.primer 3:11-3:16
+| ```primer
+| interface Sized
+| ```
+-> shapes.primer 8:5-8:11
+| ```primer
+| inside: List<T>
+| ```
+-> shapes.primer 4:14-4:18
+| ```primer
+| function size(self) returns Integer
+| ```
+-> shapes.primer 7:8-7:11
+| ```primer
+| record Box<T> implements Sized
+| ```
+-> shapes.primer 15:10-15:16
+| ```primer
+| function larger<T>(first: T, second: T) returns T
+|     where T is Sized
+| ```
+-> shapes.primer 8:5-8:11
+| ```primer
+| inside: List<T>
+| ```
+-> shapes.primer 30:11-30:17
+| ```primer
+| chosen: Box<Integer>
+| ```
+-> shapes.primer 23:10-23:15
+| ```primer
+| function twice(amount: Integer) returns Integer
+| ```
+shapes.primer 33:1-33:4 error: Expected a value, but found `end`.
+-> nowhere
+| nothing
+=== editor: what can be written at the cursor
+--- copy tests/editor
+--- file stock.primer
+// What the shop has.
+module stock
+
+import primer.console
+
+// One thing on a shelf.
+public record Item
+    name: Text  // as the label says
+    count: Integer
+end
+
+// What a thing looks like from above.
+public variant Shape
+    round(radius: Decimal)
+    square
+end
+
+public record StockError
+    message: Text
+end
+
+public interface Counted
+    function size(self) returns Integer
+end
+
+// How many there are of everything together.
+public function total(items: List<Item>) returns Integer
+    var sum = 0
+    for item in items
+        sum = sum + item.count
+    end
+    return sum
+end
+
+// Whether there is none left.
+public function is_gone(self: Item) returns Boolean
+    return self.count == 0
+end
+
+// The first thing with this name.
+public function find(items: List<Item>, name: Text) returns Item fails StockError
+    uses console
+    console.print("looking for {name}")
+    for item in items
+        if item.name == name
+            return item.copy()
+        end
+    end
+    fail StockError(message: "There is no {name}")
+end
+--- file main.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file value.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    first.
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file text.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    first.name.
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file list.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    items.
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file absent.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    read.
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file module.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    stock.
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file cases.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    stock.Shape.
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file standard.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    console.
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file written.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    json.
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file names.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    lab
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file inside.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        it
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file after.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    it
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file branch.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        cu
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file other.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        cu
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file match.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            ra
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file call.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    console.print(first.
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file argument.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    const other = stock.Item(name: "x", count: fir
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file code.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    console.print("{fir
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file words.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    console.print("fir
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file comment.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    // fir
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file unclear.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    items.first().
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file keyword.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    ret
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file type.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    var count: Int
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file talk.txt
+open main.primer
+change main.primer value.primer
+offer main.primer 39 11
+change main.primer text.primer
+offer main.primer 39 16 to_
+change main.primer list.primer
+offer main.primer 39 11 s
+change main.primer absent.primer
+offer main.primer 39 10 as_
+change main.primer module.primer
+offer main.primer 39 11
+change main.primer cases.primer
+offer main.primer 39 17
+change main.primer standard.primer
+offer main.primer 39 13
+change main.primer written.primer
+offer main.primer 39 10 wr
+change main.primer names.primer
+offer main.primer 39 8 lab
+change main.primer inside.primer
+offer main.primer 32 11 it
+change main.primer after.primer
+offer main.primer 39 7 it
+change main.primer branch.primer
+offer main.primer 18 11 cu
+change main.primer other.primer
+offer main.primer 20 11 cu
+change main.primer match.primer
+offer main.primer 10 15 ra
+change main.primer call.primer
+offer main.primer 39 25 c
+change main.primer argument.primer
+offer main.primer 39 51 fir
+change main.primer code.primer
+offer main.primer 39 24 fir
+change main.primer words.primer
+offer main.primer 39 23 fir
+change main.primer comment.primer
+offer main.primer 39 11 fir
+change main.primer unclear.primer
+offer main.primer 39 19
+change main.primer keyword.primer
+offer main.primer 39 8 ret
+change main.primer type.primer
+offer main.primer 39 19 Int
+--- primer run tests/editor/talk.primer talk.txt $PRIMER
+--- set
+PRIMER_TASKS=no-waiting
+--- prints
+main.primer 39:11-39:11 error: Expected a field or function name after `.`, but found the end of the line.
+* name Text
+* count Integer
+* is_gone () returns Boolean
+* copy () returns Item
+main.primer 39:16-39:16 error: Expected a field or function name after `.`, but found the end of the line.
+* to_bytes () returns Bytes
+* to_decimal () returns Decimal fails ConversionError
+* to_float () returns Float fails ConversionError
+* to_int128 () returns Int128 fails ConversionError
+* to_integer () returns Integer fails ConversionError
+* to_lower () returns Text
+* to_uint128 () returns UInt128 fails ConversionError
+* to_upper () returns Text
+main.primer 39:11-39:11 error: Expected a field or function name after `.`, but found the end of the line.
+* slice (start: Integer, length: Integer) returns List<Item>
+* sort_by ()
+main.primer 39:10-39:10 error: Expected a field or function name after `.`, but found the end of the line.
+* as_text () returns Text?
+* as_integer () returns Integer?
+* as_float () returns Float?
+* as_boolean () returns Boolean?
+main.primer 39:11-39:11 error: Expected a field or function name after `.`, but found the end of the line.
+* total (items: List<Item>) returns Integer
+* find (items: List<Item>, name: Text) returns Item fails StockError
+* Item
+* StockError
+* Shape
+* Counted interface
+main.primer 39:17-39:17 error: Expected a field or function name after `.`, but found the end of the line.
+* round (radius: Decimal)
+* square
+main.primer 39:13-39:13 error: Expected a field or function name after `.`, but found the end of the line.
+* is_terminal () returns Boolean
+* print (text: Text)
+* print_error (text: Text)
+* read_bytes (count: Integer) returns Bytes?
+* read_line () returns Text?
+* write (text: Text)
+* write_bytes (data: Bytes)
+main.primer 39:10-39:10 error: Expected a field or function name after `.`, but found the end of the line.
+* write (value: Value) returns Text
+* write_lines (value: Value) returns Text
+main.primer 39:5-39:8 error: Unknown name `lab`.
+main.primer 39:5-39:8 error: This line computes a value but does nothing with it.
+* labels List<Text>
+* label (item: Item, change into: List<Text>)
+main.primer 32:9-32:11 error: Unknown name `it`.
+main.primer 32:9-32:11 error: This line computes a value but does nothing with it.
+* items List<Item>
+* item Item
+main.primer 39:5-39:7 error: Unknown name `it`.
+main.primer 39:5-39:7 error: This line computes a value but does nothing with it.
+* items List<Item>
+main.primer 18:9-18:11 error: Unknown name `cu`.
+main.primer 18:9-18:11 error: This line computes a value but does nothing with it.
+* cut Integer
+main.primer 20:9-20:11 error: Unknown name `cu`.
+main.primer 20:9-20:11 error: This line computes a value but does nothing with it.
+* nothing
+main.primer 10:13-10:15 error: Unknown name `ra`.
+main.primer 10:13-10:15 error: This line computes a value but does nothing with it.
+* radius Decimal
+* range (from: Integer, to: Integer) returns List<Integer>
+main.primer 40:11-40:16 error: Expected `)` to close the argument list, but found `short`.
+* count Integer
+* copy () returns Item
+main.primer 40:5-40:10 error: Expected `)` to close the argument list, but found `const`.
+* first Item
+main.primer 39:20-39:21 error: This `{` inside a text is missing its closing `}`.
+* first Item
+main.primer 39:19-39:20 error: This text is missing its closing `"`.
+* nothing
+main.primer: no problems
+* nothing
+main.primer 39:19-39:19 error: Expected a field or function name after `.`, but found the end of the line.
+* nothing
+main.primer 39:5-39:8 error: Unknown name `ret`.
+main.primer 39:5-39:8 error: This line computes a value but does nothing with it.
+* return
+* returns
+main.primer 39:19-39:19 error: Expected `=` to give `count` a value, but found the end of the line.
+* Integer
+* Int8
+* Int16
+* Int32
+* Int128
+=== editor: modules after `import`, and only words in a file that was never well formed
+--- copy tests/editor
+--- file stock.primer
+// What the shop has.
+module stock
+
+import primer.console
+
+// One thing on a shelf.
+public record Item
+    name: Text  // as the label says
+    count: Integer
+end
+
+// What a thing looks like from above.
+public variant Shape
+    round(radius: Decimal)
+    square
+end
+
+public record StockError
+    message: Text
+end
+
+interface Counted
+    function size(self) returns Integer
+end
+
+// How many there are of everything together.
+public function total(items: List<Item>) returns Integer
+    var sum = 0
+    for item in items
+        sum = sum + item.count
+    end
+    return sum
+end
+
+// Whether there is none left.
+public function is_gone(self: Item) returns Boolean
+    return self.count == 0
+end
+
+// The first thing with this name.
+public function find(items: List<Item>, name: Text) returns Item fails StockError
+    uses console
+    console.print("looking for {name}")
+    for item in items
+        if item.name == name
+            return item.copy()
+        end
+    end
+    fail StockError(message: "There is no {name}")
+end
+--- file main.primer
+module main
+
+import primer.console
+import primer.json
+import stock
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file one.primer
+module main
+
+import primer.console
+import primer.json
+import 
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file two.primer
+module main
+
+import primer.console
+import primer.json
+import primer.
+
+function area(shape: stock.Shape) returns Decimal
+    match shape
+        case round(radius)
+            return radius * radius * 3.14
+        case square
+            return 1.0
+    end
+end
+
+function label(item: stock.Item, change into: List<Text>)
+    if const cut = item.name.index_of(" ")
+        into.add(item.name.slice(0, length: cut))
+    else
+        into.add(item.name.to_upper())
+    end
+end
+
+function main()
+    uses console
+    const items = [stock.Item(name: "green tea", count: 3)]
+    const first = items[0]
+    console.print("{stock.total(items)} {first.name} {first.is_gone()}")
+    var labels: List<Text> = []
+    for position, item in items
+        label(item, into: change labels)
+        console.print("{position}")
+    end
+    const shape = stock.Shape.round(radius: 1.5)
+    console.print("{area(shape)} {labels.length()}")
+    const found = stock.find(items, name: "tea") else return
+    const read = json.parse("[1]") else json.Value.null
+    console.print("{found.count} {read.item(0).as_integer() else 0} {range(1, to: 2).length()}")
+    const short = items.filter(function(one) one.count < 2)
+end
+--- file bad.primer
+module bad
+
+function (
+    re
+--- file talk.txt
+open main.primer
+change main.primer one.primer
+offer main.primer 5 8
+change main.primer two.primer
+offer main.primer 5 15 j
+open bad.primer
+offer bad.primer 4 7 re
+offer bad.primer 4 7 st
+--- primer run tests/editor/talk.primer talk.txt $PRIMER
+--- set
+PRIMER_TASKS=no-waiting
+--- prints
+main.primer 5:8-5:8 error: Expected a module name, but found the end of the line.
+* primer the standard modules
+* bad bad.primer
+* one one.primer
+* stock stock.primer
+* two two.primer
+main.primer 5:15-5:15 error: Expected a module name, but found the end of the line.
+* json primer.json
+main.primer 5:15-5:15 error: Expected a module name, but found the end of the line.
+bad.primer 3:10-3:11 error: Expected a function name, but found `(`.
+* record
+* return
+* returns
+* start
+* stopped
+=== editor: the layout of a file
+--- copy tests/editor
+--- file main.primer
+module main
+
+import primer.console
+function main()
+  uses console
+  console.print( "a" )
+end
+--- file tidy.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    console.print("a")
+end
+--- file broken.primer
+module main
+
+import primer.console
+function main(
+  uses console
+  console.print( "a" )
+end
+--- file talk.txt
+open main.primer
+layout main.primer
+change main.primer tidy.primer
+layout main.primer
+change main.primer broken.primer
+layout main.primer
+--- primer run tests/editor/talk.primer talk.txt $PRIMER
+--- set
+PRIMER_TASKS=no-waiting
+--- prints
+main.primer: no problems
+> 1:1-8:1
+> module main
+>
+> import primer.console
+>
+> function main()
+>     uses console
+>     console.print("a")
+> end
+main.primer: no problems
+> no change
+main.primer 5:3-5:7 error: Expected a parameter name, but found `uses` (that word is reserved by the language).
+> nothing
+=== editor: columns are counted as an editor counts them
+--- copy tests/editor
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    const smile = "😀"
+    console.print("😀 é {smile} {smil}")
+end
+--- file talk.txt
+open main.primer
+where main.primer 8 26
+what main.primer 8 26
+where main.primer 8 25
+--- primer run tests/editor/talk.primer talk.txt $PRIMER
+--- set
+PRIMER_TASKS=no-waiting
+--- prints
+main.primer 8:34-8:38 error: Unknown name `smil`.
+-> main.primer 7:11-7:16
+| ```primer
+| smile: Text
+| ```
+-> nowhere
+=== editor: what is not understood is refused or let pass
+--- copy tests/editor
+--- file main.primer
+module main
+
+variant Light
+    red
+    green
+end
+
+function double(amount: Integer) returns Integer
+    return amount * 2
+end
+
+function main()
+    const four = double(2)
+    const light = Light.red
+    missing(four)
+end
+--- file talk.txt
+{"jsonrpc":"2.0","id":51,"method":"textDocument/codeLens","params":{}}
+{"jsonrpc":"2.0","method":"$/setTrace","params":{"value":"off"}}
+{"jsonrpc":"2.0","id":52,"method":"textDocument/hover","params":{"textDocument":{"uri":"file://$HERE/nowhere.primer"},"position":{"line":0,"character":0}}}
+{"jsonrpc":"2.0","id":53,"method":"textDocument/hover","params":{}}
+{"id":54,"result":null}
+{"jsonrpc":"2.0","id":"fifty-five","method":"textDocument/formatting","params":{"textDocument":{"uri":"http://example.com/a.primer"}}}
+{"jsonrpc":"2.0","id":56,"method":"textDocument/definition","params":{"textDocument":{"uri":"file://$HERE/main.primer"},"position":{"line":900,"character":0}}}
+{"jsonrpc":"2.0","id":57,"method":"textDocument/hover","params":{"textDocument":{"uri":"file://$HERE/main.primer"},"position":{"line":9223372036854775807,"character":0}}}
+{"jsonrpc":"2.0","id":58,"method":"textDocument/hover","params":{"textDocument":{"uri":"file://$HERE/main.primer"},"position":{"line":0,"character":9223372036854775807}}}
+{"jsonrpc":"2.0","id":59,"method":"textDocument/hover","params":{"textDocument":{"uri":"file://$HERE/main.primer"},"position":{"line":-1,"character":-9223372036854775807}}}
+{not JSON at all
+--- primer run tests/editor/talk.primer talk.txt $PRIMER
+--- set
+PRIMER_TASKS=no-waiting
+--- prints
+refused -32601: `primer language-server` does not answer `textDocument/codeLens`.
+{"jsonrpc":"2.0","id":52,"result":null}
+{"jsonrpc":"2.0","id":53,"result":null}
+{"jsonrpc":"2.0","id":"fifty-five","result":null}
+{"jsonrpc":"2.0","id":56,"result":null}
+{"jsonrpc":"2.0","id":57,"result":null}
+{"jsonrpc":"2.0","id":58,"result":null}
+{"jsonrpc":"2.0","id":59,"result":null}
+refused -32700: This message is not JSON: line 1, column 2: expected the name of a field in double quotes, but found `n`
+=== editor: the problems are told when the editor has been quiet for a moment
+--- file go.sh
+# Says to the server what an editor says, with a pause after a file is opened and after it changes.
+say() { printf 'Content-Length: %d\r\n\r\n%s' "${#1}" "$1"; }
+here=$(pwd)
+{
+    say '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+    say '{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":"file://'"$here"'/quiet.primer","text":"module quiet\n\nfunction main()\n    missing()\nend\n"}}}'
+    sleep 1
+    say '{"jsonrpc":"2.0","method":"textDocument/didChange","params":{"textDocument":{"uri":"file://'"$here"'/quiet.primer"},"contentChanges":[{"text":"module quiet\n\nfunction main()\nend\n"}]}}'
+    sleep 1
+    say '{"jsonrpc":"2.0","id":2,"method":"shutdown"}'
+    say '{"jsonrpc":"2.0","method":"exit"}'
+} | "$1/primer" language-server | tr -d '\r' | sed "s|file://$here/||g; s/Content-Length: [0-9]*//g" | grep .
+--- start /bin/sh go.sh $PRIMER
+--- prints
+{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":1},"definitionProvider":true,"hoverProvider":true,"completionProvider":{"triggerCharacters":["."]},"signatureHelpProvider":{"triggerCharacters":["(",","]},"referencesProvider":true,"renameProvider":true,"documentFormattingProvider":true},"serverInfo":{"name":"primer"}}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"quiet.primer","diagnostics":[{"range":{"start":{"line":3,"character":4},"end":{"line":3,"character":11}},"severity":1,"source":"primer","message":"Unknown function `missing`."}]}}
+{"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"quiet.primer","diagnostics":[]}}
+{"jsonrpc":"2.0","id":2,"result":null}

@@ -1,0 +1,203 @@
+// `together within seconds`: a block that runs out of time stops its tasks and runs its `timeout` clause.
+// The times are far apart (0.02, 0.2 and 5.0 seconds), so the output does not depend on how fast the
+// machine is. Only one task at a time prints. With the argument `stuck`, the program shows what happens
+// when the block's own code waits for a task that the timeout has stopped.
+module within
+
+import primer.console
+import primer.clock
+import primer.environment
+
+record Late
+    after: Float
+end
+
+function nap(seconds: Float, name: Text) returns Text
+    uses clock
+    clock.sleep(seconds)
+    return "{name} woke"
+end
+
+function risky(seconds: Float, bad: Boolean) returns Text fails Late
+    uses clock
+    clock.sleep(seconds)
+    if bad
+        fail Late(after: seconds)
+    end
+    return "fine"
+end
+
+// Makes a list, and then waits for a value that never comes.
+function stuck(quiet: Channel<Integer>, size: Integer) returns List<Integer>
+    var made: List<Integer> = range(1, to: size)
+    if const value = quiet.receive()
+        made.add(value)
+    end
+    return made
+end
+
+// Fills the channel, so that values are still in it when the time is up.
+function fill(pipe: Channel<Text>) returns Integer
+    var sent = 0
+    while true
+        pipe.send("value {sent}")
+        sent = sent + 1
+    end
+    return sent
+end
+
+function loud(name: Text) returns Integer
+    uses console
+    console.print("{name} ran")
+    return 1
+end
+
+function gather(limit: Float) returns List<Text>
+    uses clock
+    var names: List<Text> = []
+    together within limit
+        start nap(0.02, name: "a")
+        start nap(0.04, name: "b")
+        start nap(0.01, name: "c")
+    end into names timeout return ["too slow"]
+    return names
+end
+
+function sleepers(limit: Float) returns List<Text>
+    uses clock
+    var names: List<Text> = ["kept"]
+    together within limit
+        start nap(0.01, name: "quick")
+        start nap(5.0, name: "slow")
+    end into names timeout return names
+    return names
+end
+
+function careful(limit: Float, wait: Float, bad: Boolean) returns Text fails Late
+    uses clock
+    var answers: List<Text> = []
+    try together within limit
+        start risky(wait, bad: bad)
+    end into answers timeout fail Late(after: limit)
+    return answers[0].copy()
+end
+
+function handled(limit: Float, wait: Float, bad: Boolean) returns Text
+    uses clock, console
+    var answers: List<Text> = []
+    together at most 2 within limit
+        start risky(wait, bad: bad)
+        start risky(0.01, bad: false)
+        start risky(0.01, bad: false)
+    end into answers else
+        console.print("    failed after {error.after}")
+        return "failed"
+    end timeout
+        console.print("    no answer in {limit}")
+        return "timed out"
+    end
+    return "{answers.length()} answers"
+end
+
+function waiting(limit: Float) returns Text
+    uses clock
+    const quiet = Channel<Integer>(capacity: 0)
+    var lists: List<List<Integer>> = []
+    together within limit
+        start stuck(quiet, size: 100)
+        start stuck(quiet, size: 200)
+    end into lists timeout return "nothing came"
+    return "{lists.length()} lists"
+end
+
+function filling(limit: Float) returns Text
+    uses clock
+    const pipe = Channel<Text>(capacity: 3)
+    together within limit
+        start fill(pipe)
+    end timeout return "still filling"
+    return "full"
+end
+
+function never(limit: Float) returns Text
+    uses clock, console
+    together within limit
+        start loud("a task with no time")
+    end timeout return "no time at all"
+    return "ran"
+end
+
+// The block inside has plenty of time, but the one around it does not.
+function inside() returns Text
+    uses clock
+    var names: List<Text> = []
+    together within 5.0
+        start nap(5.0, name: "inner")
+    end into names timeout return "inner timed out"
+    return names[0].copy()
+end
+
+function outside(limit: Float) returns Text
+    uses clock
+    var names: List<Text> = []
+    together within limit
+        start inside()
+        start inside()
+    end into names timeout return "outer timed out"
+    return names[0].copy()
+end
+
+// The block's own code is not stopped: it runs on to the `end`, and then the `timeout` clause runs.
+function own_code(limit: Float) returns Text
+    uses clock, console
+    together within limit
+        start nap(5.0, name: "slow")
+        clock.sleep(0.2)
+        console.print("    the block's own code ran on")
+    end timeout return "then timed out"
+    return "in time"
+end
+
+function hear(quiet: Channel<Integer>) returns Integer
+    return quiet.receive() else 0
+end
+
+// The task is stopped when the time is up. After that nothing can send to the block's own code.
+function stuck_in_own_code() returns Text
+    uses clock
+    const quiet = Channel<Integer>(capacity: 0)
+    together within 0.1
+        start hear(quiet)
+        const value = quiet.receive()
+    end timeout return "timed out"
+    return "in time"
+end
+
+function main()
+    uses clock, console, environment
+    if environment.arguments().contains("stuck")
+        console.print("waiting")
+        console.print(stuck_in_own_code())
+        return
+    end
+    const begun = clock.now()
+    console.print("{gather(5.0)}")
+    console.print("{gather(0.0)}")
+    console.print("{sleepers(0.2)}")
+    console.print(careful(5.0, wait: 0.01, bad: false) else "late after {error.after}")
+    console.print(careful(5.0, wait: 0.01, bad: true) else "late after {error.after}")
+    console.print(careful(0.2, wait: 5.0, bad: true) else "late after {error.after}")
+    console.print(handled(5.0, wait: 0.02, bad: false))
+    console.print(handled(5.0, wait: 0.02, bad: true))
+    console.print(handled(0.2, wait: 5.0, bad: true))
+    console.print(waiting(0.1))
+    console.print(filling(0.1))
+    console.print(never(0.0))
+    console.print(never(-1.0))
+    console.print(outside(0.2))
+    console.print(own_code(0.05))
+    clock.sleep(0.01)
+    clock.sleep(-3.0)
+    const took = clock.now() - begun
+    console.print("took over a second: {took > 1.0}, and under twenty: {took < 20.0}")
+end

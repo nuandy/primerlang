@@ -1,0 +1,398 @@
+// `primer fix`: writes the first lines of functions again where the checker says exactly what is missing
+// or not needed. It adds `fails ...` where `try` passes on a failure that the function does not declare,
+// adds the effects that a function uses and does not declare, and takes out the ones it never needs. It
+// changes nothing else: what a function does is the writer's choice, and is left alone.
+//
+// Each change can make another one needed: a function that now says `uses files` makes its callers need
+// it too. So the program is checked again after each round of changes, in memory, until nothing more can
+// be mended, and only then are the files written.
+module fix
+
+import primer.files
+import checker
+import project
+import tree
+
+// One change to a function, as it is reported.
+public record Change
+    path: Text
+    line: Integer
+    function: Text
+    what: Text  // "added `fails FileError`"
+end
+
+// A file's text after the changes, and what they were.
+public record Mended
+    text: Text
+    changes: List<Change>
+end
+
+// What fixing a program came to: the new text of each file that changed, the changes, and the problems
+// that are left for the writer.
+public record Fixed
+    texts: Map<Text, Text>
+    changes: List<Change>
+    left: List<project.FileProblem>
+end
+
+// ----- the changes to one file -----
+
+// The fixes of one function, gathered.
+record Wanted
+    function: Text
+    line: Integer
+    fails: List<Text>
+    uses: List<Text>
+    unused: List<checker.Fix>
+end
+
+// The text of a file with the fixes made, and what they were. `path` is only for the report.
+public function mend(text: Text, fixes: List<checker.Fix>, path: Text) returns Mended
+    example mend("function f()\n    const t = try g()\nend\n", fixes: [fixed("fails", value: "FileError")], path: "").text == "function f() fails FileError\n    const t = try g()\nend\n"
+    example mend("function f() returns Integer\n    return 1\nend\n", fixes: [fixed("uses", value: "files")], path: "").text == "function f() returns Integer\n    uses files\n    return 1\nend\n"
+    example mend("function f()\n    uses console\nend\n", fixes: [fixed("uses", value: "files")], path: "").text == "function f()\n    uses console, files\nend\n"
+    example mend("function f()\n    uses console, files\nend\n", fixes: [removed("console", line: 2)], path: "").text == "function f()\n    uses files\nend\n"
+    example mend("function f()\n    uses console\nend\n", fixes: [removed("console", line: 2)], path: "").text == "function f()\nend\n"
+    example mend("function f()\nend\n", fixes: [fixed("fails", value: "A"), fixed("fails", value: "B")], path: "").text == "function f() fails Failure\nend\n"
+    example mend("function f()  // note\nend\n", fixes: [fixed("fails", value: "A")], path: "").text == "function f() fails A  // note\nend\n"
+    example mend("function f<T>(items: List<T>)\n    where T is Showable\nend\n", fixes: [fixed("uses", value: "console")], path: "").text == "function f<T>(items: List<T>)\n    where T is Showable\n    uses console\nend\n"
+
+    var lines = text.split("\n")
+    var changes: List<Change> = []
+    // From the last function to the first, so that what is added or taken out does not move the rest.
+    for wanted in gathered(fixes).sort_by(line_of).reverse()
+        const at = wanted.line - 1
+        if at < 0 or at >= lines.length()
+            continue
+        end
+        for gone in wanted.unused.sort_by(fix_column).sort_by(fix_line).reverse()
+            if take_out(change lines, line: gone.line - 1, effect: gone.value)
+                changes.add(Change(path: path.copy(), line: wanted.line, function: wanted.function.copy(), what: "took out `uses {gone.value}`, which it never needs"))
+            end
+        end
+        const ends = signature_end(lines, from: at)
+        if not wanted.uses.is_empty()
+            put_uses(change lines, after: ends, function_line: at, effects: wanted.uses)
+            for effect in wanted.uses
+                changes.add(Change(path: path.copy(), line: wanted.line, function: wanted.function.copy(), what: "added `uses {effect}`"))
+            end
+        end
+        if not wanted.fails.is_empty()
+            var failure = wanted.fails[0].copy()
+            var why = ""
+            if wanted.fails.length() > 1
+                failure = "Failure"
+                why = ": {wanted.fails.join(" and ")} pass through it, and `Failure` takes them all"
+            end
+            lines[ends] = with_fails(lines[ends], failure: failure)
+            changes.add(Change(path: path.copy(), line: wanted.line, function: wanted.function.copy(), what: "added `fails {failure}`{why}"))
+        end
+    end
+    return Mended(text: lines.join("\n"), changes: move changes)
+end
+
+// The fixes, one entry for each function, with no value twice.
+function gathered(fixes: List<checker.Fix>) returns List<Wanted>
+    var all: List<Wanted> = []
+    for one in fixes
+        var found = -1
+        for position, wanted in all
+            if wanted.line == one.line and wanted.function == one.function
+                found = position
+            end
+        end
+        if found < 0 and one.kind != "unused"
+            all.add(Wanted(function: one.function.copy(), line: one.line, fails: [], uses: [], unused: []))
+            found = all.length() - 1
+        end
+        if one.kind == "unused"
+            // `line` is where the effect is written: the function is the one that begins last above it.
+            continue
+        end
+        if one.kind == "fails" and not all[found].fails.contains(one.value)
+            all[found].fails.add(one.value.copy())
+        else if one.kind == "uses" and not all[found].uses.contains(one.value)
+            all[found].uses.add(one.value.copy())
+        end
+    end
+    for one in fixes
+        if one.kind == "unused"
+            var found = -1
+            for position, wanted in all
+                if wanted.function == one.function and wanted.line < one.line
+                    found = position
+                end
+            end
+            if found < 0
+                all.add(Wanted(function: one.function.copy(), line: one.line, fails: [], uses: [], unused: []))
+                found = all.length() - 1
+            end
+            all[found].unused.add(one.copy())
+        end
+    end
+    return all
+end
+
+function line_of(wanted: Wanted) returns Integer
+    return wanted.line
+end
+
+function fix_line(one: checker.Fix) returns Integer
+    return one.line
+end
+
+function fix_column(one: checker.Fix) returns Integer
+    return one.column
+end
+
+// The line where a function's signature ends: where the bracket after its name closes.
+function signature_end(lines: List<Text>, from: Integer) returns Integer
+    var depth = 0
+    var seen = false
+    var index = from
+    while index < lines.length()
+        for character in lines[index].characters()
+            if character == "("
+                depth = depth + 1
+                seen = true
+            else if character == ")"
+                depth = depth - 1
+            end
+        end
+        if seen and depth <= 0
+            return index
+        end
+        index = index + 1
+    end
+    return from
+end
+
+// The line with `fails` added at the end of its code, before a comment if it has one.
+function with_fails(line: Text, failure: Text) returns Text
+    example with_fails("function f()", failure: "E") == "function f() fails E"
+    example with_fails("function f()  // why", failure: "E") == "function f() fails E  // why"
+
+    const comment = line.index_of("//") else -1
+    if comment < 0
+        return "{without_end_spaces(line)} fails {failure}"
+    end
+    const code = without_end_spaces(line.slice(0, length: comment))
+    return "{code} fails {failure}  {line.slice(comment, length: line.length() - comment)}"
+end
+
+// Adds the effects to a function's `uses` lines: to the one that has only plain effects on it if there is
+// one, or on a line of their own, after the signature and its `where` and `uses` lines.
+function put_uses(change lines: List<Text>, after: Integer, function_line: Integer, effects: List<Text>)
+    var plain: List<Text> = []
+    var scoped: List<Text> = []
+    for effect in effects
+        if effect.contains(" ")  // `foreign "m"`: with what it names
+            scoped.add(effect.copy())
+        else
+            plain.add(effect.copy())
+        end
+    end
+    var next = after + 1
+    var joined = false
+    while next < lines.length()
+        const trimmed = lines[next].trim()
+        if not trimmed.starts_with("where ") and not trimmed.starts_with("uses ")
+            break
+        end
+        if not joined and not plain.is_empty() and trimmed.starts_with("uses ") and only_plain(trimmed)
+            var names = trimmed.slice(5, length: trimmed.length() - 5).split(", ")
+            for effect in plain
+                if not names.contains(effect)
+                    names.add(effect.copy())
+                end
+            end
+            lines[next] = "{indent_of(lines[next])}uses {names.sort().join(", ")}"
+            joined = true
+        end
+        next = next + 1
+    end
+    const inside = "{indent_of(lines[function_line])}    "
+    var added: List<Text> = []
+    if not joined and not plain.is_empty()
+        added.add("{inside}uses {plain.sort().join(", ")}")
+    end
+    for effect in scoped
+        added.add("{inside}uses {effect}")
+    end
+    var position = next
+    for line in added
+        lines.insert(line.copy(), at: position)
+        position = position + 1
+    end
+end
+
+// True if a `uses` line names effects alone, with no scope and no comment.
+function only_plain(trimmed: Text) returns Boolean
+    example only_plain("uses console, files")
+    example not only_plain("uses files under \"x/\"")
+    example not only_plain("uses what step uses")
+
+    for word in trimmed.slice(5, length: trimmed.length() - 5).split(", ")
+        if word.contains(" ") or word.contains("\"") or word == "what"
+            return false
+        end
+    end
+    return not trimmed.contains("//")
+end
+
+// Takes an effect out of the `uses` line it is on, and the line out when nothing is left on it. False if
+// the line does not name it.
+function take_out(change lines: List<Text>, line: Integer, effect: Text) returns Boolean
+    if line < 0 or line >= lines.length()
+        return false
+    end
+    const trimmed = lines[line].trim()
+    if not trimmed.starts_with("uses ")
+        return false
+    end
+    // The parts after `uses`: an effect, and what follows it up to the next effect, such as its scope.
+    var parts: List<Text> = []
+    for piece in trimmed.slice(5, length: trimmed.length() - 5).split(", ")
+        if piece.starts_with("\"") and not parts.is_empty()
+            parts[parts.length() - 1] = "{parts[parts.length() - 1]}, {piece}"
+        else
+            parts.add(piece.copy())
+        end
+    end
+    var kept: List<Text> = []
+    var found = false
+    for part in parts
+        if part == effect or part.starts_with("{effect} ")
+            found = true
+        else
+            kept.add(part.copy())
+        end
+    end
+    if not found
+        return false
+    end
+    if kept.is_empty()
+        lines.remove_at(line)
+    else
+        lines[line] = "{indent_of(lines[line])}uses {kept.join(", ")}"
+    end
+    return true
+end
+
+// The spaces a line begins with.
+function indent_of(line: Text) returns Text
+    example indent_of("    uses console") == "    "
+
+    var count = 0
+    for character in line.characters()
+        if character != " "
+            break
+        end
+        count = count + 1
+    end
+    return line.slice(0, length: count)
+end
+
+// The line without the spaces at its end.
+function without_end_spaces(line: Text) returns Text
+    example without_end_spaces("function f()  ") == "function f()"
+
+    var characters = line.characters()
+    while not characters.is_empty() and characters[characters.length() - 1] == " "
+        characters.remove_at(characters.length() - 1)
+    end
+    return characters.join("")
+end
+
+// For the examples: a fix of the function `f` on line 1, and the effect at `line` that it does not need.
+function fixed(kind: Text, value: Text) returns checker.Fix
+    return checker.Fix(kind: kind.copy(), function: "f", line: 1, column: 10, value: value.copy())
+end
+
+function removed(effect: Text, line: Integer) returns checker.Fix
+    return checker.Fix(kind: "unused", function: "f", line: line, column: 10, value: effect.copy())
+end
+
+// ----- the whole program -----
+
+// Checks the program at `path` and mends its files, in memory, until nothing more can be mended. The files
+// of the library and of packages are never changed: their problems are left as they are.
+public function fix(path: Text, library_folder: Text) returns Fixed
+    uses files
+
+    var texts: Map<Text, Text> = [:]
+    var changes: List<Change> = []
+    var left: List<project.FileProblem> = []
+    for round in range(1, to: 20)
+        var sources: List<project.Source> = []
+        var problems: List<project.FileProblem> = []
+        const read = project.load_open(change sources, problems: change problems, folder: project.program_folder(path), library_folder: library_folder, path: path, expected: "", standard: false, owner: project.package_of(path), open: texts)
+        if not read or not problems.is_empty()  // a file that cannot be read or is not well formed is not checked
+            left = move problems
+            break
+        end
+        var programs: List<tree.Program> = []
+        for source in sources
+            programs.add(source.program.copy())
+        end
+        const checked = checker.check(programs)
+        left = []
+        var mended_any = false
+        for index, source in sources
+            for problem in checked.problems[index]
+                left.add(project.FileProblem(path: source.path.copy(), message: problem.message.copy(), line: problem.line, column: problem.column))
+            end
+            if checked.fixes[index].is_empty() or not is_own(source.path, library_folder: library_folder)
+                continue
+            end
+            const mended = mend(source.text, fixes: checked.fixes[index], path: source.path)
+            if not mended.changes.is_empty()
+                texts.set(source.path.copy(), value: mended.text.copy())
+                for one in mended.changes
+                    changes.add(one.copy())
+                end
+                mended_any = true
+            end
+        end
+        if not mended_any
+            break
+        end
+    end
+    // Each change is reported at the line where its function begins in the file as it is written, in the
+    // order of the files and of the functions in them.
+    var placed: List<Change> = []
+    for one in changes
+        const final = texts.get(one.path) else ""
+        placed.add(Change(path: one.path.copy(), line: line_of_function(final, name: one.function, otherwise: one.line), function: one.function.copy(), what: one.what.copy()))
+    end
+    return Fixed(texts: move texts, changes: placed.sort_by(change_line).sort_by(change_path), left: move left)
+end
+
+// The line where the function `name` begins, or `otherwise` if no line begins it.
+function line_of_function(text: Text, name: Text, otherwise: Integer) returns Integer
+    example line_of_function("module m\n\nfunction f()\nend", name: "f", otherwise: 0) == 3
+    example line_of_function("public function g<T>(x: T)", name: "g", otherwise: 0) == 1
+
+    for position, line in text.split("\n")
+        const trimmed = line.trim()
+        for start in ["function {name}(", "function {name}<", "public function {name}(", "public function {name}<"]
+            if trimmed.starts_with(start)
+                return position + 1
+            end
+        end
+    end
+    return otherwise
+end
+
+function change_line(one: Change) returns Integer
+    return one.line
+end
+
+function change_path(one: Change) returns Text
+    return one.path.copy()
+end
+
+// True for a file of the program itself, and not of the library or of a package.
+function is_own(path: Text, library_folder: Text) returns Boolean
+    return not path.starts_with(library_folder) and not path.contains("packages/")
+end

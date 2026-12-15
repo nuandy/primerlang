@@ -1,0 +1,695 @@
+=== crypto: it takes bytes
+--- file main.primer
+module main
+import primer.console
+import primer.crypto
+function main()
+ uses console
+ console.print("{crypto.sha256("abc")}")
+end
+--- check
+--- problems
+main.primer:6:32 `crypto.sha256` expects Bytes for `data`, but this is Text.
+=== crypto: the hashes of known data
+--- file main.primer
+module main
+import primer.console
+import primer.crypto
+import primer.encoding
+function main()
+ uses console
+ console.print(encoding.to_hex(crypto.sha256([])))
+ console.print(encoding.to_hex(crypto.sha256([250])))
+ console.print(encoding.to_hex(crypto.sha256([158, 221, 187])))
+ console.print(encoding.to_hex(crypto.sha256([192, 20, 234, 221, 124, 88, 147, 163, 165, 168, 41, 147, 82, 139, 25, 239, 17, 206, 110, 72, 12, 133, 5, 97, 68, 216, 188, 186, 228, 144, 244, 39, 82, 159, 130, 206, 114, 58, 219, 7, 32, 177, 21, 84, 140, 58, 0, 111, 107, 117, 207, 126, 225, 99])))
+ console.print(encoding.to_hex(crypto.sha256([164, 219, 24, 246, 151, 185, 249, 11, 226, 236, 1, 190, 244, 224, 9, 10, 197, 55, 198, 119, 4, 143, 116, 35, 9, 59, 86, 55, 151, 130, 132, 8, 110, 147, 112, 217, 51, 70, 126, 225, 98, 198, 175, 209, 118, 190, 29, 185, 185, 253, 128, 97, 211, 243, 26])))
+ console.print(encoding.to_hex(crypto.sha256([7, 55, 241, 154, 124, 178, 166, 16, 239, 133, 83, 82, 105, 122, 245, 47, 76, 65, 74, 126, 85, 87, 5, 242, 97, 128, 116, 24, 240, 157, 53, 74, 23, 65, 85, 168, 1, 149, 163, 18, 110, 254, 209, 237, 246, 115, 54, 50, 117, 92, 124, 175, 15, 213, 50, 155])))
+ console.print(encoding.to_hex(crypto.sha256([146, 235, 61, 239, 147, 23, 9, 239, 72, 14, 167, 204, 92, 84, 198, 177, 200, 254, 21, 182, 100, 203, 220, 219, 18, 113, 213, 211, 76, 73, 45, 18, 100, 0, 52, 223, 145, 134, 78, 197, 1, 252, 221, 154, 167, 247, 62, 174, 234, 25, 70, 67, 97, 230, 123, 72, 53])))
+ console.print(encoding.to_hex(crypto.sha256([125, 191, 194, 19, 31, 168, 91, 105, 210, 165, 247, 248, 240, 113, 100, 18, 57, 152, 173, 15, 132, 48, 133, 149, 91, 212, 137, 252, 70, 174, 1, 226, 173, 82, 27, 222, 222, 123, 25, 144, 62, 150, 197, 247, 187, 141, 83, 185, 118, 116, 156, 216, 41, 35, 143, 18, 29, 125, 22, 69, 235, 146, 43])))
+ console.print(encoding.to_hex(crypto.sha256([247, 187, 4, 166, 204, 152, 36, 15, 250, 214, 94, 157, 58, 141, 102, 64, 220, 212, 90, 153, 210, 103, 89, 36, 60, 30, 27, 116, 255, 127, 220, 20, 160, 229, 31, 105, 37, 169, 236, 88, 28, 203, 163, 214, 238, 81, 29, 165, 107, 169, 70, 203, 134, 126, 198, 62, 60, 246, 119, 50, 29, 138, 197, 147])))
+ console.print(encoding.to_hex(crypto.sha256([64, 207, 223, 30, 93, 239, 212, 133, 66, 36, 28, 25, 95, 79, 216, 180, 78, 144, 32, 240, 26, 239, 173, 55, 165, 2, 162, 178, 190, 39, 178, 89, 109, 167, 91, 200, 223, 168, 180, 4, 1, 92, 94, 169, 208, 127, 1, 8, 156, 191, 86, 184, 197, 60, 44, 135, 118, 43, 181, 112, 114, 129, 173, 226, 202])))
+ console.print(encoding.to_hex(crypto.sha256([103, 237, 92, 145, 166, 24, 92, 149, 94, 174, 83, 40, 181, 4, 8, 107, 149, 161, 229, 50, 114, 190, 166, 36, 83, 55, 175, 54, 60, 121, 235, 170, 69, 124, 94, 245, 82, 175, 77, 238, 122, 198, 135, 239, 157, 237, 121, 186, 89, 7, 144, 64, 111, 21, 78, 138, 85, 102, 153, 158, 48, 77, 232, 2, 219, 102, 45, 158, 27, 50, 123, 99, 83, 149, 68, 149, 106, 214, 185, 122, 171, 118, 163, 189, 157, 171, 24, 40, 231, 152, 231, 43, 93, 194, 78, 146, 159, 94, 94, 111, 1, 6, 93, 132, 193, 193, 48, 23, 40, 80, 191, 44, 206, 1, 84, 14, 238, 185, 134])))
+ console.print(encoding.to_hex(crypto.sha256([87, 248, 184, 211, 21, 45, 2, 242, 153, 136, 95, 124, 134, 200, 161, 222, 208, 72, 203, 121, 28, 76, 196, 24, 31, 223, 165, 45, 192, 218, 72, 71, 68, 96, 93, 93, 236, 21, 170, 251, 255, 209, 48, 120, 244, 186, 27, 227, 123, 99, 48, 34, 135, 135, 18, 100, 221, 11, 163, 142, 137, 85, 9, 103, 166, 183, 60, 128, 102, 240, 108, 239, 141, 216, 91, 7, 198, 98, 172, 223, 215, 215, 73, 158, 252, 171, 100, 72, 157, 238, 25, 231, 81, 151, 117, 208, 136, 182, 19, 198, 248, 211, 25, 209, 152, 23, 71, 53, 182, 250, 140, 51, 181, 216, 159, 202, 171, 121, 89, 143])))
+ console.print(encoding.to_hex(crypto.sha256([157, 247, 105, 144, 100, 64, 120, 154, 179, 17, 29, 122, 134, 153, 170, 45, 179, 22, 228, 20, 6, 100, 227, 178, 158, 233, 90, 211, 116, 27, 16, 219, 52, 205, 138, 232, 193, 125, 251, 223, 96, 103, 220, 6, 179, 194, 117, 196, 122, 29, 212, 4, 145, 97, 189, 183, 42, 202, 93, 67, 13, 160, 202, 175, 167, 134, 156, 92, 224, 79, 65, 233, 247, 91, 243, 13, 14, 173, 148, 96, 32, 91, 104, 53, 137, 26, 227, 206, 7, 220, 157, 82, 70, 112, 179, 21, 192, 59, 88, 118, 143, 127, 152, 22, 247, 101, 225, 240, 16, 47, 37, 195, 124, 79, 236, 63, 201, 228, 147, 131, 179, 64, 246, 87, 90, 87, 202, 102])))
+ console.print(encoding.to_hex(crypto.sha256([126, 166, 228, 195, 121, 180, 5, 133, 36, 106, 233, 108, 4, 125, 88, 64, 79, 131, 111, 5, 137, 242, 46, 80, 123, 3, 152, 177, 2, 12, 179, 102, 148, 248, 33, 153, 75, 246, 160, 143, 33, 88, 116, 204, 154, 6, 204, 247, 30, 148, 99, 177, 206, 78, 84, 80, 106, 119, 68, 91, 55, 19, 8, 74, 90, 117, 236, 122, 132, 136, 125, 78, 43, 180, 60, 196, 76, 85, 83, 95, 240, 7, 162, 230, 37, 251, 89, 156, 241, 126, 233, 214, 245, 10, 208, 72, 196, 93, 129, 123, 234, 243, 189, 177, 56, 9, 38, 13, 123, 20, 17, 149, 123, 214, 176, 121, 138, 152, 105, 16, 226, 187, 26, 9, 160, 103, 36, 54, 28, 243, 220, 64, 253, 44, 65, 22, 52, 222, 194, 44, 50, 166, 240, 10, 50, 234, 246, 17, 197, 174, 145, 178, 138, 217, 100, 65, 252, 170, 40, 182, 249, 76, 100, 247, 128, 113, 198, 38, 98, 116, 103, 147, 170, 120, 128, 45, 16, 178, 111, 35, 239, 13, 13, 111, 56, 105, 195, 159, 168, 58, 218, 250, 159, 250, 143, 101, 76, 81, 253, 140])))
+ console.print(encoding.to_hex(crypto.sha256("The quick brown fox".to_bytes())))
+end
+--- run
+--- prints
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+aa7225e7d5b0a2552bbb58880b3ec00c286995b801a7aeb69281e76a8b4908de
+a71c4e024cccb80732899d490e844195eae5c65dd0b110f364337cb0dc562b6d
+76baa804f196dfa0fa8fffbf6589497e30f22fc30dd0ad501e9ea14bcb90b57b
+cb36242504ec52ec0067b65ccdb087175f5cb0990b6529d72b4624152087facc
+5ba84520bbe8579476aa8ff4e7bc4413e1206c5bd3f00f669192c3833ca8fabc
+7a9ea0fccdd8a5e4b88d46181a9176921a1ab3637a028db0412308d7ddec4296
+32d149a8aa8d80533d2c8057d5c0b9d4c1e5ae76a142c7447d047671fded7641
+23af1b7f3e3f5a49b97e5344e5881b3734dce481210cbcb0e6e3ed6290380dc6
+c3b1d012ef78ee591ed64a1ddfc2b7388c70a3b9ce55fcc41715714971ae917f
+4adfa8351b38e60751abfd4d71998fe5dca51c0dc6ba99bca5fee4e3ca6fc25f
+1f29d451e7be6cf497f90e3c9b56874a9a1b3ccb8eca611c48ef19300e24e3c2
+27e75c87db03d4f6a80d40453ef5168db3ddf28396f7770453e8a674479c5ab1
+6ee18ab806b24fbca0a755b4d53c3e06e690b2b5e4f6ae313ef244516365dbcd
+5cac4f980fedc3d3f1f99b4be3472c9b30d56523e632d151237ec9309048bda9
+=== encoding: text that is refused
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ const data = encoding.from_hex("4g") else
+   console.print(error.message)
+   return
+  end
+ console.print("{data}")
+end
+--- run
+--- prints
+Base 16 is written with the digits 0 to 9 and a to f, but character 2 of this text is something else
+=== encoding: text that is refused (2)
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ const data = encoding.from_hex("48ż4") else
+   console.print(error.message)
+   return
+  end
+ console.print("{data}")
+end
+--- run
+--- prints
+Base 16 is written with the digits 0 to 9 and a to f, but character 3 of this text is something else
+=== encoding: text that is refused (3)
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ const data = encoding.from_hex("486") else
+   console.print(error.message)
+   return
+  end
+ console.print("{data}")
+end
+--- run
+--- prints
+Base 16 has two digits for each byte, but the number of digits in this text is 3
+=== encoding: text that is refused (4)
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ const data = encoding.from_base64("SG k") else
+   console.print(error.message)
+   return
+  end
+ console.print("{data}")
+end
+--- run
+--- prints
+Base 64 is written with letters, digits, `+` and `/`, and `=` only at the end, but character 3 of this text is something else
+=== encoding: text that is refused (5)
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ const data = encoding.from_base64("SGk=SGkh") else
+   console.print(error.message)
+   return
+  end
+ console.print("{data}")
+end
+--- run
+--- prints
+Base 64 is written with letters, digits, `+` and `/`, and `=` only at the end, but character 4 of this text is something else
+=== encoding: text that is refused (6)
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ const data = encoding.from_base64("S===") else
+   console.print(error.message)
+   return
+  end
+ console.print("{data}")
+end
+--- run
+--- prints
+Base 64 is written with letters, digits, `+` and `/`, and `=` only at the end, but character 2 of this text is something else
+=== encoding: text that is refused (7)
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ const data = encoding.from_base64("SGk") else
+   console.print(error.message)
+   return
+  end
+ console.print("{data}")
+end
+--- run
+--- prints
+Base 64 is written in groups of four characters, but the number of characters in this text is 3
+=== encoding: text that is refused (8)
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ const data = encoding.from_base64("SGl=") else
+   console.print(error.message)
+   return
+  end
+ console.print("{data}")
+end
+--- run
+--- prints
+This text in base 64 ends with bits that are not part of any byte
+=== encoding: text that is refused (9)
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ const data = encoding.from_base64("SH==") else
+   console.print(error.message)
+   return
+  end
+ console.print("{data}")
+end
+--- run
+--- prints
+This text in base 64 ends with bits that are not part of any byte
+=== encoding: the text of known bytes
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ const sample0: Bytes = []
+ console.print("{encoding.to_hex(sample0)} {encoding.to_base64(sample0)}")
+ const sample1: Bytes = [185]
+ console.print("{encoding.to_hex(sample1)} {encoding.to_base64(sample1)}")
+ const sample2: Bytes = [240, 246]
+ console.print("{encoding.to_hex(sample2)} {encoding.to_base64(sample2)}")
+ const sample3: Bytes = [145, 213, 116]
+ console.print("{encoding.to_hex(sample3)} {encoding.to_base64(sample3)}")
+ const sample4: Bytes = [228, 2, 209, 132]
+ console.print("{encoding.to_hex(sample4)} {encoding.to_base64(sample4)}")
+ const sample5: Bytes = [121, 113, 5, 151, 154]
+ console.print("{encoding.to_hex(sample5)} {encoding.to_base64(sample5)}")
+ const sample6: Bytes = [171, 72, 158, 11, 112, 129]
+ console.print("{encoding.to_hex(sample6)} {encoding.to_base64(sample6)}")
+ const sample7: Bytes = [10, 78, 14, 237, 233, 151, 114]
+ console.print("{encoding.to_hex(sample7)} {encoding.to_base64(sample7)}")
+ const sample8: Bytes = [158, 185, 132, 215, 44, 178, 253, 216]
+ console.print("{encoding.to_hex(sample8)} {encoding.to_base64(sample8)}")
+ const sample9: Bytes = [88, 150, 22, 144, 42, 3, 191, 120, 250]
+ console.print("{encoding.to_hex(sample9)} {encoding.to_base64(sample9)}")
+ const sample10: Bytes = [79, 158, 155, 162, 235, 232, 33, 84, 246, 6]
+ console.print("{encoding.to_hex(sample10)} {encoding.to_base64(sample10)}")
+ const sample11: Bytes = [227, 251, 7, 243, 62, 232, 40, 255, 11, 73, 118]
+ console.print("{encoding.to_hex(sample11)} {encoding.to_base64(sample11)}")
+ const sample12: Bytes = [207, 189, 16, 22, 204, 163, 244, 36, 116, 163, 51, 47]
+ console.print("{encoding.to_hex(sample12)} {encoding.to_base64(sample12)}")
+ const sample13: Bytes = [62, 124, 4, 201, 23, 58, 24, 201, 78, 130, 122, 91, 5]
+ console.print("{encoding.to_hex(sample13)} {encoding.to_base64(sample13)}")
+ const sample14: Bytes = [122, 125, 59, 53, 75, 137, 198, 208, 19, 207, 237, 238, 235, 133]
+ console.print("{encoding.to_hex(sample14)} {encoding.to_base64(sample14)}")
+ const sample15: Bytes = [19, 30, 15, 101, 218, 130, 196, 52, 110, 58, 212, 55, 145, 59, 233]
+ console.print("{encoding.to_hex(sample15)} {encoding.to_base64(sample15)}")
+ const sample16: Bytes = [222, 72, 204, 121, 64, 67, 206, 221, 115, 202, 94, 185, 253, 89, 208, 106]
+ console.print("{encoding.to_hex(sample16)} {encoding.to_base64(sample16)}")
+ const sample17: Bytes = [218, 11, 249, 155, 151, 63, 39, 156, 255, 123, 241, 107, 226, 68, 251, 40, 54]
+ console.print("{encoding.to_hex(sample17)} {encoding.to_base64(sample17)}")
+ const sample18: Bytes = [160, 29, 236, 41, 254, 26, 171, 87, 51, 186, 206, 144, 200, 33, 114, 97, 232, 107]
+ console.print("{encoding.to_hex(sample18)} {encoding.to_base64(sample18)}")
+ const sample19: Bytes = [6, 0, 113, 170, 202, 104, 28, 137, 11, 197, 29, 75, 113, 105, 137, 14, 111, 241, 246]
+ console.print("{encoding.to_hex(sample19)} {encoding.to_base64(sample19)}")
+ const sample20: Bytes = [178, 69, 235, 88, 55, 97, 11, 47, 191, 146, 49, 79, 19, 95, 60, 117, 176, 104, 223, 46]
+ console.print("{encoding.to_hex(sample20)} {encoding.to_base64(sample20)}")
+ const sample21: Bytes = [93, 45, 236, 40, 16, 77, 78, 80, 105, 213, 21, 181, 58, 206, 209, 132, 62, 196, 99, 181, 225]
+ console.print("{encoding.to_hex(sample21)} {encoding.to_base64(sample21)}")
+ const sample22: Bytes = [191, 221, 8, 176, 98, 41, 108, 196, 210, 28, 108, 211, 174, 22, 207, 178, 10, 75, 213, 120, 164, 85]
+ console.print("{encoding.to_hex(sample22)} {encoding.to_base64(sample22)}")
+ const sample23: Bytes = [207, 28, 192, 21, 204, 229, 18, 73, 0, 85, 99, 150, 210, 13, 26, 60, 0, 64, 160, 40, 154, 228, 75]
+ console.print("{encoding.to_hex(sample23)} {encoding.to_base64(sample23)}")
+ const sample24: Bytes = [219, 144, 209, 42, 75, 21, 152, 134, 155, 227, 161, 38, 133, 193, 157, 244, 11, 63, 58, 171, 205, 139, 230, 148]
+ console.print("{encoding.to_hex(sample24)} {encoding.to_base64(sample24)}")
+ const sample25: Bytes = [111, 139, 7, 242, 2, 101, 42, 214, 79, 114, 172, 209, 55, 136, 5, 162, 86, 191, 214, 148, 186, 109, 80, 103, 20]
+ console.print("{encoding.to_hex(sample25)} {encoding.to_base64(sample25)}")
+ const sample26: Bytes = [42, 142, 0, 10, 50, 137, 99, 54, 61, 254, 252, 183, 11, 1, 33, 129, 214, 60, 168, 214, 247, 192, 121, 103, 156, 81]
+ console.print("{encoding.to_hex(sample26)} {encoding.to_base64(sample26)}")
+ const sample27: Bytes = [114, 93, 88, 198, 180, 37, 75, 14, 104, 73, 211, 46, 135, 148, 219, 172, 166, 202, 100, 171, 127, 235, 12, 9, 179, 11, 224]
+ console.print("{encoding.to_hex(sample27)} {encoding.to_base64(sample27)}")
+ const sample28: Bytes = [208, 209, 45, 72, 122, 125, 9, 88, 22, 87, 134, 112, 184, 248, 18, 254, 66, 125, 161, 240, 215, 190, 171, 124, 149, 211, 5, 208]
+ console.print("{encoding.to_hex(sample28)} {encoding.to_base64(sample28)}")
+ const sample29: Bytes = [1, 104, 221, 77, 3, 109, 69, 14, 49, 103, 120, 204, 140, 7, 235, 29, 164, 158, 160, 170, 126, 121, 20, 144, 75, 131, 165, 179, 61]
+ console.print("{encoding.to_hex(sample29)} {encoding.to_base64(sample29)}")
+ const sample30: Bytes = [126, 41, 254, 26, 153, 125, 137, 203, 79, 146, 30, 178, 195, 7, 111, 180, 40, 164, 172, 187, 219, 156, 126, 57, 97, 47, 67, 219, 95, 65]
+ console.print("{encoding.to_hex(sample30)} {encoding.to_base64(sample30)}")
+ const sample31: Bytes = [102, 81, 111, 236, 127, 104, 72, 217, 147, 17, 49, 116, 191, 150, 119, 28, 53, 7, 44, 51, 80, 75, 17, 198, 223, 185, 156, 118, 82, 91, 175]
+ console.print("{encoding.to_hex(sample31)} {encoding.to_base64(sample31)}")
+ const sample32: Bytes = [178, 202, 214, 121, 154, 209, 78, 177, 55, 214, 195, 251, 182, 72, 193, 124, 218, 223, 92, 100, 222, 33, 192, 211, 52, 5, 124, 237, 161, 183, 235, 34]
+ console.print("{encoding.to_hex(sample32)} {encoding.to_base64(sample32)}")
+ const sample33: Bytes = [93, 145, 40, 48, 189, 173, 143, 31, 106, 223, 55, 139, 222, 121, 165, 37, 216, 233, 124, 189, 141, 184, 161, 227, 45, 125, 173, 4, 127, 44, 225, 153, 181]
+ console.print("{encoding.to_hex(sample33)} {encoding.to_base64(sample33)}")
+ const sample34: Bytes = [81, 190, 44, 197, 175, 252, 64, 79, 49, 190, 205, 151, 96, 19, 170, 148, 129, 81, 176, 158, 157, 71, 219, 222, 195, 0, 137, 157, 145, 228, 188, 255, 154, 170]
+ console.print("{encoding.to_hex(sample34)} {encoding.to_base64(sample34)}")
+ const sample35: Bytes = [161, 152, 27, 238, 84, 253, 181, 213, 108, 11, 33, 172, 242, 11, 136, 19, 249, 250, 186, 194, 124, 153, 207, 161, 194, 137, 170, 138, 111, 37, 103, 178, 157, 89, 53]
+ console.print("{encoding.to_hex(sample35)} {encoding.to_base64(sample35)}")
+ const sample36: Bytes = [6, 213, 148, 250, 191, 190, 101, 101, 212, 81, 198, 156, 40, 158, 250, 98, 228, 31, 156, 124, 225, 31, 196, 29, 60, 170, 36, 97, 102, 194, 228, 228, 57, 239, 63, 12]
+ console.print("{encoding.to_hex(sample36)} {encoding.to_base64(sample36)}")
+ const sample37: Bytes = [47, 178, 178, 141, 58, 248, 134, 47, 124, 222, 111, 79, 255, 24, 20, 145, 9, 87, 0, 80, 51, 95, 198, 201, 68, 186, 54, 79, 42, 5, 36, 19, 26, 4, 237, 196, 5]
+ console.print("{encoding.to_hex(sample37)} {encoding.to_base64(sample37)}")
+ const sample38: Bytes = [226, 191, 0, 231, 111, 63, 59, 111, 16, 200, 138, 32, 86, 2, 152, 138, 40, 184, 6, 1, 27, 101, 107, 68, 123, 220, 235, 128, 225, 193, 144, 234, 156, 2, 90, 121, 163, 228]
+ console.print("{encoding.to_hex(sample38)} {encoding.to_base64(sample38)}")
+ const sample39: Bytes = [131, 132, 68, 193, 52, 55, 252, 238, 214, 84, 186, 126, 202, 84, 45, 136, 190, 86, 245, 229, 30, 157, 187, 95, 246, 176, 225, 233, 26, 113, 1, 144, 130, 172, 126, 251, 51, 186, 17]
+ console.print("{encoding.to_hex(sample39)} {encoding.to_base64(sample39)}")
+ const sample40: Bytes = [231, 176, 66, 145, 110, 36, 115, 31, 245, 247, 75, 173, 4, 68, 34, 152, 48, 239, 157, 22, 166, 254, 148, 106, 107, 161, 57, 178, 112, 10, 121, 126, 10, 217, 138, 101, 98, 111, 189, 170]
+ console.print("{encoding.to_hex(sample40)} {encoding.to_base64(sample40)}")
+ const sample41: Bytes = [224, 76, 127, 225, 91, 80, 144, 178, 92, 98, 63, 215, 169, 240, 175, 191, 208, 183, 160, 90, 230, 37, 229, 246, 47, 147, 106, 78, 62, 139, 104, 33, 235, 28, 59, 123, 2, 157, 217, 71, 9]
+ console.print("{encoding.to_hex(sample41)} {encoding.to_base64(sample41)}")
+ const sample42: Bytes = [248, 27, 49, 154, 198, 223, 142, 12, 73, 183, 100, 157, 46, 165, 50, 214, 20, 135, 79, 225, 166, 223, 226, 206, 216, 186, 166, 217, 200, 91, 150, 112, 251, 103, 96, 156, 186, 139, 234, 252, 43, 197]
+ console.print("{encoding.to_hex(sample42)} {encoding.to_base64(sample42)}")
+ const sample43: Bytes = [123, 156, 153, 237, 43, 244, 136, 177, 240, 28, 147, 234, 194, 214, 41, 93, 238, 61, 27, 179, 107, 231, 127, 37, 15, 80, 93, 64, 255, 217, 139, 136, 12, 58, 39, 17, 43, 26, 190, 81, 61, 224, 64]
+ console.print("{encoding.to_hex(sample43)} {encoding.to_base64(sample43)}")
+ const sample44: Bytes = [233, 76, 146, 41, 15, 16, 194, 140, 151, 146, 153, 212, 208, 238, 45, 156, 14, 207, 92, 244, 241, 15, 199, 236, 43, 6, 21, 83, 17, 196, 1, 120, 38, 236, 7, 184, 136, 116, 13, 251, 221, 90, 74, 46]
+ console.print("{encoding.to_hex(sample44)} {encoding.to_base64(sample44)}")
+ const sample45: Bytes = [182, 249, 214, 253, 180, 55, 16, 42, 214, 140, 29, 177, 121, 31, 32, 221, 68, 102, 105, 181, 181, 185, 113, 248, 210, 246, 239, 46, 38, 194, 132, 215, 152, 7, 114, 67, 44, 39, 208, 108, 164, 102, 121, 13, 177]
+ console.print("{encoding.to_hex(sample45)} {encoding.to_base64(sample45)}")
+ const sample46: Bytes = [111, 134, 29, 70, 90, 122, 27, 135, 142, 190, 88, 125, 13, 250, 140, 27, 128, 237, 181, 217, 245, 185, 93, 182, 253, 254, 125, 66, 229, 251, 20, 222, 182, 135, 79, 79, 226, 57, 97, 70, 142, 243, 81, 222, 21, 186]
+ console.print("{encoding.to_hex(sample46)} {encoding.to_base64(sample46)}")
+ const sample47: Bytes = [68, 60, 255, 49, 227, 20, 144, 187, 90, 95, 247, 69, 250, 214, 121, 239, 254, 35, 98, 243, 8, 18, 174, 229, 165, 230, 124, 33, 168, 48, 135, 118, 204, 94, 32, 152, 21, 130, 116, 125, 239, 85, 187, 193, 113, 65, 95]
+ console.print("{encoding.to_hex(sample47)} {encoding.to_base64(sample47)}")
+ const sample48: Bytes = [51, 234, 195, 117, 105, 14, 63, 115, 138, 124, 235, 146, 118, 200, 155, 167, 123, 148, 225, 178, 49, 145, 122, 124, 85, 132, 48, 215, 19, 64, 35, 185, 85, 58, 44, 24, 48, 201, 18, 200, 233, 148, 134, 101, 181, 159, 66, 9]
+ console.print("{encoding.to_hex(sample48)} {encoding.to_base64(sample48)}")
+ const sample49: Bytes = [14, 112, 170, 120, 41, 187, 232, 134, 59, 36, 170, 11, 225, 164, 225, 28, 242, 144, 148, 78, 6, 248, 214, 247, 197, 237, 189, 27, 22, 0, 176, 184, 191, 171, 54, 41, 133, 194, 243, 25, 27, 49, 252, 78, 248, 240, 254, 120, 169]
+ console.print("{encoding.to_hex(sample49)} {encoding.to_base64(sample49)}")
+ const sample50: Bytes = [215, 130, 104, 208, 235, 175, 186, 33, 216, 3, 209, 164, 99, 88, 197, 159, 119, 231, 137, 109, 172, 53, 16, 141, 7, 225, 158, 80, 228, 76, 129, 226, 182, 174, 232, 246, 101, 65, 202, 5, 127, 8, 18, 22, 164, 148, 22, 25, 193, 160]
+ console.print("{encoding.to_hex(sample50)} {encoding.to_base64(sample50)}")
+ const sample51: Bytes = [179, 239, 81, 137, 212, 103, 110, 166, 109, 207, 221, 30, 150, 95, 120, 202, 151, 154, 16, 216, 170, 48, 38, 102, 40, 129, 54, 149, 30, 11, 53, 111, 208, 33, 246, 232, 224, 21, 221, 37, 162, 140, 14, 210, 62, 177, 211, 99, 71, 188, 125]
+ console.print("{encoding.to_hex(sample51)} {encoding.to_base64(sample51)}")
+ const sample52: Bytes = [177, 74, 4, 160, 245, 236, 46, 173, 101, 27, 110, 54, 233, 58, 36, 12, 38, 232, 33, 132, 126, 37, 162, 253, 45, 9, 26, 225, 95, 28, 107, 56, 22, 177, 21, 95, 234, 38, 200, 222, 150, 55, 91, 90, 34, 198, 64, 129, 163, 73, 4, 199]
+ console.print("{encoding.to_hex(sample52)} {encoding.to_base64(sample52)}")
+ const sample53: Bytes = [199, 209, 176, 31, 122, 229, 57, 6, 64, 190, 9, 26, 209, 42, 182, 83, 118, 205, 125, 24, 58, 102, 134, 134, 185, 204, 68, 106, 138, 55, 91, 233, 236, 93, 197, 195, 45, 179, 90, 224, 63, 152, 193, 53, 117, 173, 51, 10, 192, 136, 58, 90, 0]
+ console.print("{encoding.to_hex(sample53)} {encoding.to_base64(sample53)}")
+ const sample54: Bytes = [153, 125, 139, 198, 116, 204, 9, 23, 255, 236, 45, 101, 208, 112, 119, 70, 122, 206, 248, 4, 255, 146, 124, 197, 78, 232, 194, 213, 94, 127, 245, 207, 94, 166, 227, 18, 46, 67, 160, 233, 171, 206, 21, 239, 193, 189, 190, 44, 169, 251, 36, 252, 75, 162]
+ console.print("{encoding.to_hex(sample54)} {encoding.to_base64(sample54)}")
+ const sample55: Bytes = [122, 170, 166, 20, 5, 93, 236, 143, 241, 69, 41, 133, 29, 59, 52, 90, 19, 75, 168, 27, 202, 97, 5, 190, 200, 134, 80, 112, 106, 186, 17, 171, 22, 76, 134, 81, 63, 91, 14, 199, 243, 196, 100, 109, 43, 127, 161, 180, 93, 79, 240, 157, 96, 33, 64]
+ console.print("{encoding.to_hex(sample55)} {encoding.to_base64(sample55)}")
+ const sample56: Bytes = [253, 53, 18, 239, 31, 140, 40, 108, 5, 215, 104, 48, 75, 144, 143, 221, 187, 102, 112, 87, 128, 10, 130, 184, 10, 93, 52, 187, 113, 102, 18, 32, 1, 142, 86, 31, 44, 53, 37, 2, 169, 206, 170, 191, 97, 234, 254, 142, 114, 10, 25, 232, 32, 87, 10, 106]
+ console.print("{encoding.to_hex(sample56)} {encoding.to_base64(sample56)}")
+ const sample57: Bytes = [203, 161, 104, 139, 184, 231, 110, 38, 189, 174, 78, 109, 80, 233, 108, 214, 61, 235, 105, 200, 59, 29, 157, 188, 216, 184, 139, 163, 54, 242, 221, 181, 50, 99, 87, 214, 107, 251, 117, 240, 153, 75, 40, 128, 226, 64, 170, 98, 198, 24, 250, 161, 138, 42, 40, 182, 29]
+ console.print("{encoding.to_hex(sample57)} {encoding.to_base64(sample57)}")
+ const sample58: Bytes = [166, 149, 37, 9, 152, 253, 152, 176, 82, 28, 32, 7, 21, 104, 55, 5, 227, 50, 131, 17, 211, 83, 64, 186, 22, 206, 103, 226, 146, 227, 8, 59, 191, 52, 47, 214, 222, 83, 205, 84, 87, 247, 251, 112, 148, 41, 99, 99, 91, 7, 73, 185, 28, 54, 132, 104, 127, 219]
+ console.print("{encoding.to_hex(sample58)} {encoding.to_base64(sample58)}")
+ const sample59: Bytes = [156, 14, 11, 110, 223, 92, 5, 115, 109, 137, 4, 133, 200, 70, 196, 229, 55, 13, 114, 252, 131, 35, 159, 209, 178, 136, 128, 54, 25, 85, 51, 63, 113, 187, 165, 152, 189, 34, 106, 59, 76, 45, 236, 93, 121, 188, 244, 120, 54, 97, 240, 204, 248, 107, 63, 194, 133, 196, 64]
+ console.print("{encoding.to_hex(sample59)} {encoding.to_base64(sample59)}")
+ const sample60: Bytes = [132, 112, 46, 176, 208, 132, 240, 32, 218, 70, 2, 113, 38, 128, 50, 84, 140, 15, 196, 191, 218, 180, 129, 137, 227, 165, 173, 255, 174, 144, 160, 220, 152, 87, 133, 171, 72, 120, 168, 78, 61, 33, 80, 58, 181, 246, 15, 37, 73, 63, 247, 63, 189, 45, 169, 250, 62, 38, 77, 56]
+ console.print("{encoding.to_hex(sample60)} {encoding.to_base64(sample60)}")
+ const sample61: Bytes = [141, 102, 26, 24, 172, 112, 2, 60, 215, 242, 43, 86, 83, 246, 147, 188, 100, 56, 128, 43, 41, 26, 95, 21, 241, 172, 80, 10, 123, 143, 254, 126, 85, 109, 196, 94, 152, 161, 68, 62, 149, 94, 3, 143, 229, 216, 148, 35, 27, 195, 96, 201, 15, 25, 36, 222, 241, 251, 226, 19, 96]
+ console.print("{encoding.to_hex(sample61)} {encoding.to_base64(sample61)}")
+ const sample62: Bytes = [252, 161, 158, 165, 97, 250, 150, 108, 173, 186, 133, 132, 224, 107, 16, 38, 84, 172, 112, 136, 166, 249, 166, 30, 231, 174, 155, 42, 234, 31, 112, 66, 76, 145, 221, 246, 65, 188, 172, 176, 57, 131, 242, 209, 66, 23, 217, 130, 117, 192, 118, 170, 239, 254, 5, 66, 153, 60, 236, 253, 127, 18]
+ console.print("{encoding.to_hex(sample62)} {encoding.to_base64(sample62)}")
+ const sample63: Bytes = [202, 32, 114, 196, 140, 66, 155, 42, 161, 112, 88, 239, 34, 41, 135, 193, 148, 202, 72, 250, 212, 242, 211, 99, 70, 42, 57, 26, 246, 65, 127, 123, 222, 129, 211, 103, 91, 138, 169, 137, 218, 135, 0, 242, 108, 125, 38, 44, 105, 254, 242, 92, 252, 49, 159, 57, 174, 51, 117, 21, 158, 1, 199]
+ console.print("{encoding.to_hex(sample63)} {encoding.to_base64(sample63)}")
+ const sample64: Bytes = [95, 185, 213, 107, 250, 132, 12, 208, 183, 225, 97, 26, 100, 98, 127, 19, 49, 43, 254, 52, 169, 104, 244, 35, 173, 148, 19, 91, 142, 206, 45, 37, 14, 197, 227, 195, 179, 90, 178, 135, 57, 223, 25, 172, 31, 64, 241, 28, 218, 85, 26, 91, 96, 201, 25, 7, 19, 118, 188, 254, 120, 71, 118, 169]
+ console.print("{encoding.to_hex(sample64)} {encoding.to_base64(sample64)}")
+ const sample65: Bytes = [198, 39, 83, 91, 175, 230, 174, 219, 234, 48, 59, 158, 102, 41, 218, 18, 38, 204, 56, 96, 229, 144, 200, 39, 76, 243, 223, 145, 254, 203, 229, 163, 59, 217, 54, 227, 206, 178, 2, 117, 106, 163, 71, 73, 225, 172, 28, 249, 231, 84, 92, 247, 84, 179, 9, 88, 162, 117, 113, 237, 122, 84, 184, 70, 210]
+ console.print("{encoding.to_hex(sample65)} {encoding.to_base64(sample65)}")
+ const sample66: Bytes = [108, 43, 32, 117, 172, 68, 5, 16, 46, 143, 154, 53, 225, 222, 189, 149, 124, 199, 242, 160, 52, 50, 25, 7, 79, 30, 245, 30, 197, 1, 168, 42, 52, 108, 200, 206, 247, 151, 238, 44, 185, 175, 173, 178, 16, 253, 169, 26, 92, 31, 149, 130, 132, 100, 138, 109, 107, 197, 32, 148, 15, 70, 29, 73, 132, 77]
+ console.print("{encoding.to_hex(sample66)} {encoding.to_base64(sample66)}")
+ const sample67: Bytes = [190, 208, 31, 195, 117, 253, 84, 14, 37, 129, 84, 222, 45, 64, 29, 64, 85, 106, 84, 5, 115, 58, 61, 155, 204, 171, 153, 1, 108, 104, 158, 47, 128, 102, 151, 233, 56, 59, 205, 117, 30, 11, 45, 56, 77, 210, 62, 159, 152, 194, 97, 164, 96, 55, 53, 229, 72, 199, 207, 54, 215, 184, 209, 15, 224, 159, 249]
+ console.print("{encoding.to_hex(sample67)} {encoding.to_base64(sample67)}")
+ const sample68: Bytes = [117, 62, 143, 41, 115, 139, 155, 33, 214, 35, 132, 219, 132, 109, 194, 211, 234, 15, 44, 57, 69, 126, 99, 175, 17, 222, 112, 58, 71, 121, 145, 254, 23, 195, 66, 221, 221, 220, 61, 182, 196, 121, 4, 208, 206, 126, 233, 221, 24, 49, 156, 240, 38, 27, 215, 203, 127, 145, 121, 188, 42, 135, 26, 232, 50, 110, 3, 144]
+ console.print("{encoding.to_hex(sample68)} {encoding.to_base64(sample68)}")
+ const sample69: Bytes = [43, 46, 57, 83, 2, 233, 52, 92, 17, 48, 160, 239, 231, 231, 121, 251, 41, 52, 39, 116, 212, 232, 219, 72, 181, 165, 255, 46, 38, 57, 191, 227, 50, 244, 165, 154, 104, 35, 33, 130, 142, 193, 191, 58, 57, 243, 108, 229, 186, 83, 227, 217, 49, 202, 51, 219, 23, 14, 12, 71, 216, 139, 136, 228, 248, 82, 236, 119, 3]
+ console.print("{encoding.to_hex(sample69)} {encoding.to_base64(sample69)}")
+end
+--- run
+--- prints
+ 
+b9 uQ==
+f0f6 8PY=
+91d574 kdV0
+e402d184 5ALRhA==
+797105979a eXEFl5o=
+ab489e0b7081 q0ieC3CB
+0a4e0eede99772 Ck4O7emXcg==
+9eb984d72cb2fdd8 nrmE1yyy/dg=
+589616902a03bf78fa WJYWkCoDv3j6
+4f9e9ba2ebe82154f606 T56bouvoIVT2Bg==
+e3fb07f33ee828ff0b4976 4/sH8z7oKP8LSXY=
+cfbd1016cca3f42474a3332f z70QFsyj9CR0ozMv
+3e7c04c9173a18c94e827a5b05 PnwEyRc6GMlOgnpbBQ==
+7a7d3b354b89c6d013cfedeeeb85 en07NUuJxtATz+3u64U=
+131e0f65da82c4346e3ad437913be9 Ex4PZdqCxDRuOtQ3kTvp
+de48cc794043cedd73ca5eb9fd59d06a 3kjMeUBDzt1zyl65/VnQag==
+da0bf99b973f279cff7bf16be244fb2836 2gv5m5c/J5z/e/Fr4kT7KDY=
+a01dec29fe1aab5733bace90c8217261e86b oB3sKf4aq1czus6QyCFyYehr
+060071aaca681c890bc51d4b7169890e6ff1f6 BgBxqspoHIkLxR1LcWmJDm/x9g==
+b245eb5837610b2fbf92314f135f3c75b068df2e skXrWDdhCy+/kjFPE188dbBo3y4=
+5d2dec28104d4e5069d515b53aced1843ec463b5e1 XS3sKBBNTlBp1RW1Os7RhD7EY7Xh
+bfdd08b062296cc4d21c6cd3ae16cfb20a4bd578a455 v90IsGIpbMTSHGzTrhbPsgpL1XikVQ==
+cf1cc015cce5124900556396d20d1a3c0040a0289ae44b zxzAFczlEkkAVWOW0g0aPABAoCia5Es=
+db90d12a4b1598869be3a12685c19df40b3f3aabcd8be694 25DRKksVmIab46EmhcGd9As/OqvNi+aU
+6f8b07f202652ad64f72acd1378805a256bfd694ba6d506714 b4sH8gJlKtZPcqzRN4gFola/1pS6bVBnFA==
+2a8e000a328963363dfefcb70b012181d63ca8d6f7c079679c51 Ko4ACjKJYzY9/vy3CwEhgdY8qNb3wHlnnFE=
+725d58c6b4254b0e6849d32e8794dbaca6ca64ab7feb0c09b30be0 cl1YxrQlSw5oSdMuh5TbrKbKZKt/6wwJswvg
+d0d12d487a7d095816578670b8f812fe427da1f0d7beab7c95d305d0 0NEtSHp9CVgWV4ZwuPgS/kJ9ofDXvqt8ldMF0A==
+0168dd4d036d450e316778cc8c07eb1da49ea0aa7e7914904b83a5b33d AWjdTQNtRQ4xZ3jMjAfrHaSeoKp+eRSQS4Olsz0=
+7e29fe1a997d89cb4f921eb2c3076fb428a4acbbdb9c7e39612f43db5f41 fin+Gpl9ictPkh6ywwdvtCikrLvbnH45YS9D219B
+66516fec7f6848d993113174bf96771c35072c33504b11c6dfb99c76525baf ZlFv7H9oSNmTETF0v5Z3HDUHLDNQSxHG37mcdlJbrw==
+b2cad6799ad14eb137d6c3fbb648c17cdadf5c64de21c0d334057ceda1b7eb22 ssrWeZrRTrE31sP7tkjBfNrfXGTeIcDTNAV87aG36yI=
+5d912830bdad8f1f6adf378bde79a525d8e97cbd8db8a1e32d7dad047f2ce199b5 XZEoML2tjx9q3zeL3nmlJdjpfL2NuKHjLX2tBH8s4Zm1
+51be2cc5affc404f31becd976013aa948151b09e9d47dbdec300899d91e4bcff9aaa Ub4sxa/8QE8xvs2XYBOqlIFRsJ6dR9vewwCJnZHkvP+aqg==
+a1981bee54fdb5d56c0b21acf20b8813f9fabac27c99cfa1c289aa8a6f2567b29d5935 oZgb7lT9tdVsCyGs8guIE/n6usJ8mc+hwomqim8lZ7KdWTU=
+06d594fabfbe6565d451c69c289efa62e41f9c7ce11fc41d3caa246166c2e4e439ef3f0c BtWU+r++ZWXUUcacKJ76YuQfnHzhH8QdPKokYWbC5OQ57z8M
+2fb2b28d3af8862f7cde6f4fff18149109570050335fc6c944ba364f2a0524131a04edc405 L7KyjTr4hi983m9P/xgUkQlXAFAzX8bJRLo2TyoFJBMaBO3EBQ==
+e2bf00e76f3f3b6f10c88a205602988a28b806011b656b447bdceb80e1c190ea9c025a79a3e4 4r8A528/O28QyIogVgKYiii4BgEbZWtEe9zrgOHBkOqcAlp5o+Q=
+838444c13437fceed654ba7eca542d88be56f5e51e9dbb5ff6b0e1e91a71019082ac7efb33ba11 g4REwTQ3/O7WVLp+ylQtiL5W9eUenbtf9rDh6RpxAZCCrH77M7oR
+e7b042916e24731ff5f74bad0444229830ef9d16a6fe946a6ba139b2700a797e0ad98a65626fbdaa 57BCkW4kcx/190utBEQimDDvnRam/pRqa6E5snAKeX4K2YplYm+9qg==
+e04c7fe15b5090b25c623fd7a9f0afbfd0b7a05ae625e5f62f936a4e3e8b6821eb1c3b7b029dd94709 4Ex/4VtQkLJcYj/XqfCvv9C3oFrmJeX2L5NqTj6LaCHrHDt7Ap3ZRwk=
+f81b319ac6df8e0c49b7649d2ea532d614874fe1a6dfe2ced8baa6d9c85b9670fb67609cba8beafc2bc5 +BsxmsbfjgxJt2SdLqUy1hSHT+Gm3+LO2Lqm2chblnD7Z2Ccuovq/CvF
+7b9c99ed2bf488b1f01c93eac2d6295dee3d1bb36be77f250f505d40ffd98b880c3a27112b1abe513de040 e5yZ7Sv0iLHwHJPqwtYpXe49G7Nr538lD1BdQP/Zi4gMOicRKxq+UT3gQA==
+e94c92290f10c28c979299d4d0ee2d9c0ecf5cf4f10fc7ec2b06155311c4017826ec07b888740dfbdd5a4a2e 6UySKQ8QwoyXkpnU0O4tnA7PXPTxD8fsKwYVUxHEAXgm7Ae4iHQN+91aSi4=
+b6f9d6fdb437102ad68c1db1791f20dd446669b5b5b971f8d2f6ef2e26c284d7980772432c27d06ca466790db1 tvnW/bQ3ECrWjB2xeR8g3URmabW1uXH40vbvLibChNeYB3JDLCfQbKRmeQ2x
+6f861d465a7a1b878ebe587d0dfa8c1b80edb5d9f5b95db6fdfe7d42e5fb14deb6874f4fe23961468ef351de15ba b4YdRlp6G4eOvlh9DfqMG4Dttdn1uV22/f59QuX7FN62h09P4jlhRo7zUd4Vug==
+443cff31e31490bb5a5ff745fad679effe2362f30812aee5a5e67c21a8308776cc5e20981582747def55bbc171415f RDz/MeMUkLtaX/dF+tZ57/4jYvMIEq7lpeZ8Iagwh3bMXiCYFYJ0fe9Vu8FxQV8=
+33eac375690e3f738a7ceb9276c89ba77b94e1b231917a7c558430d7134023b9553a2c1830c912c8e9948665b59f4209 M+rDdWkOP3OKfOuSdsibp3uU4bIxkXp8VYQw1xNAI7lVOiwYMMkSyOmUhmW1n0IJ
+0e70aa7829bbe8863b24aa0be1a4e11cf290944e06f8d6f7c5edbd1b1600b0b8bfab362985c2f3191b31fc4ef8f0fe78a9 DnCqeCm76IY7JKoL4aThHPKQlE4G+Nb3xe29GxYAsLi/qzYphcLzGRsx/E748P54qQ==
+d78268d0ebafba21d803d1a46358c59f77e7896dac35108d07e19e50e44c81e2b6aee8f66541ca057f081216a4941619c1a0 14Jo0OuvuiHYA9GkY1jFn3fniW2sNRCNB+GeUORMgeK2ruj2ZUHKBX8IEhaklBYZwaA=
+b3ef5189d4676ea66dcfdd1e965f78ca979a10d8aa302666288136951e0b356fd021f6e8e015dd25a28c0ed23eb1d36347bc7d s+9RidRnbqZtz90ell94ypeaENiqMCZmKIE2lR4LNW/QIfbo4BXdJaKMDtI+sdNjR7x9
+b14a04a0f5ec2ead651b6e36e93a240c26e821847e25a2fd2d091ae15f1c6b3816b1155fea26c8de96375b5a22c64081a34904c7 sUoEoPXsLq1lG2426TokDCboIYR+JaL9LQka4V8cazgWsRVf6ibI3pY3W1oixkCBo0kExw==
+c7d1b01f7ae5390640be091ad12ab65376cd7d183a668686b9cc446a8a375be9ec5dc5c32db35ae03f98c13575ad330ac0883a5a00 x9GwH3rlOQZAvgka0Sq2U3bNfRg6ZoaGucxEaoo3W+nsXcXDLbNa4D+YwTV1rTMKwIg6WgA=
+997d8bc674cc0917ffec2d65d07077467acef804ff927cc54ee8c2d55e7ff5cf5ea6e3122e43a0e9abce15efc1bdbe2ca9fb24fc4ba2 mX2LxnTMCRf/7C1l0HB3RnrO+AT/knzFTujC1V5/9c9epuMSLkOg6avOFe/Bvb4sqfsk/Eui
+7aaaa614055dec8ff14529851d3b345a134ba81bca6105bec88650706aba11ab164c86513f5b0ec7f3c4646d2b7fa1b45d4ff09d602140 eqqmFAVd7I/xRSmFHTs0WhNLqBvKYQW+yIZQcGq6EasWTIZRP1sOx/PEZG0rf6G0XU/wnWAhQA==
+fd3512ef1f8c286c05d768304b908fddbb667057800a82b80a5d34bb71661220018e561f2c352502a9ceaabf61eafe8e720a19e820570a6a /TUS7x+MKGwF12gwS5CP3btmcFeACoK4Cl00u3FmEiABjlYfLDUlAqnOqr9h6v6OcgoZ6CBXCmo=
+cba1688bb8e76e26bdae4e6d50e96cd63deb69c83b1d9dbcd8b88ba336f2ddb5326357d66bfb75f0994b2880e240aa62c618faa18a2a28b61d y6Foi7jnbia9rk5tUOls1j3racg7HZ282LiLozby3bUyY1fWa/t18JlLKIDiQKpixhj6oYoqKLYd
+a695250998fd98b0521c200715683705e3328311d35340ba16ce67e292e3083bbf342fd6de53cd5457f7fb70942963635b0749b91c3684687fdb ppUlCZj9mLBSHCAHFWg3BeMygxHTU0C6Fs5n4pLjCDu/NC/W3lPNVFf3+3CUKWNjWwdJuRw2hGh/2w==
+9c0e0b6edf5c05736d890485c846c4e5370d72fc83239fd1b28880361955333f71bba598bd226a3b4c2dec5d79bcf4783661f0ccf86b3fc285c440 nA4Lbt9cBXNtiQSFyEbE5TcNcvyDI5/RsoiANhlVMz9xu6WYvSJqO0wt7F15vPR4NmHwzPhrP8KFxEA=
+84702eb0d084f020da460271268032548c0fc4bfdab48189e3a5adffae90a0dc985785ab4878a84e3d21503ab5f60f25493ff73fbd2da9fa3e264d38 hHAusNCE8CDaRgJxJoAyVIwPxL/atIGJ46Wt/66QoNyYV4WrSHioTj0hUDq19g8lST/3P70tqfo+Jk04
+8d661a18ac70023cd7f22b5653f693bc6438802b291a5f15f1ac500a7b8ffe7e556dc45e98a1443e955e038fe5d894231bc360c90f1924def1fbe21360 jWYaGKxwAjzX8itWU/aTvGQ4gCspGl8V8axQCnuP/n5VbcRemKFEPpVeA4/l2JQjG8NgyQ8ZJN7x++ITYA==
+fca19ea561fa966cadba8584e06b102654ac7088a6f9a61ee7ae9b2aea1f70424c91ddf641bcacb03983f2d14217d98275c076aaeffe0542993cecfd7f12 /KGepWH6lmytuoWE4GsQJlSscIim+aYe566bKuofcEJMkd32QbyssDmD8tFCF9mCdcB2qu/+BUKZPOz9fxI=
+ca2072c48c429b2aa17058ef222987c194ca48fad4f2d363462a391af6417f7bde81d3675b8aa989da8700f26c7d262c69fef25cfc319f39ae3375159e01c7 yiByxIxCmyqhcFjvIimHwZTKSPrU8tNjRio5GvZBf3vegdNnW4qpidqHAPJsfSYsaf7yXPwxnzmuM3UVngHH
+5fb9d56bfa840cd0b7e1611a64627f13312bfe34a968f423ad94135b8ece2d250ec5e3c3b35ab28739df19ac1f40f11cda551a5b60c919071376bcfe784776a9 X7nVa/qEDNC34WEaZGJ/EzEr/jSpaPQjrZQTW47OLSUOxePDs1qyhznfGawfQPEc2lUaW2DJGQcTdrz+eEd2qQ==
+c627535bafe6aedbea303b9e6629da1226cc3860e590c8274cf3df91fecbe5a33bd936e3ceb202756aa34749e1ac1cf9e7545cf754b30958a27571ed7a54b846d2 xidTW6/mrtvqMDueZinaEibMOGDlkMgnTPPfkf7L5aM72TbjzrICdWqjR0nhrBz551Rc91SzCViidXHtelS4RtI=
+6c2b2075ac4405102e8f9a35e1debd957cc7f2a0343219074f1ef51ec501a82a346cc8cef797ee2cb9afadb210fda91a5c1f958284648a6d6bc520940f461d49844d bCsgdaxEBRAuj5o14d69lXzH8qA0MhkHTx71HsUBqCo0bMjO95fuLLmvrbIQ/akaXB+VgoRkim1rxSCUD0YdSYRN
+bed01fc375fd540e258154de2d401d40556a5405733a3d9bccab99016c689e2f806697e9383bcd751e0b2d384dd23e9f98c261a4603735e548c7cf36d7b8d10fe09ff9 vtAfw3X9VA4lgVTeLUAdQFVqVAVzOj2bzKuZAWxoni+AZpfpODvNdR4LLThN0j6fmMJhpGA3NeVIx88217jRD+Cf+Q==
+753e8f29738b9b21d62384db846dc2d3ea0f2c39457e63af11de703a477991fe17c342dddddc3db6c47904d0ce7ee9dd18319cf0261bd7cb7f9179bc2a871ae8326e0390 dT6PKXOLmyHWI4TbhG3C0+oPLDlFfmOvEd5wOkd5kf4Xw0Ld3dw9tsR5BNDOfundGDGc8CYb18t/kXm8Koca6DJuA5A=
+2b2e395302e9345c1130a0efe7e779fb29342774d4e8db48b5a5ff2e2639bfe332f4a59a682321828ec1bf3a39f36ce5ba53e3d931ca33db170e0c47d88b88e4f852ec7703 Ky45UwLpNFwRMKDv5+d5+yk0J3TU6NtItaX/LiY5v+My9KWaaCMhgo7Bvzo582zlulPj2THKM9sXDgxH2IuI5PhS7HcD
+=== encoding: there and back
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ console.print("{encoding.from_hex("") else [0, 0]} {encoding.from_base64("") else [0, 0]}")
+ console.print("{encoding.from_hex("F3") else [0, 0]} {encoding.from_base64("8w==") else [0, 0]}")
+ console.print("{encoding.from_hex("3FCE") else [0, 0]} {encoding.from_base64("P84=") else [0, 0]}")
+ console.print("{encoding.from_hex("086889") else [0, 0]} {encoding.from_base64("CGiJ") else [0, 0]}")
+ console.print("{encoding.from_hex("674B28D5") else [0, 0]} {encoding.from_base64("Z0so1Q==") else [0, 0]}")
+ console.print("{encoding.from_hex("E1650C2ACE") else [0, 0]} {encoding.from_base64("4WUMKs4=") else [0, 0]}")
+ console.print("{encoding.from_hex("022059351787") else [0, 0]} {encoding.from_base64("AiBZNReH") else [0, 0]}")
+ console.print("{encoding.from_hex("70642D0FEACB6D") else [0, 0]} {encoding.from_base64("cGQtD+rLbQ==") else [0, 0]}")
+ console.print("{encoding.from_hex("9746DAB79DBAF95B") else [0, 0]} {encoding.from_base64("l0bat526+Vs=") else [0, 0]}")
+ console.print("{encoding.from_hex("190076EE526D701C8F") else [0, 0]} {encoding.from_base64("GQB27lJtcByP") else [0, 0]}")
+ console.print("{encoding.from_hex("6F7D0F9B39509872797C") else [0, 0]} {encoding.from_base64("b30PmzlQmHJ5fA==") else [0, 0]}")
+ console.print("{encoding.from_hex("4C84D9E399BE578C4F5B98") else [0, 0]} {encoding.from_base64("TITZ45m+V4xPW5g=") else [0, 0]}")
+ console.print("{encoding.from_hex("16411B383D1C56AA80D8F216") else [0, 0]} {encoding.from_base64("FkEbOD0cVqqA2PIW") else [0, 0]}")
+ console.print("{encoding.from_hex("FCA2131BA04837A89D41C8C6BF") else [0, 0]} {encoding.from_base64("/KITG6BIN6idQcjGvw==") else [0, 0]}")
+ console.print("{encoding.from_hex("45A6D504049E57C35F75F38EE52A") else [0, 0]} {encoding.from_base64("RabVBASeV8NfdfOO5So=") else [0, 0]}")
+ console.print("{encoding.from_hex("A298820CD9B9353FF0B8F931172E0B") else [0, 0]} {encoding.from_base64("opiCDNm5NT/wuPkxFy4L") else [0, 0]}")
+ console.print("{encoding.from_hex("3FD0C13AC4524E96B33E6A00AB734CC5") else [0, 0]} {encoding.from_base64("P9DBOsRSTpazPmoAq3NMxQ==") else [0, 0]}")
+ console.print("{encoding.from_hex("2B69D74703919FD345F10DA08DD9E9A946") else [0, 0]} {encoding.from_base64("K2nXRwORn9NF8Q2gjdnpqUY=") else [0, 0]}")
+ console.print("{encoding.from_hex("686AAC8458F8115F04ABA9546894CB8F9E07") else [0, 0]} {encoding.from_base64("aGqshFj4EV8Eq6lUaJTLj54H") else [0, 0]}")
+ console.print("{encoding.from_hex("D78EE0B60E1FB3DC80C30B56F525EAD5134BC7") else [0, 0]} {encoding.from_base64("147gtg4fs9yAwwtW9SXq1RNLxw==") else [0, 0]}")
+ console.print("{encoding.from_hex("E1EDE4EB0CBDC78C0443696ADC0CC579E1200EA6") else [0, 0]} {encoding.from_base64("4e3k6wy9x4wEQ2lq3AzFeeEgDqY=") else [0, 0]}")
+ console.print("{encoding.from_hex("4A77C4927D8A55DE1D9C201FC1DEF28E5DF6FDDCA5") else [0, 0]} {encoding.from_base64("SnfEkn2KVd4dnCAfwd7yjl32/dyl") else [0, 0]}")
+ console.print("{encoding.from_hex("D9A030B8E8DF42BA8B2737012D5B1AF6FB080D3FBEE8") else [0, 0]} {encoding.from_base64("2aAwuOjfQrqLJzcBLVsa9vsIDT++6A==") else [0, 0]}")
+ console.print("{encoding.from_hex("410452307AEE741644E72DC16FD9585125C3E10F0CCD13") else [0, 0]} {encoding.from_base64("QQRSMHrudBZE5y3Bb9lYUSXD4Q8MzRM=") else [0, 0]}")
+ console.print("{encoding.from_hex("F667A76AF2FFD2CC77591670EC1F0DA68542456FF34F6A1C") else [0, 0]} {encoding.from_base64("9menavL/0sx3WRZw7B8NpoVCRW/zT2oc") else [0, 0]}")
+ console.print("{encoding.from_hex("B47985F93F9BDDD47EEE57EE933C3B48C179846D4BC9B0D7BD") else [0, 0]} {encoding.from_base64("tHmF+T+b3dR+7lfukzw7SMF5hG1LybDXvQ==") else [0, 0]}")
+ console.print("{encoding.from_hex("558DB329B91804E01A7F394CF4F309B0944BB6C4E7E12EF93D52") else [0, 0]} {encoding.from_base64("VY2zKbkYBOAafzlM9PMJsJRLtsTn4S75PVI=") else [0, 0]}")
+ console.print("{encoding.from_hex("E870E209E2A41F190836DF5B1C53DE1B8D793EF845E0D0ACA8AB56") else [0, 0]} {encoding.from_base64("6HDiCeKkHxkINt9bHFPeG415PvhF4NCsqKtW") else [0, 0]}")
+ console.print("{encoding.from_hex("07DD86A55EC341DEE68317D04A6422AEE7ED9748BBAA951B037AB21D") else [0, 0]} {encoding.from_base64("B92GpV7DQd7mgxfQSmQiruftl0i7qpUbA3qyHQ==") else [0, 0]}")
+ console.print("{encoding.from_hex("2B8D2C054918F249AB3AC28E2BFDC752C0242BBD4E2D519512C750C929") else [0, 0]} {encoding.from_base64("K40sBUkY8kmrOsKOK/3HUsAkK71OLVGVEsdQySk=") else [0, 0]}")
+ console.print("{encoding.from_hex("E1A78D58FE3B9C01203ECFA1E350DBBFF2646757A990B6730C59EE2B158C") else [0, 0]} {encoding.from_base64("4aeNWP47nAEgPs+h41Dbv/JkZ1epkLZzDFnuKxWM") else [0, 0]}")
+ console.print("{encoding.from_hex("4FD7411566DB4594C8E24F89D74ED532BE3C29E59A68CC36980E974BADC4FF") else [0, 0]} {encoding.from_base64("T9dBFWbbRZTI4k+J107VMr48KeWaaMw2mA6XS63E/w==") else [0, 0]}")
+ console.print("{encoding.from_hex("A8C80C9BE7F65D51791A9FCF11CC74B3C73928B1373D6CEC3E2338A3E7223CDB") else [0, 0]} {encoding.from_base64("qMgMm+f2XVF5Gp/PEcx0s8c5KLE3PWzsPiM4o+ciPNs=") else [0, 0]}")
+ console.print("{encoding.from_hex("02F984481AF8A9A20F4FFBF3CE2BBB2DDD32FB953336EA89595AECE3D058ACDCAF") else [0, 0]} {encoding.from_base64("AvmESBr4qaIPT/vzziu7Ld0y+5UzNuqJWVrs49BYrNyv") else [0, 0]}")
+ console.print("{encoding.from_hex("C8CB0537ACC6342A5B830FEB5F326D59EFC20761CC7A48655569F1839F32549B8DAF") else [0, 0]} {encoding.from_base64("yMsFN6zGNCpbgw/rXzJtWe/CB2HMekhlVWnxg58yVJuNrw==") else [0, 0]}")
+ console.print("{encoding.from_hex("EA99E5E8364CFDECD25BE2D714B5238C06548A082CF3193C1390E614AFEC6D08DC153B") else [0, 0]} {encoding.from_base64("6pnl6DZM/ezSW+LXFLUjjAZUiggs8xk8E5DmFK/sbQjcFTs=") else [0, 0]}")
+ console.print("{encoding.from_hex("90F7A5459FDDCC6379C3B36858FF343BDAE99115E65BE9D8CDD34FF336870B6B9329480A") else [0, 0]} {encoding.from_base64("kPelRZ/dzGN5w7NoWP80O9rpkRXmW+nYzdNP8zaHC2uTKUgK") else [0, 0]}")
+ console.print("{encoding.from_hex("F24077EB99FB39538E9A8E2816F03469D9E096AA5A27F3501011923076B7457B4CEFFB1D8A") else [0, 0]} {encoding.from_base64("8kB365n7OVOOmo4oFvA0adnglqpaJ/NQEBGSMHa3RXtM7/sdig==") else [0, 0]}")
+ console.print("{encoding.from_hex("EEFA882BC2C89005C61A1169D6DEBB591209828C95F29CC8F25F0CA6F532EF2B679CFAD753F4") else [0, 0]} {encoding.from_base64("7vqIK8LIkAXGGhFp1t67WRIJgoyV8pzI8l8MpvUy7ytnnPrXU/Q=") else [0, 0]}")
+ console.print("{encoding.from_hex("542376028FBB7784094643966495837C8892BCD4EE7B187B745E06C962338FA89948CCE2BCF7C2") else [0, 0]} {encoding.from_base64("VCN2Ao+7d4QJRkOWZJWDfIiSvNTuexh7dF4GyWIzj6iZSMzivPfC") else [0, 0]}")
+ console.print("{encoding.from_hex("0DA7A7A3CA6F38C69B29621B56C59EC28D2CFDEE0EAAEFAC0F31EF2FAAE9AA9B358E75256F2AB216") else [0, 0]} {encoding.from_base64("Daeno8pvOMabKWIbVsWewo0s/e4Oqu+sDzHvL6rpqps1jnUlbyqyFg==") else [0, 0]}")
+ console.print("{encoding.from_hex("575F2469FD1FF60A4DD9AE80DF379440B56EAD714A6D01C992ECB66AEDE213396985B9F263B3DF5C6E") else [0, 0]} {encoding.from_base64("V18kaf0f9gpN2a6A3zeUQLVurXFKbQHJkuy2au3iEzlphbnyY7PfXG4=") else [0, 0]}")
+ console.print("{encoding.from_hex("A7A60247170086B91421FAD8B9BA291041DD1A4220D12C26271487D23290C5ECC10A42A8A4A485C5B4B7") else [0, 0]} {encoding.from_base64("p6YCRxcAhrkUIfrYubopEEHdGkIg0SwmJxSH0jKQxezBCkKopKSFxbS3") else [0, 0]}")
+ console.print("{encoding.from_hex("204C48C072E29BA20E43DF9079F475C5C23E274F05B5B66073989AA54C78C6B98DF7EDFAE0B6B344A9D8E3") else [0, 0]} {encoding.from_base64("IExIwHLim6IOQ9+QefR1xcI+J08FtbZgc5iapUx4xrmN9+364LazRKnY4w==") else [0, 0]}")
+ console.print("{encoding.from_hex("7C479A09982CFA9CEEF8F2C2F3ED8E69DFFA78EB33132259C47828A65F41B66620B5181F68944954B8069C26") else [0, 0]} {encoding.from_base64("fEeaCZgs+pzu+PLC8+2Oad/6eOszEyJZxHgopl9BtmYgtRgfaJRJVLgGnCY=") else [0, 0]}")
+ console.print("{encoding.from_hex("E97AA0AE18BEEDFEE5F7A18F91C65FC890D4EF6A6BAE202F7CEFC3F021992E4E5C14BA60982067A7EECC8238CF") else [0, 0]} {encoding.from_base64("6Xqgrhi+7f7l96GPkcZfyJDU72prriAvfO/D8CGZLk5cFLpgmCBnp+7MgjjP") else [0, 0]}")
+ console.print("{encoding.from_hex("D1D346482E1A275556436D8EB8879611BEEDD918ACDD140DF63F26C31ADBEDA04DA04A3F6B3E51EB6DECCD518952") else [0, 0]} {encoding.from_base64("0dNGSC4aJ1VWQ22OuIeWEb7t2Ris3RQN9j8mwxrb7aBNoEo/az5R623szVGJUg==") else [0, 0]}")
+ console.print("{encoding.from_hex("348C3C8D4D3D1FFDCA44443B108EDB731426ABB9E7104420E89012DE5668975097A15BE1327074ADE679E65875E430") else [0, 0]} {encoding.from_base64("NIw8jU09H/3KREQ7EI7bcxQmq7nnEEQg6JAS3lZol1CXoVvhMnB0reZ55lh15DA=") else [0, 0]}")
+ console.print("{encoding.from_hex("CF544C8F2B5E44C115ABBD54D1C73033FD102BEECAD4F9055D889C139724A982E2A98D80723D2931BF34AAD91219DEC0") else [0, 0]} {encoding.from_base64("z1RMjyteRMEVq71U0ccwM/0QK+7K1PkFXYicE5ckqYLiqY2Acj0pMb80qtkSGd7A") else [0, 0]}")
+ console.print("{encoding.from_hex("E5EDEE65FF959B7D0770EB2FB8E6F970DF7719DE2748A9B94FB98D8EE9FFE94DDF72A39BD1BBDFAF6E20CDF7BDEAB9448C") else [0, 0]} {encoding.from_base64("5e3uZf+Vm30HcOsvuOb5cN93Gd4nSKm5T7mNjun/6U3fcqOb0bvfr24gzfe96rlEjA==") else [0, 0]}")
+end
+--- run
+--- prints
+[] []
+[243] [243]
+[63, 206] [63, 206]
+[8, 104, 137] [8, 104, 137]
+[103, 75, 40, 213] [103, 75, 40, 213]
+[225, 101, 12, 42, 206] [225, 101, 12, 42, 206]
+[2, 32, 89, 53, 23, 135] [2, 32, 89, 53, 23, 135]
+[112, 100, 45, 15, 234, 203, 109] [112, 100, 45, 15, 234, 203, 109]
+[151, 70, 218, 183, 157, 186, 249, 91] [151, 70, 218, 183, 157, 186, 249, 91]
+[25, 0, 118, 238, 82, 109, 112, 28, 143] [25, 0, 118, 238, 82, 109, 112, 28, 143]
+[111, 125, 15, 155, 57, 80, 152, 114, 121, 124] [111, 125, 15, 155, 57, 80, 152, 114, 121, 124]
+[76, 132, 217, 227, 153, 190, 87, 140, 79, 91, 152] [76, 132, 217, 227, 153, 190, 87, 140, 79, 91, 152]
+[22, 65, 27, 56, 61, 28, 86, 170, 128, 216, 242, 22] [22, 65, 27, 56, 61, 28, 86, 170, 128, 216, 242, 22]
+[252, 162, 19, 27, 160, 72, 55, 168, 157, 65, 200, 198, 191] [252, 162, 19, 27, 160, 72, 55, 168, 157, 65, 200, 198, 191]
+[69, 166, 213, 4, 4, 158, 87, 195, 95, 117, 243, 142, 229, 42] [69, 166, 213, 4, 4, 158, 87, 195, 95, 117, 243, 142, 229, 42]
+[162, 152, 130, 12, 217, 185, 53, 63, 240, 184, 249, 49, 23, 46, 11] [162, 152, 130, 12, 217, 185, 53, 63, 240, 184, 249, 49, 23, 46, 11]
+[63, 208, 193, 58, 196, 82, 78, 150, 179, 62, 106, 0, 171, 115, 76, 197] [63, 208, 193, 58, 196, 82, 78, 150, 179, 62, 106, 0, 171, 115, 76, 197]
+[43, 105, 215, 71, 3, 145, 159, 211, 69, 241, 13, 160, 141, 217, 233, 169, 70] [43, 105, 215, 71, 3, 145, 159, 211, 69, 241, 13, 160, 141, 217, 233, 169, 70]
+[104, 106, 172, 132, 88, 248, 17, 95, 4, 171, 169, 84, 104, 148, 203, 143, 158, 7] [104, 106, 172, 132, 88, 248, 17, 95, 4, 171, 169, 84, 104, 148, 203, 143, 158, 7]
+[215, 142, 224, 182, 14, 31, 179, 220, 128, 195, 11, 86, 245, 37, 234, 213, 19, 75, 199] [215, 142, 224, 182, 14, 31, 179, 220, 128, 195, 11, 86, 245, 37, 234, 213, 19, 75, 199]
+[225, 237, 228, 235, 12, 189, 199, 140, 4, 67, 105, 106, 220, 12, 197, 121, 225, 32, 14, 166] [225, 237, 228, 235, 12, 189, 199, 140, 4, 67, 105, 106, 220, 12, 197, 121, 225, 32, 14, 166]
+[74, 119, 196, 146, 125, 138, 85, 222, 29, 156, 32, 31, 193, 222, 242, 142, 93, 246, 253, 220, 165] [74, 119, 196, 146, 125, 138, 85, 222, 29, 156, 32, 31, 193, 222, 242, 142, 93, 246, 253, 220, 165]
+[217, 160, 48, 184, 232, 223, 66, 186, 139, 39, 55, 1, 45, 91, 26, 246, 251, 8, 13, 63, 190, 232] [217, 160, 48, 184, 232, 223, 66, 186, 139, 39, 55, 1, 45, 91, 26, 246, 251, 8, 13, 63, 190, 232]
+[65, 4, 82, 48, 122, 238, 116, 22, 68, 231, 45, 193, 111, 217, 88, 81, 37, 195, 225, 15, 12, 205, 19] [65, 4, 82, 48, 122, 238, 116, 22, 68, 231, 45, 193, 111, 217, 88, 81, 37, 195, 225, 15, 12, 205, 19]
+[246, 103, 167, 106, 242, 255, 210, 204, 119, 89, 22, 112, 236, 31, 13, 166, 133, 66, 69, 111, 243, 79, 106, 28] [246, 103, 167, 106, 242, 255, 210, 204, 119, 89, 22, 112, 236, 31, 13, 166, 133, 66, 69, 111, 243, 79, 106, 28]
+[180, 121, 133, 249, 63, 155, 221, 212, 126, 238, 87, 238, 147, 60, 59, 72, 193, 121, 132, 109, 75, 201, 176, 215, 189] [180, 121, 133, 249, 63, 155, 221, 212, 126, 238, 87, 238, 147, 60, 59, 72, 193, 121, 132, 109, 75, 201, 176, 215, 189]
+[85, 141, 179, 41, 185, 24, 4, 224, 26, 127, 57, 76, 244, 243, 9, 176, 148, 75, 182, 196, 231, 225, 46, 249, 61, 82] [85, 141, 179, 41, 185, 24, 4, 224, 26, 127, 57, 76, 244, 243, 9, 176, 148, 75, 182, 196, 231, 225, 46, 249, 61, 82]
+[232, 112, 226, 9, 226, 164, 31, 25, 8, 54, 223, 91, 28, 83, 222, 27, 141, 121, 62, 248, 69, 224, 208, 172, 168, 171, 86] [232, 112, 226, 9, 226, 164, 31, 25, 8, 54, 223, 91, 28, 83, 222, 27, 141, 121, 62, 248, 69, 224, 208, 172, 168, 171, 86]
+[7, 221, 134, 165, 94, 195, 65, 222, 230, 131, 23, 208, 74, 100, 34, 174, 231, 237, 151, 72, 187, 170, 149, 27, 3, 122, 178, 29] [7, 221, 134, 165, 94, 195, 65, 222, 230, 131, 23, 208, 74, 100, 34, 174, 231, 237, 151, 72, 187, 170, 149, 27, 3, 122, 178, 29]
+[43, 141, 44, 5, 73, 24, 242, 73, 171, 58, 194, 142, 43, 253, 199, 82, 192, 36, 43, 189, 78, 45, 81, 149, 18, 199, 80, 201, 41] [43, 141, 44, 5, 73, 24, 242, 73, 171, 58, 194, 142, 43, 253, 199, 82, 192, 36, 43, 189, 78, 45, 81, 149, 18, 199, 80, 201, 41]
+[225, 167, 141, 88, 254, 59, 156, 1, 32, 62, 207, 161, 227, 80, 219, 191, 242, 100, 103, 87, 169, 144, 182, 115, 12, 89, 238, 43, 21, 140] [225, 167, 141, 88, 254, 59, 156, 1, 32, 62, 207, 161, 227, 80, 219, 191, 242, 100, 103, 87, 169, 144, 182, 115, 12, 89, 238, 43, 21, 140]
+[79, 215, 65, 21, 102, 219, 69, 148, 200, 226, 79, 137, 215, 78, 213, 50, 190, 60, 41, 229, 154, 104, 204, 54, 152, 14, 151, 75, 173, 196, 255] [79, 215, 65, 21, 102, 219, 69, 148, 200, 226, 79, 137, 215, 78, 213, 50, 190, 60, 41, 229, 154, 104, 204, 54, 152, 14, 151, 75, 173, 196, 255]
+[168, 200, 12, 155, 231, 246, 93, 81, 121, 26, 159, 207, 17, 204, 116, 179, 199, 57, 40, 177, 55, 61, 108, 236, 62, 35, 56, 163, 231, 34, 60, 219] [168, 200, 12, 155, 231, 246, 93, 81, 121, 26, 159, 207, 17, 204, 116, 179, 199, 57, 40, 177, 55, 61, 108, 236, 62, 35, 56, 163, 231, 34, 60, 219]
+[2, 249, 132, 72, 26, 248, 169, 162, 15, 79, 251, 243, 206, 43, 187, 45, 221, 50, 251, 149, 51, 54, 234, 137, 89, 90, 236, 227, 208, 88, 172, 220, 175] [2, 249, 132, 72, 26, 248, 169, 162, 15, 79, 251, 243, 206, 43, 187, 45, 221, 50, 251, 149, 51, 54, 234, 137, 89, 90, 236, 227, 208, 88, 172, 220, 175]
+[200, 203, 5, 55, 172, 198, 52, 42, 91, 131, 15, 235, 95, 50, 109, 89, 239, 194, 7, 97, 204, 122, 72, 101, 85, 105, 241, 131, 159, 50, 84, 155, 141, 175] [200, 203, 5, 55, 172, 198, 52, 42, 91, 131, 15, 235, 95, 50, 109, 89, 239, 194, 7, 97, 204, 122, 72, 101, 85, 105, 241, 131, 159, 50, 84, 155, 141, 175]
+[234, 153, 229, 232, 54, 76, 253, 236, 210, 91, 226, 215, 20, 181, 35, 140, 6, 84, 138, 8, 44, 243, 25, 60, 19, 144, 230, 20, 175, 236, 109, 8, 220, 21, 59] [234, 153, 229, 232, 54, 76, 253, 236, 210, 91, 226, 215, 20, 181, 35, 140, 6, 84, 138, 8, 44, 243, 25, 60, 19, 144, 230, 20, 175, 236, 109, 8, 220, 21, 59]
+[144, 247, 165, 69, 159, 221, 204, 99, 121, 195, 179, 104, 88, 255, 52, 59, 218, 233, 145, 21, 230, 91, 233, 216, 205, 211, 79, 243, 54, 135, 11, 107, 147, 41, 72, 10] [144, 247, 165, 69, 159, 221, 204, 99, 121, 195, 179, 104, 88, 255, 52, 59, 218, 233, 145, 21, 230, 91, 233, 216, 205, 211, 79, 243, 54, 135, 11, 107, 147, 41, 72, 10]
+[242, 64, 119, 235, 153, 251, 57, 83, 142, 154, 142, 40, 22, 240, 52, 105, 217, 224, 150, 170, 90, 39, 243, 80, 16, 17, 146, 48, 118, 183, 69, 123, 76, 239, 251, 29, 138] [242, 64, 119, 235, 153, 251, 57, 83, 142, 154, 142, 40, 22, 240, 52, 105, 217, 224, 150, 170, 90, 39, 243, 80, 16, 17, 146, 48, 118, 183, 69, 123, 76, 239, 251, 29, 138]
+[238, 250, 136, 43, 194, 200, 144, 5, 198, 26, 17, 105, 214, 222, 187, 89, 18, 9, 130, 140, 149, 242, 156, 200, 242, 95, 12, 166, 245, 50, 239, 43, 103, 156, 250, 215, 83, 244] [238, 250, 136, 43, 194, 200, 144, 5, 198, 26, 17, 105, 214, 222, 187, 89, 18, 9, 130, 140, 149, 242, 156, 200, 242, 95, 12, 166, 245, 50, 239, 43, 103, 156, 250, 215, 83, 244]
+[84, 35, 118, 2, 143, 187, 119, 132, 9, 70, 67, 150, 100, 149, 131, 124, 136, 146, 188, 212, 238, 123, 24, 123, 116, 94, 6, 201, 98, 51, 143, 168, 153, 72, 204, 226, 188, 247, 194] [84, 35, 118, 2, 143, 187, 119, 132, 9, 70, 67, 150, 100, 149, 131, 124, 136, 146, 188, 212, 238, 123, 24, 123, 116, 94, 6, 201, 98, 51, 143, 168, 153, 72, 204, 226, 188, 247, 194]
+[13, 167, 167, 163, 202, 111, 56, 198, 155, 41, 98, 27, 86, 197, 158, 194, 141, 44, 253, 238, 14, 170, 239, 172, 15, 49, 239, 47, 170, 233, 170, 155, 53, 142, 117, 37, 111, 42, 178, 22] [13, 167, 167, 163, 202, 111, 56, 198, 155, 41, 98, 27, 86, 197, 158, 194, 141, 44, 253, 238, 14, 170, 239, 172, 15, 49, 239, 47, 170, 233, 170, 155, 53, 142, 117, 37, 111, 42, 178, 22]
+[87, 95, 36, 105, 253, 31, 246, 10, 77, 217, 174, 128, 223, 55, 148, 64, 181, 110, 173, 113, 74, 109, 1, 201, 146, 236, 182, 106, 237, 226, 19, 57, 105, 133, 185, 242, 99, 179, 223, 92, 110] [87, 95, 36, 105, 253, 31, 246, 10, 77, 217, 174, 128, 223, 55, 148, 64, 181, 110, 173, 113, 74, 109, 1, 201, 146, 236, 182, 106, 237, 226, 19, 57, 105, 133, 185, 242, 99, 179, 223, 92, 110]
+[167, 166, 2, 71, 23, 0, 134, 185, 20, 33, 250, 216, 185, 186, 41, 16, 65, 221, 26, 66, 32, 209, 44, 38, 39, 20, 135, 210, 50, 144, 197, 236, 193, 10, 66, 168, 164, 164, 133, 197, 180, 183] [167, 166, 2, 71, 23, 0, 134, 185, 20, 33, 250, 216, 185, 186, 41, 16, 65, 221, 26, 66, 32, 209, 44, 38, 39, 20, 135, 210, 50, 144, 197, 236, 193, 10, 66, 168, 164, 164, 133, 197, 180, 183]
+[32, 76, 72, 192, 114, 226, 155, 162, 14, 67, 223, 144, 121, 244, 117, 197, 194, 62, 39, 79, 5, 181, 182, 96, 115, 152, 154, 165, 76, 120, 198, 185, 141, 247, 237, 250, 224, 182, 179, 68, 169, 216, 227] [32, 76, 72, 192, 114, 226, 155, 162, 14, 67, 223, 144, 121, 244, 117, 197, 194, 62, 39, 79, 5, 181, 182, 96, 115, 152, 154, 165, 76, 120, 198, 185, 141, 247, 237, 250, 224, 182, 179, 68, 169, 216, 227]
+[124, 71, 154, 9, 152, 44, 250, 156, 238, 248, 242, 194, 243, 237, 142, 105, 223, 250, 120, 235, 51, 19, 34, 89, 196, 120, 40, 166, 95, 65, 182, 102, 32, 181, 24, 31, 104, 148, 73, 84, 184, 6, 156, 38] [124, 71, 154, 9, 152, 44, 250, 156, 238, 248, 242, 194, 243, 237, 142, 105, 223, 250, 120, 235, 51, 19, 34, 89, 196, 120, 40, 166, 95, 65, 182, 102, 32, 181, 24, 31, 104, 148, 73, 84, 184, 6, 156, 38]
+[233, 122, 160, 174, 24, 190, 237, 254, 229, 247, 161, 143, 145, 198, 95, 200, 144, 212, 239, 106, 107, 174, 32, 47, 124, 239, 195, 240, 33, 153, 46, 78, 92, 20, 186, 96, 152, 32, 103, 167, 238, 204, 130, 56, 207] [233, 122, 160, 174, 24, 190, 237, 254, 229, 247, 161, 143, 145, 198, 95, 200, 144, 212, 239, 106, 107, 174, 32, 47, 124, 239, 195, 240, 33, 153, 46, 78, 92, 20, 186, 96, 152, 32, 103, 167, 238, 204, 130, 56, 207]
+[209, 211, 70, 72, 46, 26, 39, 85, 86, 67, 109, 142, 184, 135, 150, 17, 190, 237, 217, 24, 172, 221, 20, 13, 246, 63, 38, 195, 26, 219, 237, 160, 77, 160, 74, 63, 107, 62, 81, 235, 109, 236, 205, 81, 137, 82] [209, 211, 70, 72, 46, 26, 39, 85, 86, 67, 109, 142, 184, 135, 150, 17, 190, 237, 217, 24, 172, 221, 20, 13, 246, 63, 38, 195, 26, 219, 237, 160, 77, 160, 74, 63, 107, 62, 81, 235, 109, 236, 205, 81, 137, 82]
+[52, 140, 60, 141, 77, 61, 31, 253, 202, 68, 68, 59, 16, 142, 219, 115, 20, 38, 171, 185, 231, 16, 68, 32, 232, 144, 18, 222, 86, 104, 151, 80, 151, 161, 91, 225, 50, 112, 116, 173, 230, 121, 230, 88, 117, 228, 48] [52, 140, 60, 141, 77, 61, 31, 253, 202, 68, 68, 59, 16, 142, 219, 115, 20, 38, 171, 185, 231, 16, 68, 32, 232, 144, 18, 222, 86, 104, 151, 80, 151, 161, 91, 225, 50, 112, 116, 173, 230, 121, 230, 88, 117, 228, 48]
+[207, 84, 76, 143, 43, 94, 68, 193, 21, 171, 189, 84, 209, 199, 48, 51, 253, 16, 43, 238, 202, 212, 249, 5, 93, 136, 156, 19, 151, 36, 169, 130, 226, 169, 141, 128, 114, 61, 41, 49, 191, 52, 170, 217, 18, 25, 222, 192] [207, 84, 76, 143, 43, 94, 68, 193, 21, 171, 189, 84, 209, 199, 48, 51, 253, 16, 43, 238, 202, 212, 249, 5, 93, 136, 156, 19, 151, 36, 169, 130, 226, 169, 141, 128, 114, 61, 41, 49, 191, 52, 170, 217, 18, 25, 222, 192]
+[229, 237, 238, 101, 255, 149, 155, 125, 7, 112, 235, 47, 184, 230, 249, 112, 223, 119, 25, 222, 39, 72, 169, 185, 79, 185, 141, 142, 233, 255, 233, 77, 223, 114, 163, 155, 209, 187, 223, 175, 110, 32, 205, 247, 189, 234, 185, 68, 140] [229, 237, 238, 101, 255, 149, 155, 125, 7, 112, 235, 47, 184, 230, 249, 112, 223, 119, 25, 222, 39, 72, 169, 185, 79, 185, 141, 142, 233, 255, 233, 77, 223, 114, 163, 155, 209, 187, 223, 175, 110, 32, 205, 247, 189, 234, 185, 68, 140]
+=== finding: a failure of a library function must be handled
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ const data = encoding.from_hex("48")
+ console.print("{data}")
+end
+--- check
+--- problems
+main.primer:6:24 `encoding.from_hex` can fail with ConversionError. Handle it with `else`, or pass it on with `try`.
+=== finding: a name the module does not have
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ console.print(encoding.to_octal([7]))
+end
+--- check
+--- problems
+main.primer:6:25 Module `encoding` has no function or record named `to_octal`.
+=== finding: a name the module does not have (2)
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ console.print(encoding.to_hex(7))
+end
+--- check
+--- problems
+main.primer:6:32 `encoding.to_hex` expects Bytes for `data`, but this is Integer.
+=== finding: a program is tested without the examples of the library
+--- folder beside0
+--- file beside0/main.primer
+module main
+import primer.encoding
+function hex(number: Integer) returns Text
+ example hex(255) == "ff"
+ return encoding.to_hex([number.to_byte() else 0])
+end
+--- primer test $HERE/beside0/main.primer
+--- prints
+1 example(s) passed, 0 failed.
+=== finding: a program may have a module with the same name
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+import mine
+function main()
+ uses console
+ console.print("{encoding.to_hex([7])} {mine.own()}")
+end
+--- file encoding.primer
+module encoding
+public function to_hex(number: Integer) returns Text
+ return "my own {number}"
+end
+--- file mine.primer
+module mine
+import encoding
+public function own() returns Text
+ return encoding.to_hex(7)
+end
+--- run
+--- prints
+07 my own 7
+=== finding: a program uses a library module
+--- file main.primer
+module main
+import primer.console
+import primer.encoding
+function main()
+ uses console
+ console.print(encoding.to_hex("Hi".to_bytes()))
+end
+--- run
+--- prints
+4869
+=== finding: an unknown module
+--- file main.primer
+module main
+import primer.nowhere
+--- check
+--- problems
+main.primer:2:1 Unknown module `primer.nowhere`. Available modules: primer.aead, primer.argon2, primer.clock, primer.collections, primer.console, primer.crypto, primer.csv, primer.curve25519, primer.der, primer.ecdsa, primer.encoding, primer.environment, primer.files, primer.gzip, primer.hardware, primer.http, primer.https, primer.io, primer.json, primer.log, primer.math, primer.mldsa, primer.mlkem, primer.modular, primer.network, primer.options, primer.paths, primer.pattern, primer.process, primer.random, primer.rng, primer.rsa, primer.secrets, primer.semver, primer.store, primer.tar, primer.time, primer.tls, primer.toml, primer.url, primer.x509.
+=== finding: an unknown module (2)
+--- file main.primer
+module main
+import primer.encoding.more
+--- check
+--- problems
+main.primer:2:1 Unknown module `primer.encoding.more`. Available modules: primer.aead, primer.argon2, primer.clock, primer.collections, primer.console, primer.crypto, primer.csv, primer.curve25519, primer.der, primer.ecdsa, primer.encoding, primer.environment, primer.files, primer.gzip, primer.hardware, primer.http, primer.https, primer.io, primer.json, primer.log, primer.math, primer.mldsa, primer.mlkem, primer.modular, primer.network, primer.options, primer.paths, primer.pattern, primer.process, primer.random, primer.rng, primer.rsa, primer.secrets, primer.semver, primer.store, primer.tar, primer.time, primer.tls, primer.toml, primer.url, primer.x509.
+=== finding: importing twice
+--- file main.primer
+module main
+import primer.encoding
+import primer.encoding
+--- check
+--- problems
+main.primer:3:1 `primer.encoding` is already imported.
+=== finding: one file cannot import both
+--- file main.primer
+module main
+import primer.encoding
+import encoding
+--- file encoding.primer
+module encoding
+function to_hex(number: Integer) returns Text
+ return "my own {number}"
+end
+--- check
+--- problems
+main.primer:3:1 `primer.encoding` and `encoding` would both be called `encoding` in this file. A file can import only one of them.
+=== finding: one file cannot import both (2)
+--- file main.primer
+module main
+import encoding
+import primer.encoding
+--- file encoding.primer
+module encoding
+function to_hex(number: Integer) returns Text
+ return "my own {number}"
+end
+--- check
+--- problems
+main.primer:3:1 `encoding` and `primer.encoding` would both be called `encoding` in this file. A file can import only one of them.
+=== the library of the tests: everything that can cross into a program
+--- link main.primer $PRIMER/tests/library/program/main.primer
+--- link mine.primer $PRIMER/tests/library/program/mine.primer
+--- link probe.primer $PRIMER/tests/library/program/probe.primer
+--- run library
+--- prints
+Point(x: 10, y: -4) 14 my own point
+Shape.circle(radius: 2) 12
+Shape.square(side: 3) 9
+Shape.nothing_at_all 0
+21 [12, 9, 0]
+Pair(first: "one", second: 1) one
+hello, dog Rex
+hello, cat Tom
+4
+trouble: 7 is odd
+=== the library of the tests is not the one that comes with primer
+--- link main.primer $PRIMER/tests/library/program/main.primer
+--- link mine.primer $PRIMER/tests/library/program/mine.primer
+--- link probe.primer $PRIMER/tests/library/program/probe.primer
+--- file first.sh
+"$1/primer" check main.primer 2>&1 | head -1
+--- start /bin/sh first.sh $PRIMER
+--- prints
+main.primer:6:1: error: Unknown module `primer.probe`. Available modules: ${modules}
+=== the list in the compiler names the files of the library
+--- file lists.sh
+listed=$(sed -n '/^\(public \)\{0,1\}function written_in_primer/{n;p;}' "$1/compiler/library.primer" | sed 's/return//' | tr -d ' []"' | tr ',' '\n' | sort | tr '\n' ' ')
+files=$(ls "$1/library" | sed -n 's/\.primer$//p' | sort | tr '\n' ' ')
+echo "the compiler lists: $listed"
+echo "the library holds:  $files"
+--- start /bin/sh lists.sh $PRIMER
+--- prints
+the compiler lists: ${modules}
+the library holds:  ${modules}

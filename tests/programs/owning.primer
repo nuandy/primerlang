@@ -1,0 +1,185 @@
+// Decimals that are held, handed on, copied and freed in every way the language has. A Decimal is copied
+// wherever it is used, so a program may read one and change the variable it came from in the same line.
+// A Decimal has memory of its own: tests/cases/compiler.cases runs this, and `sh tests/run.sh --sanitize`
+// runs it under a sanitizer that reports memory that is used after it was freed, or never freed.
+module owning
+
+import primer.console
+
+record Account
+    name: Text
+    balance: Decimal
+    limit: Decimal?
+end
+
+variant Entry
+    paid(amount: Decimal, to: Text)
+    received(amount: Decimal)
+    nothing_yet
+end
+
+interface Priced
+    function price(self) returns Decimal
+end
+
+record Book implements Priced
+    title: Text
+    cost: Decimal
+end
+
+function price(self: Book) returns Decimal
+    return self.cost
+end
+
+function raise(change number: Decimal) returns Decimal
+    number = number + 1.0
+    return 0.5
+end
+
+function grow(change text: Text) returns Text
+    text = text + "!"
+    return "?"
+end
+
+function both(first: Decimal, change second: Decimal) returns Decimal
+    second = second * 2.0
+    return first + second
+end
+
+function total_of(items: List<Decimal>) returns Decimal
+    var total = 0.0
+    for item in items
+        total = total + item
+    end
+    return total
+end
+
+function first_or(items: List<Decimal>, otherwise: Decimal) returns Decimal
+    if items.is_empty()
+        return otherwise
+    end
+    return items[0]
+end
+
+function read(text: Text) returns Decimal fails ConversionError
+    const number = try text.to_decimal()
+    return number * 2.0
+end
+
+function sum_of(texts: List<Text>) returns Decimal fails ConversionError
+    var total = 0.0
+    for text in texts
+        total = total * 2.0 + (try read(text)) + total.round(1)
+    end
+    return total
+end
+
+function apply(number: Decimal, with: function(Decimal) returns Decimal) returns Decimal
+    return with(number)
+end
+
+function worth(thing: Priced) returns Decimal
+    return thing.price() * 2.0
+end
+
+function amount_of(entry: Entry) returns Decimal
+    match entry
+        case paid(amount, to)
+            return 0.0 - amount
+        case received(amount)
+            return amount
+        case nothing_yet
+            return 0.0
+    end
+end
+
+function slow_sum(a: Decimal, b: Decimal) returns Decimal
+    return a + b
+end
+
+function main()
+    uses console
+    var number = 1.5
+    console.print("{number + raise(change number)} {number}")
+    var text = "a"
+    console.print("{text + grow(change text)} {text}")
+    console.print("{both(number, second: change number)} {number}")
+    console.print("{number.round(0) + raise(change number)} {number < raise(change number)} {number}")
+
+    const same = number
+    number = number + 100.0
+    console.print("{same} {number} {number.copy()}")
+
+    var account = Account(name: "ann", balance: 10.25, limit: nothing)
+    const before = account.balance
+    account.balance = account.balance + before
+    account.limit = account.balance
+    const other = account.copy()
+    account.balance = 0.0
+    account.limit = nothing
+    console.print("{before} {account} {other} {other.limit else 0.0} {account.limit else -1.0}")
+    if const limit = other.limit
+        console.print("limit {limit + 1.0}")
+    end
+
+    var amounts = [1.10, 2.20, 3.30]
+    amounts.add(number)
+    amounts[0] = amounts[1] + amounts[2]
+    amounts[1] = amounts[1]
+    const second = amounts[1]
+    amounts.remove_at(1)
+    console.print("{amounts} {second} {total_of(amounts)} {first_or(amounts, otherwise: 9.0)} {first_or([], otherwise: 9.0)}")
+    console.print("{amounts.first() else 0.0} {amounts.last() else 0.0} {amounts.at(7) else -1.0} {amounts.slice(1, length: 2)} {amounts.contains(5.50)}")
+    console.print("{amounts.map(function(each) each * 2.0)} {amounts.filter(function(each) each > 4.0)} {amounts.sort_by(function(each) 0.0 - each)}")
+
+    var prices: Map<Text, Decimal> = ["tea": 1.20]
+    prices.set("cake", value: number)
+    prices.set("tea", value: (prices.get("tea") else 0.0) + 0.05)
+    prices["cake"] = prices["cake"] / 4.0
+    prices.remove("nothing")
+    console.print("{prices} {prices.values()} {prices["tea"] + prices["cake"]}")
+    prices.remove("tea")
+    console.print("{prices}")
+
+    const entries = [Entry.paid(amount: 2.50, to: "bob"), Entry.received(amount: 7.0), Entry.nothing_yet]
+    var balance = 0.0
+    for entry in entries
+        balance = balance + amount_of(entry)
+    end
+    console.print("{balance} {entries[0]} {entries[0] == Entry.paid(amount: 2.5, to: "bob")}")
+
+    console.print("{read("4.25") else 0.0} {read("four") else -1.0} {worth(Book(title: "primer", cost: 12.99))}")
+    console.print("{sum_of(["1.5", "0.25"]) else -1.0} {sum_of(["1.5", "x", "2.5"]) else -1.0} {sum_of([]) else -1.0}")
+    const rate = 1.5
+    var factor = 2.0
+    console.print("{apply(2.0, with: function(each) each * rate * factor)} {apply(factor, with: function(each) each + rate)}")
+    factor = 3.0
+    console.print("{amounts.map(function(each) each * rate * factor)} {apply(raise(change factor), with: function(each) each + factor)} {factor}")
+
+    var results: List<Decimal> = []
+    together
+        for index in range(1, to: 3)
+            const share = number / index.to_decimal()
+            start slow_sum(share, b: rate)
+        end
+    end into results
+    console.print("{results.sort()}")
+
+    const pipe = Channel<Decimal>(capacity: 4)
+    pipe.send(number)
+    pipe.send(number + 1.0)
+    pipe.send(rate)
+    pipe.close()
+    var received = 0.0
+    for value in pipe
+        received = received + value
+    end
+    console.print("{received}")
+
+    var maybe: Decimal? = nothing
+    maybe = maybe else 4.0
+    const kept = maybe
+    maybe = nothing
+    console.print("{kept else 0.0} {maybe else 0.0} {kept == 4.00} {[kept, maybe]}")
+    console.print("{-number} {-(-number)} {(0.0 - number).absolute()} {-0.0} {-1.25}")
+end

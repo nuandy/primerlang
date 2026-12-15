@@ -1,0 +1,91 @@
+// The kernel's memory for texts, lists and records: what the native backend calls `allocate` and `free`.
+//
+// The memory is the RAM above the kernel. The word at 0x4100_0000 says where the memory that was never
+// used begins (from 0x4100_1000 to 0x4800_0000), and the word at 0x4100_0000 plus 8 times k is the first
+// free block of 2 to the power k bytes, for k from 5 to 27. A block begins with 16 bytes of its own: its
+// size, as that power, and, while it is free, the next free block of its size. What a value is given
+// starts after them. The size of a free block is kept as its negative, so a block given back twice is
+// found, and said, before it can do harm. Interrupts wait while a block is taken or given back, so two
+// tasks never take the same one.
+module heap
+
+import board
+import primer.hardware
+
+// A block of at least `size` bytes, at an address that is a multiple of 16.
+public function allocate(size: Integer) returns Integer
+    uses hardware
+    const saved = hardware.read_system("daif")
+    hardware.disable_interrupts()
+    var power = 5
+    while 1.shifted_left(power) < size + 16
+        power = power + 1
+    end
+    const head = 0x4100_0000 + 8 * power
+    var block = hardware.read_word(head)
+    if block != 0  // one that was given back
+        hardware.write_word(head, value: hardware.read_word(block + 8))
+    else
+        block = hardware.read_word(0x4100_0000)
+        if block == 0
+            block = 0x4100_1000
+        end
+        if power > 27 or block + 1.shifted_left(power) > 0x4800_0000
+            out_of_memory(size)
+        end
+        hardware.write_word(0x4100_0000, value: block + 1.shifted_left(power))
+    end
+    hardware.write_word(block, value: power)
+    hardware.write_system("daif", value: saved)
+    return block + 16
+end
+
+// Gives back a block that `allocate` gave, so that it can be given again. 0 gives back nothing.
+public function free(address: Integer)
+    uses hardware
+    if address == 0
+        return
+    end
+    const saved = hardware.read_system("daif")
+    hardware.disable_interrupts()
+    const block = address - 16
+    const power = hardware.read_word(block)
+    if power < 5 or power > 27
+        given_back_twice(address)
+    end
+    const head = 0x4100_0000 + 8 * power
+    hardware.write_word(block, value: 0 - power)
+    hardware.write_word(block + 8, value: hardware.read_word(head))
+    hardware.write_word(head, value: block)
+    hardware.write_system("daif", value: saved)
+end
+
+// How much of the memory has been taken from what was never used.
+public function used() returns Integer
+    uses hardware
+    const next = hardware.read_word(0x4100_0000)
+    if next == 0
+        return 0
+    end
+    return next - 0x4100_1000
+end
+
+function out_of_memory(size: Integer)
+    uses hardware
+    board.put_text("\nThe kernel stopped: there is no memory left for a block of ")
+    board.put_number(size)
+    board.put_text(" bytes.\n")
+    while true
+        hardware.wait()
+    end
+end
+
+function given_back_twice(address: Integer)
+    uses hardware
+    board.put_text("\nThe kernel stopped: the memory at ")
+    board.put_bits(address)
+    board.put_text(" was given back when it was not in use.\n")
+    while true
+        hardware.wait()
+    end
+end

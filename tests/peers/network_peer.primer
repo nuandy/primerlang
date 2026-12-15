@@ -1,0 +1,171 @@
+// The other side for the programs of the tests that use the network: a small server on this machine.
+// tests/run.primer starts it beside a case that says `--- beside network_peer`, and stops it afterwards.
+//
+// It writes the port it listens on to the file `beside.port`, which is how the runner knows that it is
+// ready. Each caller sends one line that says what it wants:
+//
+//     echo WORDS       answers `you said WORDS`
+//     slow WORDS       answers `WORDS`, after a while
+//     hold NAME        answers `holding` and then says nothing. Every line the caller sends after that is
+//                      added to the file `lines.NAME`, and the file `closed.NAME` is there once the caller
+//                      has closed the connection
+//     closed? NAME     answers `closed` if the connection with that name is closed, or is within half a
+//                      second, and else `open`
+//     twice            answers `one` and a little later `two`
+//     large COUNT      reads that many bytes and sends them back in the other order
+//
+// Anything else is hung up on. Started with the word `nobody`, the port it writes is one that nothing
+// listens on, and it does nothing more.
+module network_peer
+
+import primer.clock
+import primer.console
+import primer.environment
+import primer.files
+import primer.network
+
+// What a caller has sent and nobody has taken yet.
+record Waiting
+    bytes: Bytes
+    ended: Boolean  // the caller will send nothing more
+end
+
+// Reads more from the caller. Gives false when nothing more will come.
+function more(connection: network.Connection, change waiting: Waiting) returns Boolean
+    if waiting.ended
+        return false
+    end
+    const read = connection.read() else
+        waiting.ended = true
+        return false
+    end
+    if const chunk = read
+        waiting.bytes.add_all(chunk)
+        return true
+    end
+    waiting.ended = true
+    return false
+end
+
+// The next line the caller sent, without its line end. Absent when the caller closed before a whole line.
+function next_line(connection: network.Connection, change waiting: Waiting) returns Text?
+    while true
+        var index = 0
+        while index < waiting.bytes.length()
+            if waiting.bytes[index] == 10
+                const line = waiting.bytes.slice(0, length: index).to_text() else "(not text)"
+                waiting.bytes = waiting.bytes.slice(index + 1, length: waiting.bytes.length() - index - 1)
+                return line.trim()
+            end
+            index = index + 1
+        end
+        if not more(connection, waiting: change waiting)
+            return nothing
+        end
+    end
+    return nothing
+end
+
+function send(connection: network.Connection, text: Text)
+    connection.write(text.to_bytes()) else return
+end
+
+function is_closed(name: Text) returns Boolean
+    uses clock, files
+
+    var waited: Float = 0.0
+    while waited < 0.5
+        if files.exists("closed.{name}")
+            return true
+        end
+        clock.sleep(0.01)
+        waited = waited + 0.01
+    end
+    return false
+end
+
+// One caller, from its first line to the closing of the connection, which happens when this function ends.
+function serve(move connection: network.Connection)
+    uses clock, files
+
+    var waiting = Waiting(bytes: "".to_bytes(), ended: false)
+    const line = next_line(connection, waiting: change waiting) else return
+    const what = line.split(" ")[0]
+    var rest = ""
+    if line.length() > what.length()
+        rest = line.slice(what.length() + 1, length: line.length() - what.length() - 1)
+    end
+    if what == "echo"
+        send(connection, text: "you said {rest}\n")
+    else if what == "slow"
+        clock.sleep(0.4)
+        send(connection, text: "{rest}\n")
+    else if what == "hold"
+        // A name that is used again is a new connection.
+        if files.exists("closed.{rest}")
+            files.remove("closed.{rest}") else return
+        end
+        files.write("lines.{rest}", contents: "") else return
+        send(connection, text: "holding\n")
+        while true
+            const said = next_line(connection, waiting: change waiting) else
+                break
+            end
+            files.append("lines.{rest}", contents: "{said}\n") else return
+        end
+        files.write("closed.{rest}", contents: "") else return
+    else if what == "closed?"
+        if is_closed(rest)
+            send(connection, text: "closed\n")
+        else
+            send(connection, text: "open\n")
+        end
+    else if what == "twice"
+        send(connection, text: "one\n")
+        clock.sleep(0.1)
+        send(connection, text: "two\n")
+    else if what == "large"
+        const count = rest.to_integer() else 0
+        while waiting.bytes.length() < count and more(connection, waiting: change waiting)
+        end
+        var back = "".to_bytes()
+        var index = waiting.bytes.length() - 1
+        while index >= 0
+            back.add(waiting.bytes[index])
+            index = index - 1
+        end
+        connection.write(back) else return
+    end
+end
+
+function main()
+    uses clock, console, environment, files, network
+
+    if (environment.arguments().at(0) else "") == "nobody"
+        var free = 0
+        if true
+            const closed_at_once = network.listen("127.0.0.1", port: 0) else
+                console.print(error.message)
+                return
+            end
+            free = closed_at_once.port()
+        end
+        files.write("beside.port", contents: "{free}\n") else console.print(error.message)
+        while true
+            clock.sleep(60.0)
+        end
+    end
+    const listener = network.listen("127.0.0.1", port: 0) else
+        console.print(error.message)
+        return
+    end
+    files.write("beside.port", contents: "{listener.port()}\n") else console.print(error.message)
+    together
+        while true
+            const connection = listener.accept() else
+                break
+            end
+            start serve(move connection)
+        end
+    end
+end

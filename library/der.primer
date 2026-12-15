@@ -1,0 +1,139 @@
+// Reading DER (ITU-T X.690): the strict form of ASN.1 that certificates are written in.
+//
+//     import primer.der
+//
+//     const top = try der.read(data, at: 0)          // the element at 0: its tag, and where its content is
+//     const items = try der.children(data, of: top)  // the elements inside a SEQUENCE or a SET
+//
+// Strict: a length has to be written in its shortest form, and an element has to fit inside the one
+// around it. Anything else fails, rather than being read in some way that another reader would not.
+module der
+
+public record DerError
+    message: Text
+end
+
+// One element: its tag (one byte; tags of more than one byte are refused), where it begins, where its
+// content begins, how long the content is, and where the element ends.
+public record Element
+    tag: Integer
+    at: Integer
+    start: Integer
+    length: Integer
+    after: Integer
+end
+
+// The element that begins at `at`, which has to end by `limit`.
+public function read_within(data: Bytes, at: Integer, limit: Integer) returns Element fails DerError
+    if at + 2 > limit
+        fail DerError(message: "The DER ends inside an element")
+    end
+    const tag = data[at].to_integer()
+    if tag.bit_and(0x1F) == 0x1F
+        fail DerError(message: "A tag of more than one byte is not read here")
+    end
+    var length = data[at + 1].to_integer()
+    var start = at + 2
+    if length >= 0x80
+        const count = length - 0x80
+        if count == 0 or count > 4
+            fail DerError(message: "A length in DER is given in 1 to 4 bytes")
+        end
+        if start + count > limit
+            fail DerError(message: "The DER ends inside a length")
+        end
+        length = 0
+        for index in range(0, to: count - 1)
+            length = length * 256 + data[start + index].to_integer()
+        end
+        if data[start] == 0 or length < 0x80
+            fail DerError(message: "A length in DER is written in its shortest form")
+        end
+        start = start + count
+    end
+    if start + length > limit
+        fail DerError(message: "An element of the DER goes past the end of what holds it")
+    end
+    return Element(tag: tag, at: at, start: start, length: length, after: start + length)
+end
+
+// The element that begins at `at`, which has to end by the end of `data`.
+public function read(data: Bytes, at: Integer) returns Element fails DerError
+    return try read_within(data, at: at, limit: data.length())
+end
+
+// The elements inside `of`, one after another, which have to fill it exactly.
+public function children(data: Bytes, of: Element) returns List<Element> fails DerError
+    var out: List<Element> = []
+    var at = of.start
+    while at < of.after
+        const next = try read_within(data, at: at, limit: of.after)
+        at = next.after
+        out.add(next.copy())
+    end
+    return out
+end
+
+// The content of an element.
+public function content(data: Bytes, of: Element) returns Bytes
+    return data.slice(of.start, length: of.length)
+end
+
+// The whole element, tag and length too.
+public function whole(data: Bytes, of: Element) returns Bytes
+    return data.slice(of.at, length: of.after - of.at)
+end
+
+// The elements inside `of` when it has `tag`, and fails when it has another.
+public function expect(data: Bytes, of: Element, tag: Integer, what: Text) returns List<Element> fails DerError
+    if of.tag != tag
+        fail DerError(message: "{what} is not where it should be")
+    end
+    return try children(data, of: of)
+end
+
+// An INTEGER that is not negative and fits in an Integer, as BOOLEANs and small counts are.
+public function small_integer(data: Bytes, of: Element) returns Integer fails DerError
+    if of.tag != 0x02 or of.length == 0 or of.length > 7 or data[of.start].bit_and(0x80) != 0
+        fail DerError(message: "A small number in the DER is not one")
+    end
+    if of.length > 1 and data[of.start] == 0 and data[of.start + 1].bit_and(0x80) == 0
+        fail DerError(message: "A number in DER is written in its shortest form")
+    end
+    var value = 0
+    for index in range(0, to: of.length - 1)
+        value = value * 256 + data[of.start + index].to_integer()
+    end
+    return value
+end
+
+// The bytes of a positive INTEGER without the zero in front that keeps it positive.
+public function positive_integer(data: Bytes, of: Element) returns Bytes fails DerError
+    if of.tag != 0x02 or of.length == 0 or data[of.start].bit_and(0x80) != 0
+        fail DerError(message: "A positive number in the DER is not one")
+    end
+    if of.length > 1 and data[of.start] == 0 and data[of.start + 1].bit_and(0x80) == 0
+        fail DerError(message: "A number in DER is written in its shortest form")
+    end
+    var bytes = content(data, of: of)
+    if bytes.length() > 1 and bytes[0] == 0
+        bytes = bytes.slice(1, length: bytes.length() - 1)
+    end
+    return bytes
+end
+
+// The bits of a BIT STRING that has no unused bits, as bytes.
+public function whole_bits(data: Bytes, of: Element) returns Bytes fails DerError
+    if of.tag != 0x03 or of.length == 0 or data[of.start] != 0
+        fail DerError(message: "A BIT STRING of whole bytes is not one")
+    end
+    return data.slice(of.start + 1, length: of.length - 1)
+end
+
+// A BOOLEAN: in DER, 0xFF for true and 0 for false.
+public function boolean(data: Bytes, of: Element) returns Boolean fails DerError
+    if of.tag != 0x01 or of.length != 1 or (data[of.start] != 0 and data[of.start] != 0xFF)
+        fail DerError(message: "A BOOLEAN in DER is 0 or 255")
+    end
+    return data[of.start] == 0xFF
+end

@@ -1,0 +1,68 @@
+// Maps, with Text and Integer keys.
+module maps
+
+import primer.console
+
+record Entry
+    word: Text
+    lines: List<Integer>
+end
+
+function count_words(text: Text) returns Map<Text, Integer>
+    var counts: Map<Text, Integer> = [:]
+    for word in text.split(" ")
+        if word.is_empty()
+            continue
+        end
+        const seen = counts.get(word) else 0
+        counts.set(word.copy(), value: seen + 1)
+    end
+    return counts
+end
+
+function main()
+    uses console
+
+    var counts = count_words("the cat and the hat and the bat")
+    console.print("{counts} {counts.length()} {counts.keys()} {counts.values()}")
+    console.print("{counts.get("the") else 0} {counts.get("dog") else 0} {counts.has("cat")} {counts.has("dog")}")
+    counts.remove("and")
+    counts.remove("missing")
+    counts.set("the", value: 30)
+    console.print("{counts} {counts.is_empty()}")
+
+    var index: Map<Text, Entry> = [:]
+    index.set("fox", value: Entry(word: "fox", lines: [1, 4]))
+    index.set("dog", value: Entry(word: "dog", lines: []))
+    const found = index.get("fox") else Entry(word: "?", lines: [])
+    console.print("{found} {index.get("cat") == nothing} {index}")
+
+    var squares: Map<Integer, Text> = [1: "one", 2: "four"]
+    for n in range(3, to: 40)
+        squares.set(n, value: (n * n).to_text())
+    end
+    console.print("{squares.length()} {squares.get(7) else "?"} {squares.get(40) else "?"} {squares.get(41) else "?"}")
+    for n in range(1, to: 38)
+        squares.remove(n)
+    end
+    const saved = squares.copy()
+    squares.set(100, value: "big")
+    const empty: Map<Text, Integer> = [:]
+    console.print("{squares} {saved} {saved == squares} {saved == saved.copy()} {empty} {empty.is_empty()}")
+    console.print("{[1: "a", 2: "b"] == [2: "b", 1: "a"]}")
+
+    // An entry that exists can be read and changed in place.
+    counts["the"] = counts["the"] + 1
+    index["fox"].lines.add(9)
+    index["dog"].word = "hound"
+    index["dog"].lines = [7, 8]
+    const fox = index["fox"]
+    console.print("{counts["the"]} {fox.lines} {index["dog"]} {index["fox"].lines[2]}")
+    index.remove("fox")
+    append(change index["dog"].lines, number: 5)
+    console.print("{index}")
+end
+
+function append(change numbers: List<Integer>, number: Integer)
+    numbers.add(number)
+end

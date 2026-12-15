@@ -1,0 +1,290 @@
+=== public: what another module may use is written public, and the rest is refused
+--- file shapes.primer
+module shapes
+
+public record Square implements Comparable
+    side: Integer
+end
+
+record Corner
+    x: Integer
+end
+
+public variant Kind
+    square
+    circle
+end
+
+variant Hidden
+    one
+end
+
+public interface Sized
+    function size(self) returns Integer
+end
+
+interface Secretive
+    function hide(self) returns Integer
+end
+
+public function square(side: Integer) returns Square
+    return Square(side: side)
+end
+
+function helper() returns Integer
+    return 1
+end
+
+public function area(self: Square) returns Integer
+    return self.side * self.side
+end
+
+function perimeter(self: Square) returns Integer
+    return 4 * self.side
+end
+
+function compare(self: Square, other: Square) returns Integer
+    return self.side - other.side
+end
+--- file main.primer
+module main
+
+import primer.console
+import shapes
+
+function main()
+    uses console
+    const one = shapes.square(2)
+    const two = shapes.Square(side: 3)
+    console.print("{one.area()} {one.compare(two)} {shapes.Kind.square}")
+    console.print("{shapes.helper()} {one.perimeter()}")
+    const corner = shapes.Corner(x: 1)
+    const hidden = shapes.Hidden.one
+    const f = shapes.helper
+end
+
+function measure<T>(item: T) returns Integer
+    where T is shapes.Secretive
+    return 0
+end
+--- check
+--- problems
+main.primer:11:28 `shapes.helper` is private to module `shapes`. Only what is written `public` there can be used from another module: write `public` before its declaration, if it is meant to be.
+main.primer:11:43 `perimeter` is private to module `shapes`. Only what is written `public` there can be used from another module: write `public` before its declaration, if it is meant to be.
+main.primer:12:27 `shapes.Corner` is private to module `shapes`. Only what is written `public` there can be used from another module: write `public` before its declaration, if it is meant to be.
+main.primer:13:34 `shapes.Hidden` is private to module `shapes`. Only what is written `public` there can be used from another module: write `public` before its declaration, if it is meant to be.
+main.primer:14:22 `shapes.helper` is private to module `shapes`. Only what is written `public` there can be used from another module: write `public` before its declaration, if it is meant to be.
+main.primer:18:16 `shapes.Secretive` is private to module `shapes`. Only what is written `public` there can be used from another module: write `public` before its declaration, if it is meant to be.
+=== public: what is written public is used; a function an interface asks for goes where its type goes
+--- file shapes.primer
+module shapes
+
+public record Square implements Comparable
+    side: Integer
+end
+
+record Corner
+    x: Integer
+end
+
+public variant Kind
+    square
+    circle
+end
+
+variant Hidden
+    one
+end
+
+public interface Sized
+    function size(self) returns Integer
+end
+
+interface Secretive
+    function hide(self) returns Integer
+end
+
+public function square(side: Integer) returns Square
+    return Square(side: side)
+end
+
+function helper() returns Integer
+    return 1
+end
+
+public function area(self: Square) returns Integer
+    return self.side * self.side
+end
+
+function perimeter(self: Square) returns Integer
+    return 4 * self.side
+end
+
+function compare(self: Square, other: Square) returns Integer
+    return self.side - other.side
+end
+--- file main.primer
+module main
+
+import primer.console
+import shapes
+
+function main()
+    uses console
+    const one = shapes.square(2)
+    const two = shapes.Square(side: 3)
+    console.print("{one.area()} {one.compare(two)} {shapes.Kind.square}")
+end
+--- primer run main.primer
+--- prints
+4 -1 Kind.square
+=== public: a module uses what it keeps to itself
+--- file main.primer
+module main
+
+import primer.console
+
+record Point
+    x: Integer
+end
+
+function twice(value: Integer) returns Integer
+    return value * 2
+end
+
+function main()
+    uses console
+    console.print("{twice(Point(x: 2).x)}")
+end
+--- primer run main.primer
+--- prints
+4
+=== public: written before something that is not a declaration
+--- file main.primer
+module main
+
+public import primer.console
+
+function main()
+end
+--- check
+--- problems
+main.primer:3:8 `public` is written before a function, record, variant or interface, not before `import`.
+=== public: written before nothing it can be written before
+--- file main.primer
+module main
+
+public const x = 1
+
+function main()
+end
+--- check
+--- problems
+main.primer:3:8 `public` is written before a function, record, variant or interface, but found `const`.
+=== public: a page of the docs shows only what is public, without the word
+--- file shapes.primer
+// Shapes, and what can be measured of them.
+module shapes
+
+// A square.
+public record Square
+    side: Integer
+end
+
+record Corner
+    x: Integer
+end
+
+// How big a square is.
+public function area(self: Square) returns Integer
+    return self.side * twice(self.side) / 2
+end
+
+function twice(value: Integer) returns Integer
+    return value * 2
+end
+--- primer doc shapes.primer
+--- prints
+# Module `shapes`
+
+Shapes, and what can be measured of them.
+
+Its functions use no effects.
+
+Types: `Square`
+
+## Types
+
+### record `Square`
+
+```
+record Square
+    side: Integer
+end
+```
+
+A square.
+
+#### `area`
+
+```
+function area(self: Square) returns Integer
+```
+
+How big a square is.
+=== public: what a public declaration shows is public too
+--- file main.primer
+module main
+
+record Secret
+    value: Integer
+end
+
+variant Hidden
+    one
+end
+
+interface Quiet
+    function hush(self) returns Integer
+end
+
+public record Box<T>
+    item: T
+    secret: Secret
+end
+
+public variant Answer
+    found(value: List<Secret>)
+    none
+end
+
+public interface Loud
+    function shout(self, with: Hidden) returns Integer
+end
+
+public function make(value: Integer) returns Secret fails Problem
+    return Secret(value: value)
+end
+
+public function pick<T>(items: List<T>, by: function(T) returns Hidden) returns T?
+    return items.at(0)
+end
+
+public function size(self: Secret) returns Integer
+    return self.value
+end
+
+record Problem
+    reason: Text
+end
+
+function main()
+end
+--- check
+--- problems
+main.primer:17:13 The record `Box` is public, but its field `secret` uses `Secret`, which is not public. Another module could use it but not name `Secret`: write `public` before `Secret`, or take `public` away from the record `Box`.
+main.primer:21:23 The variant `Answer` is public, but its case `found` uses `Secret`, which is not public. Another module could use it but not name `Secret`: write `public` before `Secret`, or take `public` away from the variant `Answer`.
+main.primer:26:32 The interface `Loud` is public, but its function `shout` uses `Hidden`, which is not public. Another module could use it but not name `Hidden`: write `public` before `Hidden`, or take `public` away from the interface `Loud`.
+main.primer:29:46 The function `make` is public, but its result uses `Secret`, which is not public. Another module could use it but not name `Secret`: write `public` before `Secret`, or take `public` away from the function `make`.
+main.primer:29:59 The function `make` is public, but its failure uses `Problem`, which is not public. Another module could use it but not name `Problem`: write `public` before `Problem`, or take `public` away from the function `make`.
+main.primer:33:65 The function `pick` is public, but its parameter `by` uses `Hidden`, which is not public. Another module could use it but not name `Hidden`: write `public` before `Hidden`, or take `public` away from the function `pick`.

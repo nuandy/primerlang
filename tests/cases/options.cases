@@ -1,0 +1,516 @@
+=== options: every way to give an option, and what is said about a mistake
+--- file main.primer
+module main
+import primer.console
+import primer.options
+
+function shown(given: options.Given) returns Text
+    var parts: List<Text> = []
+    for name in ["verbose", "quiet", "x", "help"]
+        if given.has(name)
+            parts.add(name.copy())
+        end
+    end
+    for name in ["output", "include", "n"]
+        if given.has(name)
+            parts.add("{name}={given.values(name)}")
+        end
+    end
+    parts.add("arguments={given.arguments}")
+    return parts.join(" ")
+end
+
+function try_out(wanted: options.Options, arguments: List<Text>)
+    uses console
+    const given = wanted.read(arguments) else
+        console.print("{arguments}: {error.message}")
+        return
+    end
+    console.print("{arguments}: {shown(given)}")
+end
+
+function main()
+    uses console
+    var wanted = options.declare("copy", about: "Copies files.")
+    wanted.add("-v, --verbose", about: "say what is done")
+    wanted.add("--quiet", about: "say nothing")
+    wanted.add("-x", about: "only a letter")
+    wanted.add("-o, --output FILE", about: "where the copy goes")
+    wanted.add("--include FOLDER", about: "may be given more than once")
+    wanted.add("-n NUMBER", about: "only a letter, with a value")
+    wanted.takes("[FILE...]", about: "the files to copy")
+    try_out(wanted, arguments: [])
+    try_out(wanted, arguments: ["a.txt", "b.txt"])
+    try_out(wanted, arguments: ["--verbose", "--quiet", "-x", "a.txt"])
+    try_out(wanted, arguments: ["-v", "-x"])
+    try_out(wanted, arguments: ["-vx", "-xv"])
+    try_out(wanted, arguments: ["--output", "out.txt", "a.txt"])
+    try_out(wanted, arguments: ["--output=out.txt", "a.txt"])
+    try_out(wanted, arguments: ["--output=", "a.txt"])
+    try_out(wanted, arguments: ["--output=a=b"])
+    try_out(wanted, arguments: ["-o", "out.txt", "a.txt"])
+    try_out(wanted, arguments: ["-oout.txt", "a.txt"])
+    try_out(wanted, arguments: ["-vo", "out.txt", "a.txt"])
+    try_out(wanted, arguments: ["-voout.txt", "a.txt"])
+    try_out(wanted, arguments: ["-o", "-v"])
+    try_out(wanted, arguments: ["--output", "--", "a.txt"])
+    try_out(wanted, arguments: ["-o", "one", "--output", "two", "-othree"])
+    try_out(wanted, arguments: ["--include", "a", "--include=b", "c"])
+    try_out(wanted, arguments: ["-n", "5", "-n7"])
+    try_out(wanted, arguments: ["a.txt", "-v", "b.txt", "--output", "o"])
+    try_out(wanted, arguments: ["-v", "--", "-x", "--quiet", "--"])
+    try_out(wanted, arguments: ["-", "-v"])
+    try_out(wanted, arguments: ["--help"])
+    try_out(wanted, arguments: ["-h", "a.txt"])
+    try_out(wanted, arguments: ["-vh"])
+    try_out(wanted, arguments: ["-é", "ü"])
+    try_out(wanted, arguments: ["-oé.txt", "ü"])
+    console.print("")
+    try_out(wanted, arguments: ["--verbos"])
+    try_out(wanted, arguments: ["--Verbose"])
+    try_out(wanted, arguments: ["-q"])
+    try_out(wanted, arguments: ["-vq"])
+    try_out(wanted, arguments: ["--verbose=yes"])
+    try_out(wanted, arguments: ["--verbose="])
+    try_out(wanted, arguments: ["--output"])
+    try_out(wanted, arguments: ["-o"])
+    try_out(wanted, arguments: ["-vo"])
+    try_out(wanted, arguments: ["-n"])
+    try_out(wanted, arguments: ["--x"])
+    try_out(wanted, arguments: ["--n", "5"])
+    try_out(wanted, arguments: ["-5"])
+    try_out(wanted, arguments: ["---"])
+    try_out(wanted, arguments: ["--=x"])
+    try_out(wanted, arguments: ["a.txt", "--nope"])
+end
+--- run
+--- prints
+[]: arguments=[]
+["a.txt", "b.txt"]: arguments=["a.txt", "b.txt"]
+["--verbose", "--quiet", "-x", "a.txt"]: verbose quiet x arguments=["a.txt"]
+["-v", "-x"]: verbose x arguments=[]
+["-vx", "-xv"]: verbose x arguments=[]
+["--output", "out.txt", "a.txt"]: output=["out.txt"] arguments=["a.txt"]
+["--output=out.txt", "a.txt"]: output=["out.txt"] arguments=["a.txt"]
+["--output=", "a.txt"]: output=[""] arguments=["a.txt"]
+["--output=a=b"]: output=["a=b"] arguments=[]
+["-o", "out.txt", "a.txt"]: output=["out.txt"] arguments=["a.txt"]
+["-oout.txt", "a.txt"]: output=["out.txt"] arguments=["a.txt"]
+["-vo", "out.txt", "a.txt"]: verbose output=["out.txt"] arguments=["a.txt"]
+["-voout.txt", "a.txt"]: verbose output=["out.txt"] arguments=["a.txt"]
+["-o", "-v"]: output=["-v"] arguments=[]
+["--output", "--", "a.txt"]: output=["--"] arguments=["a.txt"]
+["-o", "one", "--output", "two", "-othree"]: output=["one", "two", "three"] arguments=[]
+["--include", "a", "--include=b", "c"]: include=["a", "b"] arguments=["c"]
+["-n", "5", "-n7"]: n=["5", "7"] arguments=[]
+["a.txt", "-v", "b.txt", "--output", "o"]: verbose output=["o"] arguments=["a.txt", "b.txt"]
+["-v", "--", "-x", "--quiet", "--"]: verbose arguments=["-x", "--quiet", "--"]
+["-", "-v"]: verbose arguments=["-"]
+["--help"]: help arguments=[]
+["-h", "a.txt"]: help arguments=["a.txt"]
+["-vh"]: verbose help arguments=[]
+["-é", "ü"]: Unknown option `-é`.
+["-oé.txt", "ü"]: output=["é.txt"] arguments=["ü"]
+
+["--verbos"]: Unknown option `--verbos`.
+["--Verbose"]: Unknown option `--Verbose`.
+["-q"]: Unknown option `-q`.
+["-vq"]: Unknown option `-q` in `-vq`.
+["--verbose=yes"]: `--verbose` takes no value.
+["--verbose="]: `--verbose` takes no value.
+["--output"]: `--output` needs a value: `--output FILE`.
+["-o"]: `--output` needs a value: `--output FILE`.
+["-vo"]: `--output` needs a value: `--output FILE`.
+["-n"]: `-n` needs a value: `-n NUMBER`.
+["--x"]: Unknown option `--x`.
+["--n", "5"]: Unknown option `--n`.
+["-5"]: Unknown option `-5`.
+["---"]: Unknown option `---`.
+["--=x"]: Unknown option `--=x`.
+["a.txt", "--nope"]: Unknown option `--nope`.
+=== options: how many arguments, options that end at the first argument, and the help
+--- file main.primer
+module main
+import primer.console
+import primer.options
+
+function counted(pattern: Text, arguments: List<Text>) returns Text
+    var wanted = options.declare("tool", about: "")
+    wanted.takes(pattern, about: "")
+    const given = wanted.read(arguments) else return error.message.copy()
+    return "{given.arguments.length()}"
+end
+
+function main()
+    uses console
+    console.print("no arguments: {counted("", arguments: [])}, {counted("", arguments: ["a"])}")
+    console.print("FILE: {counted("FILE", arguments: [])}, {counted("FILE", arguments: ["a"])}, {counted("FILE", arguments: ["a", "b"])}")
+    console.print("[FILE]: {counted("[FILE]", arguments: [])}, {counted("[FILE]", arguments: ["a"])}, {counted("[FILE]", arguments: ["a", "b"])}")
+    console.print("FILE...: {counted("FILE...", arguments: [])}, {counted("FILE...", arguments: ["a"])}, {counted("FILE...", arguments: ["a", "b", "c"])}")
+    console.print("[FILE...]: {counted("[FILE...]", arguments: [])}, {counted("[FILE...]", arguments: ["a", "b", "c"])}")
+    console.print("FROM TO: {counted("FROM TO", arguments: [])}, {counted("FROM TO", arguments: ["a"])}, {counted("FROM TO", arguments: ["a", "b"])}, {counted("FROM TO", arguments: ["a", "b", "c"])}")
+    console.print("FROM [TO]: {counted("FROM [TO]", arguments: [])}, {counted("FROM [TO]", arguments: ["a"])}, {counted("FROM [TO]", arguments: ["a", "b"])}, {counted("FROM [TO]", arguments: ["a", "b", "c"])}")
+    console.print("FILE [ARGUMENTS...]: {counted("FILE [ARGUMENTS...]", arguments: [])}, {counted("FILE [ARGUMENTS...]", arguments: ["a", "b", "c"])}")
+    console.print("with --help: {counted("FROM TO", arguments: ["--help"])}")
+
+    // a program that starts another one: after the first argument, nothing is an option
+    var runner = options.declare("run", about: "Runs a program.")
+    runner.add("--record TRACE", about: "write down what the program does")
+    runner.takes("FILE [ARGUMENTS...]", about: "the program, and what it is started with")
+    runner.options_first()
+    const given = runner.read(["--record", "t.trace", "main.primer", "--record", "-x", "--", "--help"]) else
+        console.print(error.message)
+        return
+    end
+    console.print("{given.value("record") else "?"} {given.arguments} {given.has("help")}")
+    console.print(runner.help())
+    console.print("")
+
+    // no arguments, no description, and names of its own for -h and --help
+    var plain = options.declare("plain", about: "")
+    plain.add("-h, --human", about: "sizes in words")
+    console.print(plain.help())
+    const asked = plain.read(["-h", "--help"]) else return
+    console.print("{asked.has("human")} {asked.has("help")} {asked.has("nothing")} {asked.value("human") else "no value"} {asked.values("human")}")
+    console.print("")
+    var own = options.declare("own", about: "Has a help of its own.")
+    own.add("--help TOPIC", about: "help about one thing")
+    own.takes("[FILE]", about: "")
+    console.print(own.help())
+    console.print(own.usage())
+    const topic = own.read(["--help", "files", "-h"]) else
+        console.print(error.message)
+        return
+    end
+end
+--- run
+--- prints
+no arguments: 0, Unexpected argument `a`.
+FILE: Missing FILE., 1, Unexpected argument `b`.
+[FILE]: 0, 1, Unexpected argument `b`.
+FILE...: Missing FILE., 1, 3
+[FILE...]: 0, 3
+FROM TO: Missing FROM., Missing TO., 2, Unexpected argument `c`.
+FROM [TO]: Missing FROM., 1, 2, Unexpected argument `c`.
+FILE [ARGUMENTS...]: Missing FILE., 3
+with --help: 0
+t.trace ["main.primer", "--record", "-x", "--", "--help"] false
+Usage: run [OPTIONS] FILE [ARGUMENTS...]
+
+Runs a program.
+
+  FILE [ARGUMENTS...]  the program, and what it is started with
+
+Options:
+      --record TRACE   write down what the program does
+  -h, --help           show this help
+
+Usage: plain [OPTIONS]
+
+Options:
+  -h, --human  sizes in words
+      --help   show this help
+true true false no value []
+
+Usage: own [OPTIONS] [FILE]
+
+Has a help of its own.
+
+Options:
+      --help TOPIC  help about one thing
+Usage: own [OPTIONS] [FILE]
+Unknown option `-h`.
+=== options: declaring an option
+--- file main.primer
+module main
+import primer.console
+import primer.options
+
+function declared(written: Text) returns Text
+    var wanted = options.declare("tool", about: "")
+    wanted.add("-v, --verbose", about: "")
+    wanted.add(written, about: "")
+    const given = wanted.read([]) else return error.message.copy()
+    return "fine"
+end
+
+function main()
+    uses console
+    for written in ["--check", "-c", "-c, --check", "--check, -c", "-c --check", "--dry-run", "--check FILE", "-c FILE", "-c, --check FILE", "  --check   FILE  "]
+        console.print("{written}: {declared(written)}")
+    end
+    for written in ["check", "", "-check", "--", "-", "--check FILE MORE", "FILE", "--check --other", "-c -d", "--a=b", "---check", "--verbose", "-v", "-v, --other"]
+        console.print("{written}: {declared(written)}")
+    end
+end
+--- run
+--- prints
+--check: fine
+-c: fine
+-c, --check: fine
+--check, -c: fine
+-c --check: fine
+--dry-run: fine
+--check FILE: fine
+-c FILE: fine
+-c, --check FILE: fine
+  --check   FILE  : fine
+check: The options of `tool` are declared wrongly. `check` is not how an option is written. Write it as the help shows it: `-o, --output FILE`.
+: The options of `tool` are declared wrongly. `` is not how an option is written. Write it as the help shows it: `-o, --output FILE`.
+-check: The options of `tool` are declared wrongly. `-check` is not how an option is written. Write it as the help shows it: `-o, --output FILE`.
+--: The options of `tool` are declared wrongly. `--` is not how an option is written. Write it as the help shows it: `-o, --output FILE`.
+-: The options of `tool` are declared wrongly. `-` is not how an option is written. Write it as the help shows it: `-o, --output FILE`.
+--check FILE MORE: The options of `tool` are declared wrongly. `--check FILE MORE` is not how an option is written. Write it as the help shows it: `-o, --output FILE`.
+FILE: The options of `tool` are declared wrongly. `FILE` is not how an option is written. Write it as the help shows it: `-o, --output FILE`.
+--check --other: The options of `tool` are declared wrongly. `--check --other` is not how an option is written. Write it as the help shows it: `-o, --output FILE`.
+-c -d: The options of `tool` are declared wrongly. `-c -d` is not how an option is written. Write it as the help shows it: `-o, --output FILE`.
+--a=b: The options of `tool` are declared wrongly. `--a=b` is not how an option is written. Write it as the help shows it: `-o, --output FILE`.
+---check: The options of `tool` are declared wrongly. `---check` is not how an option is written. Write it as the help shows it: `-o, --output FILE`.
+--verbose: The options of `tool` are declared wrongly. `--verbose` is declared twice.
+-v: The options of `tool` are declared wrongly. `-v` is declared twice.
+-v, --other: The options of `tool` are declared wrongly. `-v, --other` is declared twice.
+=== options: the examples of the module
+--- primer test $PRIMER/library/options.primer
+--- prints
+9 example(s) passed, 0 failed.
+=== options: the module needs no effect
+--- primer check --effects $PRIMER/library/options.primer
+--- prints
+This program uses no effects.
+=== options: calls that are not right
+--- file main.primer
+module main
+import primer.options
+
+function main()
+    var wanted = options.declare("tool")
+    wanted.add("--check")
+    wanted.takes("FILE", "the file")
+    const given = wanted.read() else return
+    const check: Text = given.has("check")
+    const output: Text = given.value("output")
+    const options = 1
+end
+--- check
+--- problems
+main.primer:5:26 `options.declare` takes 2 argument(s), but 1 given.
+main.primer:6:12 `add` takes 2 argument(s), but 1 given.
+main.primer:7:26 Arguments after the first are named. Write `about: ...` here.
+main.primer:8:26 `read` takes 1 argument(s), but 0 given.
+main.primer:9:31 `check` is declared as Text, but this value is Boolean.
+main.primer:10:32 `output` is declared as Text, but this value is Text?.
+main.primer:11:11 The name `options` is already used by an imported module. Choose a different name.
+=== options: the example program
+--- primer run $PRIMER/examples/options.primer --shout -t 2 Ada --greeting=Welcome Grace
+--- prints
+WELCOME, ADA!
+WELCOME, ADA!
+WELCOME, GRACE!
+WELCOME, GRACE!
+--- primer run $PRIMER/examples/options.primer --shot Ada
+--- prints
+Unknown option `--shot`.
+Usage: greet [OPTIONS] NAME...
+--- primer run $PRIMER/examples/options.primer -h
+--- prints
+Usage: greet [OPTIONS] NAME...
+
+Greets the people it is given.
+
+  NAME...              who is greeted
+
+Options:
+  -s, --shout          in capital letters
+  -t, --times NUMBER   how often each one is greeted: 1 if this is left out
+      --greeting WORD  what to say in place of Hello
+  -h, --help           show this help
+--- primer test $PRIMER/examples/options.primer
+--- prints
+2 example(s) passed, 0 failed.
+=== options: the arguments of a program that is run
+--- file main.primer
+module main
+import primer.console
+import primer.environment
+import primer.options
+
+function main()
+    uses console, environment
+    var wanted = options.declare("main", about: "")
+    wanted.add("-n, --number COUNT", about: "")
+    wanted.add("-q", about: "")
+    wanted.takes("[WORD...]", about: "")
+    const given = wanted.read(environment.arguments()) else
+        console.print(error.message)
+        return
+    end
+    console.print("{given.value("number") else "none"} {given.has("q")} {given.arguments}")
+end
+--- run
+--- arguments
+-qn
+12
+one two
+--
+-q
+--- prints
+12 true ["one two", "-q"]
+=== options: primer format says how it is used
+--- primer format --help
+--- prints
+Usage: primer format [OPTIONS] FILE...
+
+Writes each file again in the layout of Primer, and names the ones it changed.
+
+  FILE...             a file, or a folder: every Primer file in it and in the folders inside it
+
+Options:
+      --check         change nothing: name the files that are not in the layout
+      --width NUMBER  wrap long lines inside brackets to fit within NUMBER characters
+  -h, --help          show this help
+=== options: primer format with a mistake in its options
+--- file main.primer
+module main
+import  a
+--- primer format --chek main.primer
+--- says
+Unknown option `--chek`.
+Usage:
+  primer run FILE [ARGUMENTS...]   check the program, then run its `main` function
+  primer run --record TRACE FILE [ARGUMENTS...]
+                                   also write down everything the program reads and does, in TRACE
+  primer replay TRACE [FILE]       run the program again exactly as recorded, touching nothing outside
+  primer check FILE                check the program without running it
+  primer check --effects FILE      also print what the program can touch: its files, hosts and so on
+  primer fix FILE                  add the `fails` and `uses` lines that the checker asks for, and
+                                   take out the effects a function never needs
+  primer test FILE                 check the program, then run every `example`
+  primer build FILE [-o OUTPUT]    check the program, then compile it to a native executable
+  primer run --check-memory FILE   run it with its memory checked: a block used after it was given
+                                   back or past its end, or never given back, stops it (test and build too)
+  primer build --debug FILE        also write what a debugger reads: the line of each statement, the
+                                   functions and their frames (OUTPUT.dSYM beside it on macOS)
+  primer format FILE...            write each file again in the layout of Primer
+  primer format --check FILE...    change nothing: name the files that are not in the layout
+  primer doc FILE...               print what each module offers: its comments, signatures and examples
+  primer doc -o FOLDER FILE...     write that as a page for each module in FOLDER, with an index
+                                   for format and doc, a folder in place of a FILE stands for every
+                                   Primer file in it
+  primer add PACKAGE [VERSION]     add a package to the program in this folder, after showing what
+                                   its code can use
+  primer get                       fetch the packages that primer.toml names
+  primer remove PACKAGE            take a package out again
+  primer publish --to SHELF        put the package in this folder on a shelf, signed
+  primer key                       make the key that publish signs with, or show the one there is
+  primer language-server           answer an editor about the programs that are open in it: their
+                                   problems, where a name is declared and what can be written next
+  primer version                   print the version of Primer
+
+FILE is the program's main file. Modules it imports are read from the same folder, standard
+modules that are written in Primer (`import primer.encoding`) from the `library` folder, and
+modules of packages (`import colors.palette`) from the folder `packages` beside the main file.
+
+--- status 64
+--- primer format
+--- says
+Missing FILE.
+Usage:
+  primer run FILE [ARGUMENTS...]   check the program, then run its `main` function
+  primer run --record TRACE FILE [ARGUMENTS...]
+                                   also write down everything the program reads and does, in TRACE
+  primer replay TRACE [FILE]       run the program again exactly as recorded, touching nothing outside
+  primer check FILE                check the program without running it
+  primer check --effects FILE      also print what the program can touch: its files, hosts and so on
+  primer fix FILE                  add the `fails` and `uses` lines that the checker asks for, and
+                                   take out the effects a function never needs
+  primer test FILE                 check the program, then run every `example`
+  primer build FILE [-o OUTPUT]    check the program, then compile it to a native executable
+  primer run --check-memory FILE   run it with its memory checked: a block used after it was given
+                                   back or past its end, or never given back, stops it (test and build too)
+  primer build --debug FILE        also write what a debugger reads: the line of each statement, the
+                                   functions and their frames (OUTPUT.dSYM beside it on macOS)
+  primer format FILE...            write each file again in the layout of Primer
+  primer format --check FILE...    change nothing: name the files that are not in the layout
+  primer doc FILE...               print what each module offers: its comments, signatures and examples
+  primer doc -o FOLDER FILE...     write that as a page for each module in FOLDER, with an index
+                                   for format and doc, a folder in place of a FILE stands for every
+                                   Primer file in it
+  primer add PACKAGE [VERSION]     add a package to the program in this folder, after showing what
+                                   its code can use
+  primer get                       fetch the packages that primer.toml names
+  primer remove PACKAGE            take a package out again
+  primer publish --to SHELF        put the package in this folder on a shelf, signed
+  primer key                       make the key that publish signs with, or show the one there is
+  primer language-server           answer an editor about the programs that are open in it: their
+                                   problems, where a name is declared and what can be written next
+  primer version                   print the version of Primer
+
+FILE is the program's main file. Modules it imports are read from the same folder, standard
+modules that are written in Primer (`import primer.encoding`) from the `library` folder, and
+modules of packages (`import colors.palette`) from the folder `packages` beside the main file.
+
+--- status 64
+--- primer format --check=yes main.primer
+--- says
+`--check` takes no value.
+Usage:
+  primer run FILE [ARGUMENTS...]   check the program, then run its `main` function
+  primer run --record TRACE FILE [ARGUMENTS...]
+                                   also write down everything the program reads and does, in TRACE
+  primer replay TRACE [FILE]       run the program again exactly as recorded, touching nothing outside
+  primer check FILE                check the program without running it
+  primer check --effects FILE      also print what the program can touch: its files, hosts and so on
+  primer fix FILE                  add the `fails` and `uses` lines that the checker asks for, and
+                                   take out the effects a function never needs
+  primer test FILE                 check the program, then run every `example`
+  primer build FILE [-o OUTPUT]    check the program, then compile it to a native executable
+  primer run --check-memory FILE   run it with its memory checked: a block used after it was given
+                                   back or past its end, or never given back, stops it (test and build too)
+  primer build --debug FILE        also write what a debugger reads: the line of each statement, the
+                                   functions and their frames (OUTPUT.dSYM beside it on macOS)
+  primer format FILE...            write each file again in the layout of Primer
+  primer format --check FILE...    change nothing: name the files that are not in the layout
+  primer doc FILE...               print what each module offers: its comments, signatures and examples
+  primer doc -o FOLDER FILE...     write that as a page for each module in FOLDER, with an index
+                                   for format and doc, a folder in place of a FILE stands for every
+                                   Primer file in it
+  primer add PACKAGE [VERSION]     add a package to the program in this folder, after showing what
+                                   its code can use
+  primer get                       fetch the packages that primer.toml names
+  primer remove PACKAGE            take a package out again
+  primer publish --to SHELF        put the package in this folder on a shelf, signed
+  primer key                       make the key that publish signs with, or show the one there is
+  primer language-server           answer an editor about the programs that are open in it: their
+                                   problems, where a name is declared and what can be written next
+  primer version                   print the version of Primer
+
+FILE is the program's main file. Modules it imports are read from the same folder, standard
+modules that are written in Primer (`import primer.encoding`) from the `library` folder, and
+modules of packages (`import colors.palette`) from the folder `packages` beside the main file.
+
+--- status 64
+--- leaves main.primer
+module main
+import  a
+=== options: primer format takes its options in any place, and `--` before a file that looks like one
+--- file main.primer
+module main
+import  a
+--- file --odd.primer
+module odd
+import  a
+--- primer format main.primer --check
+--- prints
+main.primer
+--- says
+1 file(s) not in the layout. `primer format` puts them in it.
+--- status 1
+--- primer format -- --odd.primer
+--- prints
+Formatted --odd.primer
+--- leaves --odd.primer
+module odd
+import a
+--- leaves main.primer
+module main
+import  a

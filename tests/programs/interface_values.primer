@@ -1,0 +1,292 @@
+// Interfaces as types: one list holding values of different types.
+module interface_values
+
+import primer.console
+
+interface Shape
+    function area(self) returns Integer
+    function name(self) returns Text
+end
+
+interface Counter
+    function bump(change self, by: Integer) returns Integer fails Full
+    function finish(move self) returns Text
+end
+
+record Full
+    at: Integer
+end
+
+record Square implements Shape
+    side: Integer
+end
+
+record Oblong implements Shape
+    width: Integer
+    height: Integer
+end
+
+variant Blob implements Shape
+    dot
+    lump(size: Integer, label: Text)
+end
+
+record Box<T> implements Shape
+    item: T
+    size: Integer
+end
+
+record Small implements Counter
+    count: Integer
+    log: List<Text>
+end
+
+record Endless implements Counter
+    count: Integer
+end
+
+record Drawing
+    title: Text
+    main: Shape
+    extra: Shape?
+    parts: List<Shape>
+end
+
+variant Slot
+    empty
+    holding(shape: Shape)
+end
+
+function area(self: Square) returns Integer
+    return self.side * self.side
+end
+
+function name(self: Square) returns Text
+    return "square"
+end
+
+function area(self: Oblong) returns Integer
+    return self.width * self.height
+end
+
+function name(self: Oblong) returns Text
+    return "oblong"
+end
+
+function area(self: Blob) returns Integer
+    match self
+        case dot
+            return 1
+        case lump(size, label)
+            return size
+    end
+end
+
+function name(self: Blob) returns Text
+    match self
+        case dot
+            return "dot"
+        case lump(size, label)
+            return label.copy()
+    end
+end
+
+function area<T>(self: Box<T>) returns Integer
+    return self.size * self.size * 6
+end
+
+function name<T>(self: Box<T>) returns Text
+    return "box"
+end
+
+function bump(change self: Small, by: Integer) returns Integer fails Full
+    if self.count + by > 5
+        fail Full(at: self.count)
+    end
+    self.count = self.count + by
+    self.log.add("+{by}")
+    return self.count
+end
+
+function finish(move self: Small) returns Text
+    return "small {self.count} {self.log}"
+end
+
+// This one cannot fail, although the interface allows it.
+function bump(change self: Endless, by: Integer) returns Integer
+    self.count = self.count + by
+    return self.count
+end
+
+function finish(move self: Endless) returns Text
+    return "endless {self.count}"
+end
+
+// ----- functions that take and give interface values -----
+
+function describe(shape: Shape) returns Text
+    return "{shape.name()} {shape.area()}"
+end
+
+function total(shapes: List<Shape>) returns Integer
+    var sum = 0
+    for shape in shapes
+        sum = sum + shape.area()
+    end
+    return sum
+end
+
+function biggest(shapes: List<Shape>) returns Shape?
+    if shapes.is_empty()
+        return nothing
+    end
+    var best = shapes[0].copy()
+    for shape in shapes
+        if shape.area() > best.area()
+            best = shape.copy()
+        end
+    end
+    return best
+end
+
+function make(kind: Text, size: Integer) returns Shape
+    if kind == "square"
+        return Square(side: size)
+    end
+    if kind == "oblong"
+        const oblong = Oblong(width: size, height: 2)
+        return oblong
+    end
+    if kind == "box"
+        return Box(item: "full", size: size)
+    end
+    return Blob.lump(size: size, label: kind.copy())
+end
+
+function maybe(size: Integer) returns Shape?
+    if size < 0
+        return nothing
+    end
+    const found: Square? = Square(side: size)
+    return found
+end
+
+function keep(move shape: Shape, change shapes: List<Shape>)
+    shapes.add(move shape)
+end
+
+function replace(change slot: Shape, move with: Shape) returns Text
+    const before = slot.name()
+    slot = move with
+    return before + " -> " + slot.name()
+end
+
+function run(change counter: Counter) returns Text
+    var last = 0
+    var turn = 0
+    while turn < 4
+        last = counter.bump(2) else return "full at {error.at}"
+        turn = turn + 1
+    end
+    return "reached {last}"
+end
+
+function close(move counter: Counter) returns Text
+    return counter.finish()
+end
+
+// Generic code written for any Shape also works when the type is the interface itself.
+function area_of<T>(item: T) returns Integer
+    where T is Shape
+    return item.area() + 1000
+end
+
+function names<T>(items: List<T>) returns List<Text>
+    where T is Shape
+    var result: List<Text> = []
+    for item in items
+        result.add(item.name())
+    end
+    return result
+end
+
+function first<T>(items: List<T>) returns T?
+    return items.first()
+end
+
+function main()
+    uses console
+
+    // Values of different types in one list
+    var shapes: List<Shape> = [Square(side: 2), Oblong(width: 2, height: 5)]
+    shapes.add(Blob.dot)
+    shapes.add(Blob.lump(size: 7, label: "lump"))
+    const square = Square(side: 3)
+    shapes.add(square.copy())
+    shapes.add(Box(item: 1, size: 1))
+    keep(Box(item: [1, 2], size: 2), shapes: change shapes)
+    keep(make("pebble", size: 4), shapes: change shapes)
+    console.print("{shapes.length()} shapes, total area {total(shapes)}")
+    for shape in shapes
+        console.print(describe(shape))
+    end
+
+    // Lending a value as its interface, and making interface values
+    console.print("{describe(square)} | {describe(Blob.dot)} | {describe(make("oblong", size: 4))}")
+    const made = make("box", size: 2)
+    const copied = made.copy()
+    console.print("{made.name()} {copied.area()} {describe(shapes[1])} {shapes[3].name()}")
+
+    // An interface value that may be absent
+    const none: List<Shape> = []
+    const best = biggest(shapes) else make("square", size: 0)
+    console.print("{best.name()} {best.area()} {total(none)}")
+    if const found = biggest(none)
+        console.print("unexpected {found.area()}")
+    else
+        console.print("no biggest")
+    end
+    if const found = maybe(6)
+        console.print("maybe {found.area()}")
+    end
+    const absent = maybe(-1) else Square(side: 1)
+    console.print("{absent.area()}")
+
+    // Records, variants and maps that hold interface values
+    var drawing = Drawing(title: "plan", main: Square(side: 4), extra: nothing, parts: [Blob.dot])
+    drawing.parts.add(Oblong(width: 3, height: 3))
+    drawing.extra = Blob.lump(size: 2, label: "spare")
+    const second = drawing.copy()
+    drawing.main = make("box", size: 3)
+    console.print("{drawing.main.name()} {second.main.name()} {total(drawing.parts)} {second.title}")
+    if const extra = drawing.extra
+        console.print("extra {extra.name()}")
+    end
+    const slots = [Slot.empty, Slot.holding(shape: Square(side: 5))]
+    for slot in slots
+        match slot
+            case empty
+                console.print("empty slot")
+            case holding(shape)
+                console.print("slot holds {describe(shape)}")
+        end
+    end
+    var by_name: Map<Text, Shape> = [:]
+    by_name.set("a", value: Square(side: 6))
+    by_name.set("b", value: make("blob", size: 9))
+    console.print("{by_name["a"].area()} {by_name["b"].name()} {by_name.length()}")
+
+    // Changing through an interface, and replacing an interface value
+    var current: Shape = Square(side: 1)
+    console.print("{replace(change current, with: Oblong(width: 1, height: 1))} {current.area()}")
+    var small: Counter = Small(count: 0, log: [])
+    var endless: Counter = Endless(count: 0)
+    console.print("{run(change small)} | {run(change endless)} | {run(change endless)}")
+    console.print("{close(move small)} | {close(move endless)} | {close(Endless(count: -1))}")
+
+    // Generic code used with the interface as its type
+    console.print("{area_of(square)} {area_of(made)} {names(shapes)} {names([Square(side: 1)])}")
+    if const one = first(shapes)
+        console.print("first {one.name()}")
+    end
+end

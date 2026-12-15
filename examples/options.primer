@@ -1,0 +1,53 @@
+// The options a program is started with: `primer.options`.
+//
+//     ./primer run examples/options.primer Ada Grace
+//     ./primer run examples/options.primer --shout -t 2 Ada
+//     ./primer run examples/options.primer --greeting=Welcome Ada
+//     ./primer run examples/options.primer --help
+//     ./primer run examples/options.primer --shot Ada          a mistake, and what is said about it
+//
+// The options are declared the way the help shows them, and the help is made from the declaration.
+module options_example
+
+import primer.console
+import primer.environment
+import primer.options
+
+function greeting(word: Text, name: Text, shout: Boolean) returns Text
+    example greeting("Hello", name: "Ada", shout: false) == "Hello, Ada."
+    example greeting("Hello", name: "Ada", shout: true) == "HELLO, ADA!"
+
+    if shout
+        return "{word}, {name}!".to_upper()
+    end
+    return "{word}, {name}."
+end
+
+function main()
+    uses console, environment
+    var wanted = options.declare("greet", about: "Greets the people it is given.")
+    wanted.add("-s, --shout", about: "in capital letters")
+    wanted.add("-t, --times NUMBER", about: "how often each one is greeted: 1 if this is left out")
+    wanted.add("--greeting WORD", about: "what to say in place of Hello")
+    wanted.takes("NAME...", about: "who is greeted")
+
+    const given = wanted.read(environment.arguments()) else
+        console.print(error.message)
+        console.print(wanted.usage())
+        return
+    end
+    if given.has("help")
+        console.print(wanted.help())
+        return
+    end
+    const times = (given.value("times") else "1").to_integer() else
+        console.print("`--times` needs a whole number.")
+        return
+    end
+    const word = given.value("greeting") else "Hello"
+    for name in given.arguments
+        for count in range(1, to: times)
+            console.print(greeting(word, name: name, shout: given.has("shout")))
+        end
+    end
+end

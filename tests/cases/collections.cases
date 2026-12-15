@@ -1,0 +1,1042 @@
+=== sets: each item is held once, in the order it was added
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    var seen: Set<Text> = []
+    console.print("{seen.is_empty()} {seen.length()} {seen}")
+    seen.add("pear")
+    seen.add("apple")
+    seen.add("pear")
+    console.print("{seen.is_empty()} {seen.length()} {seen}")
+    console.print("{seen.contains("apple")} {seen.contains("fig")}")
+    seen.remove("pear")
+    seen.remove("never there")
+    console.print("{seen}")
+    seen.add("pear")
+    console.print("{seen}")
+end
+--- run
+--- prints
+true 0 []
+false 2 ["pear", "apple"]
+true false
+["apple"]
+["apple", "pear"]
+=== sets: a list that is written where a set is expected is a set
+--- file main.primer
+module main
+import primer.console
+
+record Basket
+    fruit: Set<Text>
+end
+
+function count(of: Set<Integer>) returns Integer
+    return of.length()
+end
+
+function small() returns Set<Integer>
+    return [1, 2, 2, 3, 3, 3]
+end
+
+function main()
+    uses console
+    const numbers: Set<Integer> = [3, 1, 3, 2, 1]
+    console.print("{numbers} {count([7, 7, 7])} {small()}")
+    const basket = Basket(fruit: ["fig", "fig", "plum"])
+    console.print("{basket}")
+    const maybe: Set<Integer>? = [5, 5]
+    if const some = maybe
+        console.print("{some} {some.length()}")
+    end
+    var groups: Map<Text, Set<Integer>> = ["odd": [1, 3, 1]]
+    groups.set("even", value: [2, 4])
+    groups["even"].add(6)
+    groups["even"].add(2)
+    console.print("{groups}")
+end
+--- run
+--- prints
+[3, 1, 2] 1 [1, 2, 3]
+Basket(fruit: ["fig", "plum"])
+[5] 1
+["odd": [1, 3], "even": [2, 4, 6]]
+=== sets: union, intersection, difference and is_subset_of make new sets and leave the old ones
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    const a: Set<Integer> = [1, 2, 3]
+    const b: Set<Integer> = [3, 4, 2]
+    const none: Set<Integer> = []
+    console.print("{a.union(b)} {b.union(a)} {a.union(none)} {none.union(none)}")
+    console.print("{a.intersection(b)} {b.intersection(a)} {a.intersection(none)}")
+    console.print("{a.difference(b)} {b.difference(a)} {none.difference(a)} {a.difference(none)}")
+    console.print("{a.is_subset_of(b)} {a.intersection(b).is_subset_of(a)} {none.is_subset_of(a)} {a.is_subset_of(a)}")
+    console.print("{a.union([9, 1])} {a.difference([1, 2, 3]).is_empty()}")
+    console.print("{a} {b}")
+end
+--- run
+--- prints
+[1, 2, 3, 4] [3, 4, 2, 1] [1, 2, 3] []
+[2, 3] [3, 2] []
+[1] [4] [] [1, 2, 3]
+false true true true
+[1, 2, 3, 9] true
+[1, 2, 3] [3, 4, 2]
+=== sets: two sets are equal when they hold the same items, in any order
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    const a: Set<Text> = ["x", "y", "z"]
+    const b: Set<Text> = ["z", "x", "y"]
+    const c: Set<Text> = ["x", "y"]
+    console.print("{a == b} {a != b} {a == c} {c == a} {a == ["y", "z", "x", "x"]}")
+    const lists = [a.to_list(), b.to_list()]
+    console.print("{lists[0] == lists[1]} {[a.copy(), c.copy()].contains(b)}")
+end
+--- run
+--- prints
+true false false false true
+false true
+=== sets: for goes through a set, which cannot be changed meanwhile
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    const letters: Set<Text> = ["b", "a", "b", "c"]
+    for letter in letters
+        console.print(letter)
+    end
+    for position, letter in letters
+        console.print("{position} {letter}")
+    end
+    var total = 0
+    for number in [4, 4, 5].to_set()
+        total = total + number
+    end
+    console.print("{total}")
+end
+--- run
+--- prints
+b
+a
+c
+0 b
+1 a
+2 c
+9
+=== sets: to_set and to_list go between a list and a set
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    const words = ["to", "be", "or", "not", "to", "be"]
+    const different = words.to_set()
+    console.print("{different.length()} of {words.length()}: {different.to_list().sort()}")
+    console.print("{different.to_list().to_set() == different} {words.to_set().to_list().join(" ")}")
+    const empty: List<Integer> = []
+    console.print("{empty.to_set()} {empty.to_set().to_list()}")
+end
+--- run
+--- prints
+4 of 6: ["be", "not", "or", "to"]
+true to be or not
+[] []
+=== sets: records and variants that are Hashable can be items
+--- file main.primer
+module main
+import primer.console
+
+record Point implements Hashable
+    x: Integer
+    y: Integer
+end
+
+variant Suit implements Hashable
+    hearts
+    spades
+    other(name: Text)
+end
+
+function main()
+    uses console
+    var visited: Set<Point> = [Point(x: 0, y: 0)]
+    visited.add(Point(x: 1, y: 0))
+    visited.add(Point(x: 0, y: 0))
+    console.print("{visited.length()} {visited.contains(Point(x: 1, y: 0))} {visited.contains(Point(x: 0, y: 1))}")
+    visited.remove(Point(x: 0, y: 0))
+    console.print("{visited}")
+    const suits: Set<Suit> = [Suit.hearts, Suit.other(name: "stars"), Suit.hearts, Suit.other(name: "stars"), Suit.spades]
+    console.print("{suits}")
+    const flags: Set<Boolean> = [true, true, false]
+    const small: Set<Byte> = [255, 0, 255]
+    console.print("{flags} {small}")
+end
+--- run
+--- prints
+2 true false
+[Point(x: 1, y: 0)]
+[Suit.hearts, Suit.other(name: "stars"), Suit.spades]
+[true, false] [255, 0]
+=== sets: a function with a type parameter can make a set when the parameter is Hashable
+--- file main.primer
+module main
+import primer.console
+
+function different<T>(items: List<T>) returns Set<T>
+    where T is Hashable
+    var found: Set<T> = []
+    for item in items
+        found.add(item.copy())
+    end
+    return found
+end
+
+function shared<T>(first: List<T>, second: List<T>) returns List<T>
+    where T is Hashable
+    return first.to_set().intersection(second.to_set()).to_list()
+end
+
+function main()
+    uses console
+    console.print("{different([3, 3, 1])} {different(["a", "b", "a"])}")
+    console.print("{shared(["a", "b", "c"], second: ["c", "a", "d"])}")
+end
+--- run
+--- prints
+[3, 1] ["a", "b"]
+["a", "c"]
+=== sets: a copy is its own set, and a set can be given away
+--- file main.primer
+module main
+import primer.console
+
+function grown(move from: Set<Text>) returns Set<Text>
+    var all = move from
+    all.add("more")
+    return all
+end
+
+function add_twice(change to: Set<Text>, word: Text)
+    to.add(word.copy())
+    to.add(word.copy())
+end
+
+function main()
+    uses console
+    var first: Set<Text> = ["one"]
+    const second = first.copy()
+    add_twice(change first, word: "two")
+    console.print("{first} {second}")
+    const third = grown(move first)
+    console.print("{third} {second}")
+    var nested: List<Set<Text>> = [second.copy(), third.copy()]
+    nested[0].add("only here")
+    console.print("{nested} {second}")
+end
+--- run
+--- prints
+["one", "two"] ["one"]
+["one", "two", "more"] ["one"]
+[["one", "only here"], ["one", "two", "more"]] ["one"]
+=== sets: many items are found quickly
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    var numbers: Set<Integer> = []
+    var n = 0
+    while n < 200000
+        numbers.add((n * 7919) % 50000)
+        n = n + 1
+    end
+    var found = 0
+    n = 0
+    while n < 100000
+        if numbers.contains(n)
+            found = found + 1
+        end
+        n = n + 1
+    end
+    console.print("{numbers.length()} {found}")
+    var words: Set<Text> = []
+    n = 0
+    while n < 20000
+        words.add("word {n % 3000}")
+        n = n + 1
+    end
+    console.print("{words.length()} {words.contains("word 2999")} {words.contains("word 3000")}")
+end
+--- run
+--- prints
+50000 50000
+3000 true false
+=== sets: tasks are lent sets, and return them
+--- file main.primer
+module main
+import primer.console
+
+function multiples(of: Integer, among: Set<Integer>) returns Set<Integer>
+    var found: Set<Integer> = []
+    for number in among
+        if number % of == 0
+            found.add(number)
+        end
+    end
+    return found
+end
+
+function size(move of: Set<Text>) returns Integer
+    return of.length()
+end
+
+function main()
+    uses console
+    const numbers: Set<Integer> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    var results: List<Set<Integer>> = []
+    together
+        start multiples(2, among: numbers)
+        start multiples(3, among: numbers)
+        start multiples(13, among: numbers)
+    end into results
+    console.print("{results}")
+    console.print("{results[0].intersection(results[1])}")
+    var sizes: List<Integer> = []
+    const words: Set<Text> = ["a", "b"]
+    together
+        start size(move words)
+        start size(["x", "y", "x", "z"])
+    end into sizes
+    console.print("{sizes}")
+end
+--- run
+--- prints
+[[2, 4, 6, 8, 10, 12], [3, 6, 9, 12], []]
+[6, 12]
+[2, 3]
+=== sets: what a set cannot hold
+--- file main.primer
+module main
+
+record Plain
+    x: Integer
+end
+
+interface Shape
+    function area(self) returns Integer
+end
+
+function first(items: Set<Decimal>)
+end
+
+function second(items: Set<Plain>)
+end
+
+function third(items: Set<List<Integer>>)
+end
+
+function fourth(items: Set<Set<Integer>>)
+end
+
+function fifth<T>(items: Set<T>)
+end
+
+function sixth(items: Set)
+end
+
+function seventh(items: Set<Text, Integer>)
+end
+
+function eighth(items: Set<Float>)
+end
+
+function main()
+    const a = [1.5, 2.5].to_set()
+    const b = [Plain(x: 1)].to_set()
+    const c = [[1], [2]].to_set()
+end
+--- check
+--- problems
+main.primer:11:23 Set items must be Text or Integer, not Decimal.
+main.primer:14:24 Set items must be `Hashable`, and Plain is not. Write `implements Hashable` after the name where `Plain` is declared.
+main.primer:17:23 Set items must be Text or Integer, not List<Integer>.
+main.primer:20:24 Set items must be Text or Integer, not Set<Integer>.
+main.primer:23:26 Set items must be Text or Integer, not T. Add `where T is Hashable` to put it in a set.
+main.primer:26:23 A set type names what it holds, for example `Set<Text>`.
+main.primer:29:25 A set type names what it holds, for example `Set<Text>`.
+main.primer:32:24 Set items must be Text or Integer, not Float.
+main.primer:36:26 Set items must be Text or Integer, not Decimal.
+main.primer:37:29 Set items must be `Hashable`, and Plain is not. Write `implements Hashable` after the name where `Plain` is declared.
+main.primer:38:26 Set items must be Text or Integer, not List<Integer>.
+=== sets: mistakes with a set are explained
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    const fixed: Set<Integer> = [1]
+    fixed.add(2)
+    fixed.remove(1)
+    var numbers: Set<Integer> = ["one"]
+    numbers.add("two")
+    console.print("{numbers[0]}")
+    for number in numbers
+        numbers.add(number + 1)
+    end
+    console.print("{numbers.has(1)}")
+    const both = numbers.union(["x"])
+    const same = numbers == ["x"]
+    const other: Set<Text> = ["a"]
+    const mixed = numbers.union(other)
+    const under = numbers.is_subset_of([1.5])
+    const order = numbers < numbers
+    const sorted = numbers.reverse()
+    const unknown = [].to_set()
+    numbers.add()
+    numbers.add(1, 2)
+end
+--- check
+--- problems
+main.primer:7:11 `fixed` is a const, so it cannot be changed. Declare it with `var` to allow changes.
+main.primer:8:11 `fixed` is a const, so it cannot be changed. Declare it with `var` to allow changes.
+main.primer:9:34 This set holds Integer, but this item is Text.
+main.primer:10:17 `add` expects Integer for `item`, but this is Text.
+main.primer:11:28 A set has no positions, so `[...]` cannot read from it. Ask it with `contains`, go through it with `for`, or make a list of it with `to_list()`.
+main.primer:13:17 `numbers` cannot be changed while `number` is still reading it.
+main.primer:15:29 Set<Integer> has no function `has`. A set is asked with `contains`.
+main.primer:16:33 This set holds Integer, but this item is Text.
+main.primer:17:30 This set holds Integer, but this item is Text.
+main.primer:19:33 `union` expects Set<Integer> for `other`, but this is Set<Text>.
+main.primer:20:41 This set holds Integer, but this item is Decimal.
+main.primer:21:27 `<` works on Integer, Decimal and Text, not Set<Integer>.
+main.primer:22:28 Set<Integer> has no function `reverse`.
+main.primer:23:21 The type of this empty list is not known. Declare it, for example `var names: List<Text> = []`.
+main.primer:24:13 `add` takes 1 argument(s), but 0 given.
+main.primer:25:13 `add` takes 1 argument(s), but 2 given.
+=== sets: a map is asked with has, and a list with contains
+--- file main.primer
+module main
+
+function main()
+    const ages = ["ann": 30]
+    const names = ["ann"]
+    const a = ages.contains("ann")
+    const b = names.has("ann")
+end
+--- check
+--- problems
+main.primer:6:20 Map<Text, Integer> has no function `contains`. A map is asked for a key with `has`.
+main.primer:7:21 List<Text> has no function `has`. A list is asked with `contains`.
+=== sets: Set is the name of a type, so nothing else can have it
+--- file main.primer
+module main
+
+record Set
+    items: List<Integer>
+end
+
+variant Queue
+    empty
+end
+
+function main()
+end
+--- check
+--- problems
+main.primer:3:8 The name `Set` is already used by a built-in type.
+main.primer:7:9 The name `Queue` is already used by a built-in type.
+=== queues: items leave in the order they came
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    var waiting: Queue<Text> = []
+    console.print("{waiting.is_empty()} {waiting.length()} {waiting} {waiting.take() else "nothing"} {waiting.first() else "nothing"}")
+    waiting.add("ann")
+    waiting.add("ben")
+    waiting.add("cy")
+    console.print("{waiting.is_empty()} {waiting.length()} {waiting}")
+    console.print("{waiting.first() else "nothing"} {waiting.length()}")
+    const next = waiting.take() else "nothing"
+    console.print("{next} {waiting}")
+    if const after = waiting.take()
+        console.print("{after} {waiting}")
+    end
+    waiting.add("di")
+    console.print("{waiting.take() else "nothing"} {waiting.take() else "nothing"} {waiting.take() else "nothing"} {waiting}")
+end
+--- run
+--- prints
+true 0 [] nothing nothing
+false 3 ["ann", "ben", "cy"]
+ann 3
+ann ["ben", "cy"]
+ben ["cy"]
+cy di nothing []
+=== queues: a list that is written where a queue is expected is a queue, the first item at the front
+--- file main.primer
+module main
+import primer.console
+
+record Desk
+    name: Text
+    line: Queue<Text>
+end
+
+function served(move line: Queue<Integer>) returns List<Integer>
+    var order: List<Integer> = []
+    var left = move line
+    while true
+        const next = left.take() else
+            break
+        end
+        order.add(next)
+    end
+    return order
+end
+
+function main()
+    uses console
+    const numbers: Queue<Integer> = [3, 1, 3]
+    console.print("{numbers} {numbers.first() else 0} {served([9, 8, 7])}")
+    var desk = Desk(name: "returns", line: ["ann", "ben"])
+    desk.line.add("cy")
+    const first = desk.line.take() else "nobody"
+    console.print("{first} {desk}")
+    console.print("{[1, 2, 3].to_queue()} {numbers.to_list().sort()} {numbers.to_list().to_queue() == numbers}")
+    const maybe: Queue<Integer>? = [5]
+    if const some = maybe
+        console.print("{some} {some.length()}")
+    end
+end
+--- run
+--- prints
+[3, 1, 3] 3 [9, 8, 7]
+ann Desk(name: "returns", line: ["ben", "cy"])
+[1, 2, 3] [1, 3, 3] true
+[5] 1
+=== queues: the ring grows while its front is in the middle, and keeps the order
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    var line: Queue<Integer> = [1, 2, 3, 4]
+    const a = line.take() else 0
+    const b = line.take() else 0
+    const c = line.take() else 0
+    line.add(5)
+    line.add(6)
+    line.add(7)
+    console.print("{a} {b} {c} {line} {line.length()}")
+    line.add(8)
+    line.add(9)
+    console.print("{line} {line.first() else 0}")
+    var taken: List<Integer> = []
+    var round = 0
+    while round < 100000
+        line.add(round)
+        const next = line.take() else -1
+        if round % 20000 == 0
+            taken.add(next)
+        end
+        if round % 3 == 0
+            line.add(-round)
+        end
+        round = round + 1
+    end
+    console.print("{taken} {line.length()} {line.first() else 0}")
+    var total = 0
+    for number in line
+        total = total + number
+    end
+    var emptied = 0
+    while not line.is_empty()
+        const next = line.take() else 0
+        total = total - next
+        emptied = emptied + 1
+    end
+    console.print("{total} {emptied} {line}")
+end
+--- run
+--- prints
+1 2 3 [4, 5, 6, 7] 4
+[4, 5, 6, 7, 8, 9] 4
+[4, 14995, 29995, 44995, 59995] 33340 74995
+0 33340 []
+=== queues: for goes through a queue from the front, and takes nothing
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    var jobs: Queue<Text> = ["wash", "dry"]
+    jobs.add("fold")
+    const first = jobs.take() else ""
+    jobs.add(first.copy())
+    for job in jobs
+        console.print(job)
+    end
+    for position, job in jobs
+        console.print("{position} {job}")
+    end
+    console.print("{jobs.length()}")
+end
+--- run
+--- prints
+dry
+fold
+wash
+0 dry
+1 fold
+2 wash
+3
+=== queues: equal when they hold the same items in the same order; a copy is its own queue
+--- file main.primer
+module main
+import primer.console
+
+record Job
+    name: Text
+    tries: Integer
+end
+
+function retry(change jobs: Queue<Job>)
+    var job = jobs.take() else
+        return
+    end
+    job.tries = job.tries + 1
+    jobs.add(move job)
+end
+
+function main()
+    uses console
+    var jobs: Queue<Job> = [Job(name: "send", tries: 0), Job(name: "print", tries: 0)]
+    const before = jobs.copy()
+    retry(change jobs)
+    console.print("{jobs}")
+    console.print("{before}")
+    console.print("{jobs == before} {jobs != before} {before == before.copy()}")
+    retry(change jobs)
+    console.print("{jobs.first() else Job(name: "", tries: -1)}")
+    const a: Queue<Integer> = [1, 2]
+    console.print("{a == [1, 2]} {a == [2, 1]} {a == [1, 2, 3]}")
+    var lines: Map<Text, Queue<Integer>> = [:]
+    lines.set("a", value: [1])
+    lines["a"].add(2)
+    const one = lines["a"].take() else 0
+    console.print("{one} {lines}")
+    var empty: Queue<Job> = []
+    retry(change empty)
+    console.print("{empty}")
+end
+--- run
+--- prints
+[Job(name: "print", tries: 0), Job(name: "send", tries: 1)]
+[Job(name: "send", tries: 0), Job(name: "print", tries: 0)]
+false true true
+Job(name: "send", tries: 1)
+true false false
+1 ["a": [2]]
+[]
+=== queues: tasks are lent queues, are given them, and return them
+--- file main.primer
+module main
+import primer.console
+
+function total(of: Queue<Integer>) returns Integer
+    var sum = 0
+    for number in of
+        sum = sum + number
+    end
+    return sum
+end
+
+function doubled(move from: Queue<Integer>) returns Queue<Integer>
+    var left = move from
+    var made: Queue<Integer> = []
+    while true
+        const next = left.take() else
+            break
+        end
+        made.add(next * 2)
+    end
+    return made
+end
+
+function main()
+    uses console
+    const numbers: Queue<Integer> = [1, 2, 3]
+    var sums: List<Integer> = []
+    together
+        start total(numbers)
+        start total([10, 20])
+    end into sums
+    console.print("{sums}")
+    var made: List<Queue<Integer>> = []
+    together
+        start doubled(move numbers)
+        start doubled([5])
+    end into made
+    console.print("{made}")
+end
+--- run
+--- prints
+[6, 30]
+[[2, 4, 6], [10]]
+=== queues: mistakes with a queue are explained
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    const fixed: Queue<Integer> = [1]
+    fixed.add(2)
+    const gone = fixed.take()
+    var numbers: Queue<Integer> = ["one"]
+    numbers.add("two")
+    console.print("{numbers[0]}")
+    for number in numbers
+        numbers.add(number + 1)
+    end
+    const next = numbers.take()
+    const more = next + 1
+    const found = numbers.contains(1)
+    const same = numbers == ["x"]
+    const order = numbers < numbers
+    const taken = numbers.take(2)
+    const unknown = [].to_queue()
+end
+
+function first(line: Queue)
+end
+
+function second(line: Queue<Text, Integer>)
+end
+
+function third(lines: Set<Queue<Integer>>)
+end
+
+function fourth(lines: Map<Queue<Integer>, Text>)
+end
+--- check
+--- problems
+main.primer:7:11 `fixed` is a const, so it cannot be changed. Declare it with `var` to allow changes.
+main.primer:8:24 `fixed` is a const, so it cannot be changed. Declare it with `var` to allow changes.
+main.primer:9:36 This queue holds Integer, but this item is Text.
+main.primer:10:17 `add` expects Integer for `item`, but this is Text.
+main.primer:11:28 A queue gives its items from the front, so `[...]` cannot read from it. Take the next one with `take()`, look at it with `first()`, or make a list of it with `to_list()`.
+main.primer:13:17 `numbers` cannot be changed while `number` is still reading it.
+main.primer:16:23 `+` needs both sides to be the same type, but these are Integer? and Integer.
+main.primer:17:27 Queue<Integer> has no function `contains`.
+main.primer:18:30 This queue holds Integer, but this item is Text.
+main.primer:19:27 `<` works on Integer, Decimal and Text, not Queue<Integer>.
+main.primer:20:27 `take` takes 0 argument(s), but 1 given.
+main.primer:21:21 The type of this empty list is not known. Declare it, for example `var names: List<Text> = []`.
+main.primer:24:22 A queue type names what it holds, for example `Queue<Text>`.
+main.primer:27:23 A queue type names what it holds, for example `Queue<Text>`.
+main.primer:30:23 Set items must be Text or Integer, not Queue<Integer>.
+main.primer:33:24 Map keys must be Text or Integer, not Queue<Integer>.
+=== collections: the example program
+--- primer run $PRIMER/examples/collections.primer
+--- prints
+0 stop(s) to Harbour
+1 stop(s) to Market
+2 stop(s) to Castle
+2 stop(s) to Bridge
+3 stop(s) to Hill
+3 stop(s) to Mill
+Next to Castle or Bridge: Bridge, Castle, Hill, Market, Mill
+Next to both: Market
+Next to Castle only: Bridge, Hill
+No way to: Island
+--- primer test $PRIMER/examples/collections.primer
+--- prints
+4 example(s) passed, 0 failed.
+=== list: `take_at` takes an item out of a list, and it belongs to whoever took it
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    var numbers = [10, 20, 30, 40]
+    const second = numbers.take_at(1)
+    console.print("{second} {numbers}")
+    var names = ["a", "b", "c"]
+    const last = names.take_at(2)
+    const first = names.take_at(0)
+    console.print("{first} {last} {names}")
+    var lists = [[1, 2], [3]]
+    var inner = lists.take_at(0)
+    inner.add(9)
+    console.print("{inner} {lists}")
+    const gone = names.take_at(5)
+    console.print(gone)
+end
+--- run
+--- prints
+20 [10, 30, 40]
+a c ["b"]
+[1, 2, 9] [[3]]
+--- stops 18
+Index 5 is outside the list, which has 1 item(s).
+=== range: `range(from, below:)` is half-open in loops and as a list
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    var sum = 0
+    for i in range(0, below: 5)
+        sum = sum + i
+    end
+    var empty = 0
+    for i in range(5, below: 5)
+        empty = empty + 1
+    end
+    for i in range(5, below: 2)
+        empty = empty + 1
+    end
+    var neg: List<Integer> = []
+    for i in range(-2, below: 2)
+        neg.add(i)
+    end
+    const as_list = range(0, below: 4)
+    const empty_list = range(3, below: 3)
+    const back_list = range(4, below: 2)
+    console.print("{sum} {empty} {neg} {as_list} {empty_list} {back_list}")
+end
+--- run
+--- prints
+10 0 [-2, -1, 0, 1] [0, 1, 2, 3] [] []
+=== map: `get_or_set` returns the entry or stores and returns the default
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    var counts: Map<Text, Integer> = [:]
+    const a = counts.get_or_set("apples", default: 1)
+    const b = counts.get_or_set("apples", default: 99)
+    counts["apples"] = counts["apples"] + 4
+    const c = counts.get_or_set("apples", default: 0)
+    console.print("{a} {b} {c} {counts}")
+    var groups: Map<Text, List<Integer>> = [:]
+    const first = groups.get_or_set("odd", default: [1])
+    groups["odd"].add(3)
+    const second = groups.get_or_set("odd", default: [99])
+    const even = groups.get_or_set("even", default: [])
+    groups["even"].add(2)
+    console.print("{first} {second} {even} {groups}")
+end
+--- run
+--- prints
+1 1 5 ["apples": 5]
+[1] [1, 3] [] ["odd": [1, 3], "even": [2]]
+=== list: packed `List<Boolean>` and `List<Byte>` support every list operation
+--- file main.primer
+module main
+
+import primer.console
+import primer.json
+
+function flip(change flag: Boolean)
+    flag = not flag
+end
+
+function bump(change b: Byte)
+    b = (b.to_integer() + 10).to_byte() else 0
+end
+
+function main()
+    uses console
+    var flags: List<Boolean> = []
+    for i in range(0, below: 70)
+        flags.add(i % 2 == 0)
+    end
+    flags[1] = true
+    flags[2] = false
+    flip(change flags[1])
+    var trues = 0
+    for pos, f in flags
+        if f
+            trues = trues + 1
+        end
+    end
+    const small = [true, false, true]
+    const dup = small.copy()
+    console.print("{flags.length()} {trues} {small == dup} {small.first()} {small.last()} {small.at(1)}")
+
+    var bytes: List<Byte> = [30, 10, 20]
+    bytes.add(40)
+    bytes.insert(5, at: 1)
+    const taken = bytes.take_at(2)
+    bytes.remove_at(0)
+    bump(change bytes[1])
+    const sliced = bytes.slice(0, length: 2)
+    const rev = bytes.reverse()
+    const sorted = bytes.sort()
+    const desc = bytes.sort_by(function(b) 0 - b.to_integer())
+    const only_big = bytes.filter(function(b) b.to_integer() >= 30)
+    const as_bools = bytes.map(function(b) b.to_integer() >= 30)
+    const as_ints = as_bools.map(function(f) f.to_text())
+    const set_back = bytes.to_set().to_list()
+    const queue_back = bytes.to_queue().to_list()
+    var bmap: Map<Byte, Boolean> = [1: true, 2: false]
+    const mkeys = bmap.keys()
+    const mvals = bmap.values()
+    const encoded = json.encode(bytes)
+    const decoded = json.decode<List<Byte>>(encoded) else []
+    console.print("{taken} {bytes} {sliced} {rev} {sorted} {desc}")
+    console.print("{only_big} {as_bools} {as_ints} {bytes.contains(30)} {bytes.minimum()} {bytes.maximum()}")
+    console.print("{set_back} {queue_back} {mkeys} {mvals} {decoded == bytes}")
+    const bad = flags[100]
+    console.print("{bad}")
+end
+--- run
+--- prints
+70 34 true true true false
+10 [5, 30, 40] [5, 30] [40, 30, 5] [5, 30, 40] [40, 30, 5]
+[30, 40] [false, true, true] ["false", "true", "true"] true 5 40
+[5, 30, 40] [5, 30, 40] [1, 2] [true, false] true
+--- stops 56
+Index 100 is outside the list, which has 70 item(s).
+=== map: `for k, v in map` and `for k in map` iterate entries in order without allocation
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    var scores: Map<Text, Integer> = ["ada": 10, "bob": 20, "cy": 30]
+    var pairs: List<Text> = []
+    for name, score in scores
+        pairs.add("{name}={score}")
+    end
+    var keys_only: List<Text> = []
+    for name in scores
+        keys_only.add(name.copy())
+    end
+    var nested: Map<Text, List<Integer>> = ["a": [1, 2], "b": [3]]
+    var total = 0
+    for k, items in nested
+        for n in items
+            total = total + n
+        end
+    end
+    console.print("{pairs} {keys_only} {total}")
+end
+--- run
+--- prints
+["ada=10", "bob=20", "cy=30"] ["ada", "bob", "cy"] 6
+=== collections: `pop`, `clear`, `add_all`, and `index_of` work across collections
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    var words = ["a", "b", "c"]
+    const p1 = words.pop() else "none"
+    words.add_all(["d", "e"])
+    words.add_all(words)
+    const idx = words.index_of("d") else -1
+    const miss = words.index_of("z") else -1
+    console.print("{p1} {words} {idx} {miss}")
+    words.clear()
+    const p2 = words.pop() else "empty"
+    console.print("{words.length()} {p2}")
+
+    var flags = [true, false]
+    flags.add_all(flags)
+    const pf = flags.pop() else true
+    const fi = flags.index_of(false) else -1
+    console.print("{pf} {flags} {fi}")
+    flags.clear()
+    console.print("{flags.length()}")
+
+    var m: Map<Text, List<Integer>> = ["x": [1], "y": [2]]
+    m.clear()
+    m.set("z", value: [3])
+    var s: Set<Text> = ["a", "b"]
+    s.clear()
+    s.add("c")
+    var q: Queue<Text> = ["first", "second"]
+    q.clear()
+    q.add("third")
+    console.print("{m} {s.to_list()} {q.to_list()}")
+end
+--- run
+--- prints
+c ["a", "b", "d", "e", "a", "b", "d", "e"] 2 -1
+0 empty
+false [true, false, true] 1
+0
+["z": [3]] ["c"] ["third"]
+=== text and bytes: trimming, `last_index_of`, `repeat`, `add_text`, `clear`, and prefix/suffix checks
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    const s = "  hello  "
+    console.print("[{s.trim_start()}] [{s.trim_end()}]")
+    const p = "prefix_body_suffix"
+    console.print("{p.trim_prefix("prefix_")} {p.trim_suffix("_suffix")} {p.trim_prefix("no")}")
+    const u = "café-café"
+    const li = u.last_index_of("café") else -1
+    const le = u.last_index_of("") else -1
+    const lm = u.last_index_of("xyz") else -1
+    console.print("{li} {le} {lm} [{"ab".repeat(3)}] [{"ab".repeat(0)}]")
+
+    var buf: Bytes = []
+    buf.add_text("hello ")
+    buf.add_text("world")
+    const bi = buf.index_of(119) else -1
+    const bm = buf.index_of(90) else -1
+    const sw = buf.starts_with("hello".to_bytes())
+    const ew = buf.ends_with("world".to_bytes())
+    const sw2 = buf.starts_with("world".to_bytes())
+    console.print("{buf.to_text() else ""} {bi} {bm} {sw} {ew} {sw2}")
+    buf.clear()
+    buf.add_text("ok")
+    console.print("{buf.length()} {buf.to_text() else ""}")
+end
+--- run
+--- prints
+[hello  ] [  hello]
+body_suffix prefix_body prefix_body_suffix
+5 9 -1 [ababab] []
+hello world 6 -1 true true false
+2 ok

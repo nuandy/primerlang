@@ -1,0 +1,79 @@
+// A store of keys and values in a file, which survives a crash: `primer.store`.
+//
+// Run it a few times, from the top folder of Primer:
+//
+//     ./primer run examples/store.primer
+//
+// It counts its own runs in `examples/store/visits.store`, and keeps a line about each of the last three.
+module store_example
+
+import primer.console
+import primer.store
+
+// The number that a value holds, or 0 for no value.
+function number_in(move value: Text?) returns Integer
+    example number_in("12") == 12
+    example number_in(nothing) == 0
+    example number_in("twelve") == 0
+
+    const text = move value else return 0
+    return text.to_integer() else 0
+end
+
+function ordinal(number: Integer) returns Text
+    example ordinal(1) == "1st"
+    example ordinal(2) == "2nd"
+    example ordinal(11) == "11th"
+    example ordinal(23) == "23rd"
+
+    if number % 100 < 11 or number % 100 > 13
+        if number % 10 == 1
+            return "{number}st"
+        else if number % 10 == 2
+            return "{number}nd"
+        else if number % 10 == 3
+            return "{number}rd"
+        end
+    end
+    return "{number}th"
+end
+
+function visit(path: Text) fails store.StoreError
+    uses console
+    uses files under "examples/store/"
+    var visits = try store.open(path)
+    const count = number_in(try visits.get("count")) + 1
+
+    // Changes that happen together. If the machine loses power in the middle of this call, the
+    // file holds all of them when the program runs next, or none of them: the count and the lines about
+    // the visits never disagree.
+    var changes = store.changes()
+    changes.put("count", value: "{count}")
+    changes.put("visit {count}", value: "the {ordinal(count)} time this program ran")
+    if count > 3
+        changes.remove("visit {count - 3}")
+    end
+    try visits.apply(changes)
+    // From here on the visit is on the disk.
+
+    console.print("This is visit {count}.")
+    for key in visits.keys()
+        if key.starts_with("visit ")
+            console.print("  {key}: {(try visits.get(key)) else "?"}")
+        end
+    end
+
+    // The file is only ever added to, so it also holds what was replaced and removed. `compact` writes
+    // it anew without that.
+    console.print("The file is {visits.file_size()} bytes long. {visits.wasted()} of them hold what is no longer needed.")
+    if visits.wasted() > 300
+        try visits.compact()
+        console.print("Tidied: it is {visits.file_size()} bytes long now.")
+    end
+end
+
+function main()
+    uses console
+    uses files under "examples/store/"
+    visit("examples/store/visits.store") else console.print("The store cannot be used: {error.message}")
+end

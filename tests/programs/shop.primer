@@ -1,0 +1,37 @@
+module shop
+
+public interface Priced
+    function price(self) returns Integer
+    function label(self) returns Text
+end
+
+public record Book implements Priced, Comparable, Hashable
+    title: Text
+    pence: Integer
+end
+
+function price(self: Book) returns Integer
+    return self.pence
+end
+
+public function label(self: Book) returns Text
+    return "book: {self.title}"
+end
+
+function compare(self: Book, other: Book) returns Integer
+    return self.pence - other.pence
+end
+
+public function cheapest<T>(items: List<T>) returns T?
+    where T is Priced
+    if items.is_empty()
+        return nothing
+    end
+    var best = items[0].copy()
+    for item in items
+        if item.price() < best.price()
+            best = item.copy()
+        end
+    end
+    return best
+end

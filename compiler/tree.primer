@@ -1,0 +1,294 @@
+// The shape of a parsed Primer program: what parser.primer builds and the later stages read.
+module tree
+
+public record TypeRef
+    name: Text             // "Integer", "lexer.Token", or "function" for a function type
+    arguments: List<TypeRef>
+    optional: Boolean
+    result: List<TypeRef>  // for a function type: empty, or the one type it returns
+    fails: List<TypeRef>   // for a function type: empty, or the one type it fails with
+    effects: List<Effect>  // for a function type: what its functions may use, as in `uses clock, files`
+    scopes: List<Scope>    // and what those may touch: `files under "public/"`
+    line: Integer
+    column: Integer
+end
+
+public record Param
+    name: Text
+    type: TypeRef  // with an empty name where none is written: `self` in an interface, and
+    // the parameters of an anonymous function
+    mode: Text  // "", "change" or "move"
+    line: Integer
+    column: Integer
+end
+
+public record Expr
+    kind: ExprKind
+    id: Integer  // a number unique within its file, so later stages can record facts about it
+    line: Integer
+    column: Integer
+end
+
+public variant ExprKind
+    integer(digits: Text)
+    decimal(digits: Text)
+    text(parts: List<TextPart>)
+    boolean(value: Boolean)
+    nothing_literal
+    error_reference
+    name(name: Text, type_arguments: List<TypeRef>)  // `empty<Integer>` has type arguments
+    list(items: List<Expr>)
+    map(pairs: List<Pair>)
+    binary(operator: Text, left: Expr, right: Expr)
+    unary(operator: Text, operand: Expr)
+    move_expression(operand: Expr)
+    field(target: Expr, name: Text, type_arguments: List<TypeRef>)
+    index(target: Expr, position: Expr)
+    call(callee: Expr, arguments: List<Argument>)
+    else_expression(subject: Expr, handler: Handler)
+    type_check(subject: Expr, target: TypeRef, cast: Boolean)
+    // An anonymous function. `value` holds the one expression of a one-line body, and is empty when
+    // the body is written on the following lines.
+    anonymous(params: List<Param>, value: List<Expr>, body: List<Stmt>)
+end
+
+public variant TextPart
+    plain(content: Text)
+    code(expr: Expr)
+end
+
+public record Pair
+    key: Expr
+    value: Expr
+end
+
+public record Argument
+    name: Text  // empty when the argument is not named
+    mode: Text  // "" or "change"
+    value: Expr
+    line: Integer
+    column: Integer
+end
+
+// What follows `else` after a call that can fail or a value that may be absent.
+public variant Handler
+    pass_on                         // `try`: the failure goes to the caller unchanged
+    fail_with(value: Expr)
+    return_with(value: List<Expr>)  // empty for a bare `return`
+    block(body: List<Stmt>)
+    fallback(value: Expr)
+end
+
+public record Stmt
+    kind: StmtKind
+    line: Integer
+    column: Integer
+end
+
+public variant StmtKind
+    declaration(changeable: Boolean, name: Text, type: List<TypeRef>, value: Expr)
+    tuple_declaration(changeable: Boolean, names: List<Binding>, value: Expr)
+    assignment(target: Expr, value: Expr)
+    if_statement(branches: List<Branch>, has_else: Boolean, else_body: List<Stmt>)
+    // `position` is empty, or the name for the position of each item: `for position, item in items`.
+    for_statement(name: Text, items: Expr, body: List<Stmt>, position: Text)
+    while_statement(condition: Expr, body: List<Stmt>)
+    match_statement(subject: Expr, cases: List<MatchCase>, has_else: Boolean, else_body: List<Stmt>)
+    return_statement(value: List<Expr>)
+    fail_statement(value: Expr)
+    break_statement
+    continue_statement
+    expression(expr: Expr)
+    together_statement(block: Together)
+    start_statement(call: Expr)
+    // `handler` is empty, or what `try` or the `else` after the block's `end` does with a failure.
+    atomically_statement(body: List<Stmt>, handler: List<Handler>)
+    // `timeout` is empty, or the seconds of `case timeout after seconds`.
+    select_statement(cases: List<SelectCase>, timeout: List<Expr>, timeout_body: List<Stmt>, else_body: List<Stmt>)
+end
+
+// A block that ends when every task started in it has ended.
+public record Together
+    body: List<Stmt>
+    limit: List<Expr>           // empty, or how many tasks may run at once: `at most n`
+    within: List<Expr>          // empty, or the seconds of `within seconds`
+    into: List<Expr>            // empty, or the name of the list that collects the results
+    handler: List<Handler>      // empty, or what `try` or `else` does with a failure
+    stopped: List<Handler>      // empty, or what the `stopped` clause does when a task stops the program
+    timeout: List<Handler>      // empty, or what the `timeout` clause does: it fails, returns or is a block
+    timeout_line: Integer
+    interrupted: List<Handler>  // empty, or what the `interrupted` clause does on Ctrl-C or a termination signal
+end
+
+public record SelectCase
+    name: Text
+    channel: Expr
+    sending: List<Expr>
+    body: List<Stmt>
+    line: Integer
+    column: Integer
+end
+
+// One `if` or `else if`. With `if const name = value`, `bound` is the name and `condition` is the value.
+public record Branch
+    bound: Text  // empty for an ordinary condition
+    bound_line: Integer
+    bound_column: Integer
+    condition: Expr
+    body: List<Stmt>
+end
+
+public record Binding
+    name: Text
+    line: Integer
+    column: Integer
+end
+
+public record MatchCase
+    name: Text
+    bindings: List<Binding>
+    body: List<Stmt>
+    line: Integer
+    column: Integer
+end
+
+// A type parameter, as in `record Pair<A, B>`.
+public record TypeParam
+    name: Text
+    line: Integer
+    column: Integer
+end
+
+// An interface, as written after `implements` or `is`.
+public record InterfaceRef
+    name: Text
+    arguments: List<TypeRef>  // the type arguments of an interface with type parameters: `Container<Book>`
+    line: Integer
+    column: Integer
+end
+
+// `where T is Comparable and Showable`
+public record Constraint
+    param: Text
+    interfaces: List<InterfaceRef>
+    line: Integer
+    column: Integer
+end
+
+public record RecordDecl
+    name: Text
+    public: Boolean        // `public record`: other modules may use it. Without `public`, it is for its own module only
+    secret: Boolean        // `secret record`: its values are not shown, compared or copied, and its memory is wiped
+    layout: Text           // "big_endian" or "little_endian" for `record Header layout big_endian`, or empty text
+    type_params: List<TypeParam>
+    fields: List<Param>
+    counts: List<Integer>  // for each field, the `n` of a `Bytes(n)` in a layout, or -1
+    implements: List<InterfaceRef>
+    constraints: List<Constraint>
+    line: Integer
+    column: Integer
+end
+
+public record VariantCase
+    name: Text
+    fields: List<Param>
+    line: Integer
+    column: Integer
+end
+
+public record VariantDecl
+    name: Text
+    public: Boolean
+    type_params: List<TypeParam>
+    cases: List<VariantCase>
+    implements: List<InterfaceRef>
+    constraints: List<Constraint>
+    line: Integer
+    column: Integer
+end
+
+public record Effect
+    name: Text
+    line: Integer
+    column: Integer
+end
+
+public record ScopeEntry
+    text: Text
+    line: Integer
+    column: Integer
+end
+
+// What an effect may touch: `uses files under "reports/", "config/"`.
+public record Scope
+    effect: Text
+    word: Text
+    entries: List<ScopeEntry>
+    line: Integer
+    column: Integer
+end
+
+// A function of an interface: a signature without a body. Its first parameter is `self`.
+public record InterfaceFunction
+    name: Text
+    params: List<Param>
+    returns: List<TypeRef>
+    fails: List<TypeRef>
+    uses: List<Effect>
+    scopes: List<Scope>
+    line: Integer
+    column: Integer
+end
+
+public record InterfaceDecl
+    name: Text
+    public: Boolean
+    type_params: List<TypeParam>  // `interface Container<T>`
+    functions: List<InterfaceFunction>
+    line: Integer
+    column: Integer
+end
+
+public record FunctionDecl
+    name: Text
+    public: Boolean
+    type_params: List<TypeParam>
+    params: List<Param>
+    returns: List<TypeRef>  // empty, or the one type the function returns
+    fails: List<TypeRef>    // empty, or the one type the function fails with
+    uses: List<Effect>
+    scopes: List<Scope>
+    passes: List<Effect>    // the parameters of `uses what answer uses`: it uses whatever the function given there uses
+    constraints: List<Constraint>
+    examples: List<Expr>
+    body: List<Stmt>
+    foreign: Boolean        // a function of a C library: `foreign function`, which has a signature and no body
+    line: Integer
+    column: Integer
+end
+
+public record Import
+    path: List<Text>
+    line: Integer
+    column: Integer
+end
+
+public record Program
+    name: Text
+    imports: List<Import>
+    records: List<RecordDecl>
+    variants: List<VariantDecl>
+    functions: List<FunctionDecl>
+    interfaces: List<InterfaceDecl>
+    line: Integer
+    column: Integer
+end
+
+// The type of a parameter that is written without one.
+public function no_type() returns TypeRef
+    return TypeRef(name: "", arguments: [], optional: false, result: [], fails: [], effects: [], scopes: [], line: 0, column: 0)
+end
+
+public function stmt(move kind: StmtKind, line: Integer, column: Integer) returns Stmt
+    return Stmt(kind: move kind, line: line, column: column)
+end

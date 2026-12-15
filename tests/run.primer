@@ -1,0 +1,1114 @@
+// Runs the tests of Primer. It is started by tests/run.sh, which builds it first:
+//
+//     sh tests/run.sh                      every case
+//     sh tests/run.sh generics tasks       only tests/cases/generics.cases and tasks.cases
+//     PRIMER_TESTS_WORKERS=4 sh tests/run.sh   four cases at a time, whatever the number of processors
+//
+// A test is a case in one of the files in tests/cases: a small program, what to do with it, and what must
+// come of it. For each case the program is written into a folder of its own, the `primer` command is run
+// there, and what it says is compared with the case.
+//
+// A file of cases is text. A line that begins with `=== ` begins a case and names it. A line that
+// begins with `--- ` begins a part of the case, and the lines up to the next such line are what it holds.
+//
+// What is there before the command is run:
+//
+//     --- file main.primer         a file. `check`, `run` and `test` are for the file main.primer
+//     --- bytes data.bin           a file that is not text, in base 16
+//     --- link name target         a symbolic link
+//     --- folder name              an empty folder
+//     --- copy examples            a copy of this file or folder of Primer, at the same place in the folder
+//                                  of the case
+//
+// What to do. A case can have several of these, which are done one after the other in the same folder.
+// The files that are named after one of them are written before the next:
+//
+//     --- check                    `primer check main.primer`. Also `run` and `test`
+//     --- check --effects          ... with the report of what the program can touch
+//     --- run no-waiting           ... with a clock that begins at 0.0 and does not wait
+//     --- check library            ... with the standard modules of tests/library in place of library
+//     --- primer build main.primer -o made
+//                                  the `primer` command with these words after it. In a word, `$HERE` is
+//                                  the folder of the case and `$PRIMER` the folder Primer is in
+//     --- start made one two       a program in the folder of the case, started with these words
+//
+// What runs beside it, for a program that talks to another:
+//
+//     --- beside caller 8 words    a program that is started first and stopped afterwards: one of tests/peers,
+//                                  or a program in the folder of the case. It says that it is ready by
+//                                  writing the port it listens on to the file `beside.port`, and that
+//                                  port is written `${port}` in the rest of the case
+//
+// A case that cannot hold for the user `root`, who may write every file, says so before anything is done:
+//
+//     --- not as root
+//
+// A case that takes much longer than the others says so, and is tried before them, so that the run does
+// not wait for it at the end. With PRIMER_TESTS_TIMES set to a file, how long each group took is written
+// there, as tests/times.txt has it. The slowest are named at the end of every run:
+//
+//     --- slow
+//
+// A case that needs a library which a machine may not have says so in the same way. It is left out where
+// `pkg-config` does not know the library in that version or a newer one:
+//
+//     --- needs openssl 3.5
+//
+// or a program on the `PATH`, which other implementations to talk to are:
+//
+//     --- needs program openssl
+//
+// or a file system that takes names which are not UTF-8, as Linux's do and macOS's do not:
+//
+//     --- needs file names that are not UTF-8
+//
+// or a limit on the size of a file (`ulimit -f`) that holds for what is added at its end, as Linux's
+// does and macOS's does not: there it lets a file that has something in it grow a block past the limit.
+//
+//     --- needs a file size limit that holds for appends
+//
+// or memory that is as it was when it is given back, so that a case can see whether Primer wiped a secret:
+// Primer's own memory is, but with the memory checker on (`sh tests/run.sh --check-memory`) what is given
+// back cannot be read at all.
+//
+//     --- needs memory that is kept when it is given back
+//
+// or programs made as they are without the memory checker, which `--check-memory` makes every one with
+// (the compiler, made with it, would need more mappings of memory than Linux gives a program):
+//
+//     --- needs programs made without the memory checker
+//
+// or a machine the native backend makes programs for, Linux or macOS on ARM64 or x86-64:
+//
+//     --- needs the native backend
+//
+// What it is given:
+//
+//     --- arguments                what the program is started with, one on each line
+//     --- set                      environment variables, NAME=value on each line
+//     --- typed                    what the program reads from the keyboard
+//
+// What must come of it. What is not named must not be there: a case without `prints` prints nothing.
+//
+//     --- prints                   what is printed
+//     --- problems                 the problems that are reported, as `file:line:column message`
+//     --- warnings                 the same for warnings, which `check` shows
+//     --- fails                    the program fails with this value
+//     --- stops 12                 the program stops at this line with this message
+//     --- says                     the error output word for word, in place of the four above
+//     --- status 1                 the status the command ends with, when nothing above says so
+//     --- leaves name              a file that is there afterwards, with these lines
+//     --- leaves-bytes name        ... that is not text, in base 16
+//     --- has name                 a file that is there afterwards and has these lines among its lines, in
+//                                  this order
+//     --- gone name                a file that is not there afterwards
+//
+// In `arguments`, `problems`, `warnings` and `stops`, a line end inside an argument or a message is written
+// `\n`, a tab `\t` and a backslash `\\`. The folder of the case is written `$HERE` and the folder Primer is
+// in `$PRIMER`.
+//
+// What is not known beforehand, such as a random number or the time, is written `${name}` where it is
+// expected, with any name. It stands for any text the first time the case has it, and for that same text
+// every time after: so a case can say that a replay prints the number that the recorded run printed.
+// A part that holds nothing but `${name}` stands for all that came out, however many lines.
+module run
+
+import primer.clock
+import primer.console
+import primer.encoding
+import primer.environment
+import primer.files
+import primer.process
+
+record Given
+    kind: Text     // "file", "bytes", "link", "folder", "copy", "gone" or "has"
+    path: Text
+    content: Text  // of a link: where it leads. Of bytes: in base 16
+end
+
+// One thing to do, and what must come of it.
+record Step
+    command: Text       // "check", "run", "test", "primer" or "start"
+    words: List<Text>   // what follows it
+    given: List<Given>  // what is written before it is done
+    beside: List<Text>  // the program that runs beside it and the words it is started with, or nothing
+    arguments: List<Text>
+    settings: List<Text>
+    typed: Text
+    prints: Text
+    problems: List<Text>
+    warnings: List<Text>
+    ending: Text        // "", "fails", "stops" or "says"
+    line: Integer       // where it stops
+    said: Text          // the value it fails with, the message it stops with, or the error output
+    status: Integer     // -1 when the case does not name one
+    left: List<Given>
+end
+
+record Case
+    group: Text           // the file it is in, without `.cases`
+    name: Text
+    steps: List<Step>
+    not_as_root: Boolean  // it is left out when the tests are run by the user `root`
+    needs: Text           // the library it needs and its version, as "openssl 3.5", or empty
+    slow: Boolean         // it is tried before the others
+    wrong: Text           // what is wrong with the case itself, or empty
+end
+
+record Setting
+    home: Text           // the folder Primer is in
+    primer: Text         // the `primer` command
+    other_primer: Text   // the same with the standard modules of tests/library
+    work: Text           // a folder for this run of the tests
+    patience: Float      // how many seconds a program of a case may take
+    peers: List<Text>    // the programs of tests/peers, which are built when the run begins
+    root: Boolean        // the tests are run by the user `root`
+    lacking: List<Text>  // what cases need and this machine does not have, each as "openssl 3.5"
+end
+
+record TestsFailed
+    count: Integer
+end
+
+function new_step(command: Text, words: List<Text>, move given: List<Given>) returns Step
+    return Step(command: command.copy(), words: words.copy(), given: move given, beside: [], arguments: [], settings: [], typed: "", prints: "", problems: [], warnings: [], ending: "", line: 0, said: "", status: -1, left: [])
+end
+
+// The lines of a part as the text of a file: each ends with a line end.
+function as_text(lines: List<Text>) returns Text
+    if lines.is_empty()
+        return ""
+    end
+    return lines.join("\n") + "\n"
+end
+
+// A message as it was before its line ends were written `\n`.
+function unescaped(text: Text) returns Text
+    if not text.contains("\\")
+        return text.copy()
+    end
+    var pieces: List<Text> = []  // what stands between the backslashes that are written twice
+    for piece in text.split("\\\\")
+        pieces.add(piece.replace("\\n", with: "\n").replace("\\t", with: "\t"))
+    end
+    return pieces.join("\\")
+end
+
+function unescaped_lines(lines: List<Text>) returns List<Text>
+    var plain: List<Text> = []
+    for line in lines
+        plain.add(unescaped(line))
+    end
+    return plain
+end
+
+function rest_of(words: List<Text>, from: Integer) returns List<Text>
+    if words.length() <= from
+        return []
+    end
+    return words.slice(from, length: words.length() - from)
+end
+
+// Adds one part to the step that is being read. `header` is what follows `--- `. Gives back what is
+// wrong with the part, which is nothing when it is understood.
+function put(change step: Step, header: Text, lines: List<Text>) returns Text
+    const words = header.split(" ")
+    const kind = words[0]
+    const rest = rest_of(words, from: 1).join(" ")
+    if kind == "arguments"
+        step.arguments = unescaped_lines(lines)
+    else if kind == "beside"
+        step.beside = rest_of(words, from: 1)
+    else if kind == "set"
+        step.settings = lines.copy()
+    else if kind == "typed"
+        step.typed = as_text(lines)
+    else if kind == "prints"
+        step.prints = as_text(lines)
+    else if kind == "problems"
+        step.problems = unescaped_lines(lines)
+    else if kind == "warnings"
+        step.warnings = unescaped_lines(lines)
+    else if kind == "fails"
+        step.ending = "fails"
+        step.said = lines.join("\n")
+    else if kind == "stops"
+        step.ending = "stops"
+        step.line = rest.to_integer() else 0
+        step.said = unescaped(lines.join("\n"))
+    else if kind == "says"
+        step.ending = "says"
+        step.said = as_text(lines)
+    else if kind == "status"
+        step.status = rest.to_integer() else -1
+    else if kind == "leaves"
+        step.left.add(Given(kind: "file", path: rest.copy(), content: as_text(lines)))
+    else if kind == "leaves-bytes"
+        step.left.add(Given(kind: "bytes", path: rest.copy(), content: lines.join("")))
+    else if kind == "has"
+        step.left.add(Given(kind: "has", path: rest.copy(), content: as_text(lines)))
+    else if kind == "gone"
+        step.left.add(Given(kind: "gone", path: rest.copy(), content: ""))
+    else
+        return "the part `{header}` is not understood"
+    end
+    return ""
+end
+
+// The cases in the text of one file.
+function read_cases(text: Text, group: Text) returns List<Case>
+    var cases: List<Case> = []
+    var current = Case(group: group.copy(), name: "", steps: [], not_as_root: false, needs: "", slow: false, wrong: "")
+    var begun = false            // a case has been named
+    var step = new_step("", words: [], given: [])
+    var stepping = false         // a step of the case is being read
+    var given: List<Given> = []  // the files for the step that comes next
+    var header = ""              // of the part being read, or empty before the first
+    var lines: List<Text> = []
+    var all = text.split("\n")
+    if not all.is_empty() and all[all.length() - 1].is_empty()
+        all.remove_at(all.length() - 1)
+    end
+    all.add("=== ")  // so that the last case is finished like the others
+    for line in all
+        const is_case = line.starts_with("=== ")
+        if not is_case and not line.starts_with("--- ")
+            lines.add(line.copy())
+            continue
+        end
+        // The part that ends here.
+        if begun and not header.is_empty()
+            const words = header.split(" ")
+            const kind = words[0]
+            if kind == "file"
+                given.add(Given(kind: "file", path: rest_of(words, from: 1).join(" "), content: as_text(lines)))
+            else if kind == "bytes"
+                given.add(Given(kind: "bytes", path: rest_of(words, from: 1).join(" "), content: lines.join("")))
+            else if kind == "link" and words.length() > 2
+                given.add(Given(kind: "link", path: words[1].copy(), content: rest_of(words, from: 2).join(" ")))
+            else if kind == "folder"
+                given.add(Given(kind: "folder", path: rest_of(words, from: 1).join(" "), content: ""))
+            else if kind == "copy"
+                given.add(Given(kind: "copy", path: rest_of(words, from: 1).join(" "), content: ""))
+            else if header == "not as root"
+                current.not_as_root = true
+            else if header == "slow"
+                current.slow = true
+            else if kind == "needs"
+                current.needs = rest_of(words, from: 1).join(" ")
+            else if kind == "check" or kind == "run" or kind == "test" or kind == "primer" or kind == "start"
+                if stepping
+                    current.steps.add(step.copy())
+                end
+                step = new_step(kind, words: rest_of(words, from: 1), given: move given)
+                given = []
+                stepping = true
+            else if not stepping
+                current.wrong = "the part `{header}` comes before anything is done: `--- check`, `--- run`, `--- test`, `--- primer` or `--- start`"
+            else
+                const wrong = put(change step, header: header, lines: lines)
+                if not wrong.is_empty()
+                    current.wrong = wrong.copy()
+                end
+            end
+        end
+        lines = []
+        header = ""
+        if is_case
+            if begun
+                if stepping
+                    current.steps.add(step.copy())
+                end
+                if current.steps.is_empty() and current.wrong.is_empty()
+                    current.wrong = "the case does not say what to do: `--- check`, `--- run`, `--- test`, `--- primer` or `--- start`"
+                end
+                cases.add(current.copy())
+            end
+            current = Case(group: group.copy(), name: line.slice(4, length: line.length() - 4), steps: [], not_as_root: false, needs: "", slow: false, wrong: "")
+            begun = true
+            stepping = false
+            given = []
+        else
+            header = line.slice(4, length: line.length() - 4)
+        end
+    end
+    return cases
+end
+
+// ----- what a step must come to -----
+
+function spaces(count: Integer) returns Text
+    var text = ""
+    for one in range(1, to: count)
+        text = text + " "
+    end
+    return text
+end
+
+// A line of a program with a mark under the place of a problem, as the `primer` command shows it: of a
+// line of more than 200 characters only the part around the place.
+function marked(line: Text, column: Integer) returns Text
+    const length = line.length()
+    if length <= 200
+        return "    {line}\n    {spaces(column - 1)}^\n"
+    end
+    var from = column - 81
+    if from > length - 160
+        from = length - 160
+    end
+    if from < 0
+        from = 0
+    end
+    var lead = ""
+    if from > 0
+        lead = "..."
+    end
+    var trail = ""
+    if from + 160 < length
+        trail = "..."
+    end
+    var before = lead.length() + column - 1 - from
+    if before > 170
+        before = 170
+    end
+    return "    {lead}{line.slice(from, length: 160)}{trail}\n    {spaces(before)}^\n"
+end
+
+// Problems as the `primer` command shows them: each with its line of the program and a mark under the place.
+// `sources` has the text of each file of the case.
+function shown(sources: Map<Text, Text>, problems: List<Text>, kind: Text) returns Text
+    var text = ""
+    for problem in problems
+        const place = problem.split(" ")[0]
+        const parts = place.split(":")
+        if parts.length() < 3 or problem.length() <= place.length()
+            text = text + "(a problem is written as `file:line:column message`, not as `{problem}`)\n"
+            continue
+        end
+        const message = problem.slice(place.length() + 1, length: problem.length() - place.length() - 1)
+        const line = parts[parts.length() - 2].to_integer() else 0
+        const column = parts[parts.length() - 1].to_integer() else 0
+        const path = parts.slice(0, length: parts.length() - 2).join(":")
+        text = text + "{place}: {kind}: {message}\n"
+        const lines = (sources.get(path) else "").split("\n")
+        if line >= 1 and line <= lines.length()
+            text = text + marked(lines[line - 1], column: column)
+        end
+    end
+    return text
+end
+
+record Expected
+    output: Text
+    errors: Text
+    status: Integer
+end
+
+function expected(step: Step, sources: Map<Text, Text>) returns Expected
+    var wanted = Expected(output: step.prints.copy(), errors: "", status: 0)
+    if not step.problems.is_empty()
+        wanted.errors = shown(sources, problems: step.problems, kind: "error") + "\n{step.problems.length()} error(s). The program was not run.\n"
+        wanted.status = 1
+    else
+        wanted.errors = shown(sources, problems: step.warnings, kind: "warning")
+        if step.command == "check" and not step.words.contains("--effects")
+            wanted.output = "main.primer: no errors.\n"
+        end
+        if step.ending == "fails"
+            wanted.errors = wanted.errors + "The program failed: {step.said}\n"
+            wanted.status = 1
+        else if step.ending == "stops"
+            wanted.errors = wanted.errors + "The program stopped at line {step.line}: {step.said}\n"
+            wanted.status = 2
+        else if step.ending == "says"
+            wanted.errors = step.said.copy()
+        end
+    end
+    if step.status >= 0
+        wanted.status = step.status
+    end
+    return wanted
+end
+
+// ----- trying a case -----
+
+function folder_of(path: Text) returns Text
+    const parts = path.split("/")
+    return parts.slice(0, length: parts.length() - 1).join("/")
+end
+
+// Whether a line that came out is the line that is expected. In the expected line `${name}` stands for
+// text that is not known beforehand: any text the first time the case has it, which `known` keeps under
+// the name from then on, and that same text every time after.
+function same_line(wanted: Text, got: Text, change known: Map<Text, Text>) returns Boolean
+    if not wanted.contains("$\{")
+        return wanted == got
+    end
+    const pieces = wanted.split("$\{")
+    if not got.starts_with(pieces[0])
+        return false
+    end
+    var rest = got.slice(pieces[0].length(), length: got.length() - pieces[0].length())
+    var found: Map<Text, Text> = [:]
+    var index = 1
+    while index < pieces.length()
+        const parts = pieces[index].split("\}")
+        var name = ""
+        var after = "$\{{pieces[index]}"  // without a `}` it is not a name, and stands for itself
+        if parts.length() > 1
+            name = parts[0].copy()
+            after = rest_of(parts, from: 1).join("\}")
+        end
+        var value = ""
+        if not name.is_empty()
+            if const before = known.get(name)
+                value = before.copy()
+            else if const before = found.get(name)
+                value = before.copy()
+            else if after.is_empty()
+                if index == pieces.length() - 1
+                    value = rest.copy()
+                end
+            else
+                const cut = rest.split(after)
+                if cut.length() < 2
+                    return false
+                end
+                value = cut[0].copy()
+            end
+            found.set(name.copy(), value: value.copy())
+        end
+        const whole = value + after
+        if not rest.starts_with(whole)
+            return false
+        end
+        rest = rest.slice(whole.length(), length: rest.length() - whole.length())
+        index = index + 1
+    end
+    if not rest.is_empty()
+        return false
+    end
+    for name in found.keys()
+        known.set(name.copy(), value: (found.get(name) else "").copy())
+    end
+    return true
+end
+
+// Says how what came out differs from what is expected: the first line that is not the same. Gives
+// nothing when it is what is expected.
+function difference(what: Text, wanted: Text, got: Text, change known: Map<Text, Text>) returns Text
+    if wanted == got
+        return ""
+    end
+    // A name alone stands for all of it.
+    if wanted.starts_with("$\{") and wanted.ends_with("\}\n") and not wanted.slice(2, length: wanted.length() - 2).contains("$\{")
+        const name = wanted.slice(2, length: wanted.length() - 4)
+        if not name.contains("\}") and not name.contains("\n")
+            const before = known.get(name) else
+                known.set(name.copy(), value: got.copy())
+                return ""
+            end
+            if before == got
+                return ""
+            end
+            return difference(what, wanted: before, got: got, known: change known)
+        end
+    end
+    const wanted_lines = wanted.split("\n")
+    const got_lines = got.split("\n")
+    var index = 0
+    while index < wanted_lines.length() and index < got_lines.length() and same_line(wanted_lines[index], got: got_lines[index], known: change known)
+        index = index + 1
+    end
+    if index == wanted_lines.length() and index == got_lines.length()
+        return ""
+    end
+    var first = "(nothing more)"
+    var second = "(nothing more)"
+    if index < wanted_lines.length()
+        first = wanted_lines[index].copy()
+    end
+    if index < got_lines.length()
+        second = got_lines[index].copy()
+    end
+    return "    {what}, line {index + 1}:\n        expected: {first}\n        but got:  {second}"
+end
+
+// The first of the expected lines that is not among the lines of `got`, after the ones before it. Gives
+// nothing when they are all there, in this order.
+function missing_line(wanted: Text, got: Text, change known: Map<Text, Text>) returns Text
+    const got_lines = got.split("\n")
+    var place = 0
+    for line in wanted.split("\n")
+        if line.is_empty()
+            continue
+        end
+        while place < got_lines.length() and not same_line(line, got: got_lines[place], known: change known)
+            place = place + 1
+        end
+        if place == got_lines.length()
+            return line.copy()
+        end
+        place = place + 1
+    end
+    return ""
+end
+
+// A word of a case with the two folders it may name put in, and what is known by a name.
+function placed(word: Text, folder: Text, setting: Setting, known: Map<Text, Text>) returns Text
+    var text = word.replace("$HERE", with: folder).replace("$PRIMER", with: setting.home)
+    if text.contains("$\{")
+        for name in known.keys()
+            text = text.replace("$\{{name}\}", with: known.get(name) else "")
+        end
+    end
+    return text
+end
+
+// What a program said, with the two folders taken out again.
+function unplaced(text: Text, folder: Text, setting: Setting) returns Text
+    return text.replace(folder, with: "$HERE").replace(setting.home, with: "$PRIMER")
+end
+
+// Removes stack trace lines (`  in ...` and `  ... (...)`) when a case checks only the stop line.
+function without_stack_trace(text: Text) returns Text
+    var kept: List<Text> = []
+    for line in text.split("\n")
+        if line.starts_with("  in ") or line.starts_with("  ... (")
+            continue
+        end
+        kept.add(line.copy())
+    end
+    return kept.join("\n")
+end
+
+// What came of running a program.
+record Done
+    trouble: Text  // why it could not be run, or empty
+    output: Bytes
+    errors: Bytes
+    status: Integer
+end
+
+function run_now(folder: Text, command: List<Text>, typed: Text) returns Done
+    uses process
+
+    var arguments = ["-c", "cd \"$1\" && shift && exec \"$@\"", "sh", folder.copy()]
+    for word in command
+        arguments.add(word.copy())
+    end
+    const result = process.run_with_input("sh", arguments: arguments, input: typed.to_bytes()) else
+        return Done(trouble: error.message.copy(), output: [], errors: [], status: 0)
+    end
+    return Done(trouble: "", output: result.output.copy(), errors: result.errors.copy(), status: result.exit_code)
+end
+
+// Runs a program in a folder and gives back what it said. A program that has not ended when the time is
+// up is stopped: a case does not wait for ever.
+function run_in(folder: Text, command: List<Text>, typed: Text, patience: Float) returns Done
+    uses clock, process
+
+    var done: List<Done> = []
+    together within patience
+        start run_now(folder, command: command, typed: typed)
+    end into done timeout
+        return Done(trouble: "it had not ended after {patience} seconds, and was stopped", output: [], errors: [], status: 0)
+    end
+    return done[0].copy()
+end
+
+// Writes the files that a step is given. Gives back what went wrong, or nothing.
+function write_given(given: List<Given>, folder: Text, setting: Setting, change sources: Map<Text, Text>) returns Text
+    uses files, process
+
+    var folders: List<Text> = [folder.copy()]
+    for one in given
+        var inside = "{folder}/{one.path}"
+        if one.kind != "folder"
+            inside = folder_of(inside)
+        end
+        if not folders.contains(inside)
+            folders.add(move inside)
+        end
+    end
+    var made = ["-p"]
+    for one in folders
+        made.add(one.copy())
+    end
+    const ready = process.run("mkdir", arguments: made) else return error.message.copy()
+    for one in given
+        const path = "{folder}/{one.path}"
+        if one.kind == "file"
+            files.write(path, contents: one.content) else return error.message.copy()
+            sources.set(one.path.copy(), value: one.content.copy())
+        else if one.kind == "bytes"
+            const data = encoding.from_hex(one.content) else return "the bytes of {one.path} are not in base 16"
+            files.write_bytes(path, contents: data) else return error.message.copy()
+        else if one.kind == "link"
+            const target = one.content.replace("$HERE", with: folder).replace("$PRIMER", with: setting.home)
+            const linked = process.run("ln", arguments: ["-s", move target, path.copy()]) else return error.message.copy()
+            // A linked program has problems shown with its lines too.
+            const linked_text = files.read(path) else ""
+            if not linked_text.is_empty()
+                sources.set(one.path.copy(), value: linked_text.copy())
+            end
+        else if one.kind == "copy"
+            const copied = process.run("cp", arguments: ["-R", "{setting.home}/{one.path}", path.copy()]) else return error.message.copy()
+            if copied.exit_code != 0
+                return "{one.path} of Primer could not be copied"
+            end
+        end
+    end
+    return ""
+end
+
+// ----- a program that runs beside -----
+
+// The program a step names: one of tests/peers, which was built when the run began, or one in the folder
+// of the case.
+function program_of(word: Text, folder: Text, setting: Setting, known: Map<Text, Text>) returns Text
+    if setting.peers.contains(word)
+        return "{setting.work}/peers/{word}"
+    end
+    if not word.contains("/")
+        return "./{word}"
+    end
+    return placed(word, folder: folder, setting: setting, known: known)
+end
+
+// Starts the program that runs beside a step, and waits until it has written its port to the file
+// `beside.port`. Gives back the number the system knows it by, or says in `trouble` why it did not begin.
+//
+// The shell that runs the line in the background becomes the program (`exec`), with its files: a shell
+// that forks once more for it, as bash does, would otherwise hold this end of the pipe open for as long
+// as the program runs, and `echo $!` would never be read to its end.
+function start_beside(step: Step, folder: Text, setting: Setting, change known: Map<Text, Text>, change trouble: Text) returns Text
+    uses clock, files, process
+
+    var arguments = ["-c", "cd \"$1\" && shift && rm -f beside.port && exec \"$@\" > beside.printed 2> beside.said < /dev/null & echo $!", "sh", folder.copy()]
+    var first = true
+    for word in step.beside
+        if first
+            arguments.add(program_of(word, folder: folder, setting: setting, known: known))
+        else
+            arguments.add(placed(word, folder: folder, setting: setting, known: known))
+        end
+        first = false
+    end
+    const started = process.run("sh", arguments: arguments) else
+        trouble = error.message.copy()
+        return ""
+    end
+    const number = (started.output.to_text() else "").trim()
+    var waited: Float = 0.0
+    while waited < setting.patience
+        const ready = files.read("{folder}/beside.port") else ""
+        if ready.contains("\n")
+            known.set("port", value: ready.trim())
+            return number
+        end
+        const complaint = files.read("{folder}/beside.said") else ""
+        if not complaint.is_empty()
+            waited = setting.patience  // it will not print a line any more
+        end
+        clock.sleep(0.01)
+        waited = waited + 0.01
+    end
+    const complaint = files.read("{folder}/beside.said") else ""
+    trouble = "the program beside, `{step.beside.join(" ")}`, did not write the file beside.port. It said: {complaint.trim()}"
+    return number
+end
+
+function stop_beside(number: Text)
+    uses process
+
+    if number.is_empty()
+        return
+    end
+    // Asked to end, and after two seconds made to.
+    const script = "kill \"$1\" 2> /dev/null; n=0; while kill -0 \"$1\" 2> /dev/null && [ $n -lt 200 ]; do sleep 0.01; n=$((n+1)); done; kill -9 \"$1\" 2> /dev/null; true"
+    const stopped = process.run("sh", arguments: ["-c", move script, "sh", number.copy()]) else return
+end
+
+// Does one step of a case. Gives back what is wrong, which is nothing when it came to what the case says.
+function try_step(step: Step, folder: Text, setting: Setting, change sources: Map<Text, Text>, change known: Map<Text, Text>) returns List<Text>
+    uses clock, files, process
+
+    var wrong: List<Text> = []
+    const trouble = write_given(step.given, folder: folder, setting: setting, sources: change sources)
+    if not trouble.is_empty()
+        return ["    {trouble}"]
+    end
+    var beside = ""
+    if not step.beside.is_empty()
+        var why = ""
+        beside = start_beside(step, folder: folder, setting: setting, known: change known, trouble: change why)
+        if not why.is_empty()
+            stop_beside(beside)
+            return ["    {why}"]
+        end
+    end
+    const wanted = expected(step, sources: sources)
+    // Every case has its own home, so that nothing it does reaches the home of whoever runs the tests,
+    // and signs what it publishes with the key of the tests, unless it says otherwise.
+    var command = ["env", "HOME={folder}", placed("PRIMER_SIGNING_KEY=$PRIMER/tests/packages/signing.key", folder: folder, setting: setting, known: known)]
+    for one in step.settings
+        command.add(placed(one, folder: folder, setting: setting, known: known))
+    end
+    if step.command == "primer"
+        command.add(setting.primer.copy())
+        for word in step.words
+            command.add(placed(word, folder: folder, setting: setting, known: known))
+        end
+    else if step.command == "start"
+        var first = true
+        for word in step.words
+            if first
+                command.add(program_of(word, folder: folder, setting: setting, known: known))
+            else
+                command.add(placed(word, folder: folder, setting: setting, known: known))
+            end
+            first = false
+        end
+    else
+        if step.words.contains("no-waiting")
+            command.add("PRIMER_TASKS=no-waiting")
+        end
+        if step.words.contains("library")
+            command.add(setting.other_primer.copy())
+        else
+            command.add(setting.primer.copy())
+        end
+        command.add(step.command.copy())
+        if step.words.contains("--effects")
+            command.add("--effects")
+        end
+        command.add("main.primer")
+    end
+    for one in step.arguments
+        command.add(placed(one, folder: folder, setting: setting, known: known))
+    end
+    const done = run_in(folder, command: command, typed: step.typed, patience: setting.patience)
+    stop_beside(beside)
+    if not done.trouble.is_empty()
+        return ["    {done.trouble}"]
+    end
+    const output = unplaced(done.output.to_text() else "(what was printed is not text)", folder: folder, setting: setting)
+    const errors = unplaced(done.errors.to_text() else "(what was said is not text)", folder: folder, setting: setting)
+    const printed = difference("printed", wanted: wanted.output, got: output, known: change known)
+    if not printed.is_empty()
+        wrong.add(printed.copy())
+    end
+    var actual_errors = errors.copy()
+    if step.ending == "stops" or (step.ending == "says" and wanted.errors.contains("The program stopped") and not wanted.errors.contains("  in "))
+        actual_errors = without_stack_trace(errors)
+    end
+    const told = difference("the error output", wanted: wanted.errors, got: actual_errors, known: change known)
+    if not told.is_empty()
+        wrong.add(told.copy())
+    end
+    if done.status != wanted.status
+        wrong.add("    ended with status {done.status}, expected {wanted.status}")
+    end
+    if not wrong.is_empty()
+        // For whoever looks into it: all of what came out, beside the files of the case.
+        files.write("{folder}/it.printed", contents: output) else wrong.add("    {error.message}")
+        files.write("{folder}/it.said", contents: errors) else wrong.add("    {error.message}")
+    end
+    if not beside.is_empty()
+        const complaint = files.read("{folder}/beside.said") else ""
+        if not complaint.is_empty()
+            wrong.add("    the program beside said: {complaint.trim()}")
+        end
+    end
+    for one in step.left
+        const path = "{folder}/{one.path}"
+        if one.kind == "gone"
+            if files.exists(path)
+                wrong.add("    {one.path} is still there")
+            end
+        else if one.kind == "bytes"
+            const data = files.read_bytes(path) else
+                wrong.add("    {one.path} was not left behind")
+                continue
+            end
+            if encoding.to_hex(data) != one.content
+                wrong.add("    {one.path} does not hold the bytes expected")
+            end
+        else
+            const read = files.read(path) else
+                wrong.add("    {one.path} was not left behind")
+                continue
+            end
+            const text = unplaced(read, folder: folder, setting: setting)
+            if one.kind == "has"
+                const missing = missing_line(one.content, got: text, known: change known)
+                if not missing.is_empty()
+                    wrong.add("    {one.path} does not have this line, after the ones before it:\n        {missing}")
+                end
+            else
+                const differs = difference(one.path, wanted: one.content, got: text, known: change known)
+                if not differs.is_empty()
+                    wrong.add(differs.copy())
+                end
+            end
+        end
+    end
+    return wrong
+end
+
+// Tries one case. Gives back what is wrong, which is nothing when the case holds.
+function try_case(trial: Case, folder: Text, setting: Setting) returns List<Text>
+    uses clock, files, process
+
+    if not trial.wrong.is_empty()
+        return ["    {trial.wrong}"]
+    end
+    var sources: Map<Text, Text> = [:]
+    var known: Map<Text, Text> = [:]
+    var number = 0
+    for step in trial.steps
+        number = number + 1
+        const found = try_step(step, folder: folder, setting: setting, sources: change sources, known: change known)
+        if not found.is_empty()
+            var wrong: List<Text> = []
+            if trial.steps.length() > 1
+                wrong.add("    at step {number}, `{step.command} {step.words.join(" ")}`:")
+            end
+            for one in found
+                wrong.add(one.copy())
+            end
+            wrong.add("    its files are in {folder}, with all it printed in it.printed and all it said in it.said")
+            return wrong
+        end
+    end
+    const removed = process.run("rm", arguments: ["-rf", folder.copy()]) else
+        return ["    {error.message}"]
+    end
+    return []
+end
+
+// How long a case took, in seconds.
+record Timed
+    seconds: Float
+    name: Text
+    group: Text
+end
+
+// What one task that tries cases did: how many did not hold, and how long each took.
+record Worked
+    failed: Integer
+    timed: List<Timed>
+end
+
+// One of the tasks that try the cases: it takes the number of the next case from `queue` whenever it is
+// done with one, so that the tasks end at about the same time.
+function work(cases: List<Case>, queue: Channel<Integer>, setting: Setting) returns Worked
+    uses clock, console, files, process
+
+    var failed = 0
+    var timed: List<Timed> = []
+    for index in queue
+        if (cases[index].not_as_root and setting.root) or setting.lacking.contains(cases[index].needs)
+            continue
+        end
+        const began = clock.now()
+        const wrong = try_case(cases[index], folder: "{setting.work}/cases/{index}", setting: setting)
+        timed.add(Timed(seconds: clock.now() - began, name: "{cases[index].group}: {cases[index].name}", group: cases[index].group.copy()))
+        if not wrong.is_empty()
+            failed = failed + 1
+            console.print("FAILED {cases[index].group}: {cases[index].name}\n{wrong.join("\n")}")
+        end
+    end
+    return Worked(failed: failed, timed: move timed)
+end
+
+// What stands for a program that could not be started.
+function process_failed() returns ProcessResult
+    return ProcessResult(exit_code: 127, output: [], errors: [])
+end
+
+// What a program printed, as text without the line end.
+function said(program: Text, arguments: List<Text>) returns Text
+    uses process
+
+    const done = process.run(program, arguments: arguments) else return ""
+    return (done.output.to_text() else "").trim()
+end
+
+function main() fails TestsFailed
+    uses clock, console, environment, files, process
+
+    var given = environment.arguments()
+    if given.length() < 2 or not files.exists("{given[0]}/tests/cases")
+        console.print("This is started by tests/run.sh: sh tests/run.sh [GROUP ...]")
+        fail TestsFailed(count: 0)
+    end
+    const home = given[0].copy()
+    const folder = given[1].copy()
+    var groups = given.slice(2, length: given.length() - 2)
+    // Two minutes for each program, or as many seconds as PRIMER_TESTS_PATIENCE says.
+    const patience = (environment.variable("PRIMER_TESTS_PATIENCE") else "").to_float() else 120.0
+    // A copy of Primer whose standard modules are those of tests/library.
+    const other = "{folder}/primer_with_test_library"
+    const copied = said("sh", arguments: ["-c", "mkdir \"$2\" && cp \"$1/primer\" \"$2/primer\" && ln -s \"$1/primerc\" \"$1/bootstrap\" \"$1/compiler\" \"$2/\" && ln -s \"$1/tests/library\" \"$2/library\"", "sh", home.copy(), other.copy()])
+    var setting = Setting(home: home.copy(), primer: "{home}/primer", other_primer: "{other}/primer", work: folder.copy(), patience: patience, peers: [], root: said("id", arguments: ["-u"]) == "0", lacking: [])
+
+    if groups.is_empty()
+        for name in said("ls", arguments: ["{home}/tests/cases"]).split("\n")
+            if name.ends_with(".cases")
+                groups.add(name.slice(0, length: name.length() - 6))
+            end
+        end
+    end
+    var cases: List<Case> = []
+    for group in groups
+        const text = files.read("{home}/tests/cases/{group}.cases") else
+            console.print("{error.message}.")
+            fail TestsFailed(count: 0)
+        end
+        for trial in read_cases(text, group: group)
+            cases.add(trial.copy())
+        end
+    end
+    // The programs that run beside the programs of the cases are built once, if a case needs one.
+    var needed = false
+    for trial in cases
+        for step in trial.steps
+            if not step.beside.is_empty() or step.command == "start"
+                needed = true
+            end
+        end
+    end
+    if needed
+        for name in said("ls", arguments: ["{home}/tests/peers"]).split("\n")
+            if not name.ends_with(".primer")
+                continue
+            end
+            const peer = name.slice(0, length: name.length() - 7)
+            const built = process.run(setting.primer, arguments: ["build", "{home}/tests/peers/{name}", "-o", "{folder}/peers/{peer}"]) else
+                console.print("{error.message}.")
+                fail TestsFailed(count: 0)
+            end
+            if built.exit_code != 0
+                console.print("tests/peers/{name} could not be built:\n{built.errors.to_text() else ""}")
+                fail TestsFailed(count: 0)
+            end
+            setting.peers.add(peer.copy())
+        end
+    end
+    const checking = not (environment.variable("PRIMER_CHECK_MEMORY") else "").is_empty()
+    var asked: List<Text> = []  // the libraries that cases need: is each on this machine?
+    for trial in cases
+        if trial.needs.is_empty() or asked.contains(trial.needs)
+            continue
+        end
+        asked.add(trial.needs.copy())
+        const words = trial.needs.split(" ")
+        var there = false
+        if trial.needs == "file names that are not UTF-8"
+            const made = process.run("/bin/sh", arguments: ["-c", 'folder=$(mktemp -d) && touch "$folder/$(printf ''x\377y'')"; made=$?; rm -rf "$folder"; exit $made']) else process_failed()
+            there = made.exit_code == 0
+        else if trial.needs == "memory that is kept when it is given back"
+            there = not checking
+        else if trial.needs == "programs made without the memory checker"
+            there = not checking
+        else if trial.needs == "the native backend"
+            const machine = process.run("/bin/sh", arguments: ["-c", 'case "$(uname -s)-$(uname -m)" in Darwin-arm64 | Darwin-x86_64 | Linux-aarch64 | Linux-arm64 | Linux-x86_64 | Linux-amd64) exit 0 ;; *) exit 1 ;; esac']) else process_failed()
+            there = machine.exit_code == 0
+        else if trial.needs == "a file size limit that holds for appends"
+            const kept = process.run("/bin/sh", arguments: ["-c", 'file=$(mktemp) && printf x > "$file" && (trap "" XFSZ; ulimit -f 1; head -c 2000 /dev/zero >> "$file") 2> /dev/null; size=$(wc -c < "$file"); rm -f "$file"; [ $size -le 1024 ]']) else process_failed()
+            there = kept.exit_code == 0
+        else if words.length() == 2 and words[0] == "program"
+            const found = process.run("/bin/sh", arguments: ["-c", "command -v {words[1]}"]) else process_failed()
+            there = found.exit_code == 0
+        else if words.length() == 2
+            const found = process.run("pkg-config", arguments: ["--atleast-version={words[1]}", words[0].copy()]) else process_failed()
+            there = found.exit_code == 0
+        end
+        if not there
+            setting.lacking.add(trial.needs.copy())
+        end
+    end
+    // As many cases at a time as the machine has processors, or as PRIMER_TESTS_WORKERS says: more than
+    // that is quicker where the cases mostly wait, as they do on a machine with few processors.
+    var workers = said("getconf", arguments: ["_NPROCESSORS_ONLN"]).to_integer() else 4
+    const asked_workers = environment.variable("PRIMER_TESTS_WORKERS") else ""
+    if not asked_workers.is_empty()
+        workers = asked_workers.to_integer() else workers
+    end
+    if workers < 1
+        workers = 1
+    end
+    console.print("Trying {cases.length()} cases, {workers} at a time.")
+    // The slow cases first, then the others in the order they are written.
+    const queue = Channel<Integer>(capacity: cases.length() + 1)
+    for index, trial in cases
+        if trial.slow
+            queue.send(index)
+        end
+    end
+    for index, trial in cases
+        if not trial.slow
+            queue.send(index)
+        end
+    end
+    queue.close()
+    var worked: List<Worked> = []
+    together
+        for worker in range(1, to: workers)
+            start work(cases, queue: queue, setting: setting)
+        end
+    end into worked
+    var count = 0
+    var timed: List<Timed> = []
+    for one in worked
+        count = count + one.failed
+        for each in one.timed
+            timed.add(each.copy())
+        end
+    end
+    // The cases that took longest, which are where a run can be made shorter.
+    console.print("The slowest cases:")
+    for position, one in timed.sort_by(function(one) -one.seconds)
+        if position == 10
+            break
+        end
+        console.print("{one.seconds.to_text(places: 1, width: 6)}s  {one.name}")
+    end
+    const times_file = environment.variable("PRIMER_TESTS_TIMES") else ""
+    if not times_file.is_empty()  // how long each group took, in whole seconds, for `sh tests/run.sh --part`
+        var by_group: Map<Text, Float> = [:]
+        for one in timed
+            by_group.set(one.group.copy(), value: (by_group.get(one.group) else 0.0) + one.seconds)
+        end
+        var timed_groups = by_group.keys()
+        timed_groups.sort_in_place()
+        var lines: List<Text> = []
+        for group in timed_groups
+            lines.add("{(by_group.get(group) else 0.0).round(0).to_integer()} {group}")
+        end
+        files.write(times_file, contents: lines.join("\n") + "\n") else console.print("Cannot write {times_file}: {error.message}")
+    end
+    if count > 0
+        console.print("{count} of {cases.length()} cases FAILED.")
+        fail TestsFailed(count: count)
+    end
+    var left_out = 0
+    var lacked = 0
+    for trial in cases
+        if setting.lacking.contains(trial.needs)
+            lacked = lacked + 1
+        else if trial.not_as_root and setting.root
+            left_out = left_out + 1
+        end
+    end
+    var held = "All {cases.length() - left_out - lacked} cases hold."
+    if left_out > 0
+        held = "{held} Left out, because the user `root` may write every file: {left_out}."
+    end
+    if lacked > 0
+        held = "{held} Left out, because this machine does not have {setting.lacking.join(" or ")}: {lacked}."
+    end
+    console.print(held)
+end

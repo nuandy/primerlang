@@ -1,0 +1,1598 @@
+=== block: a block inside a block adds to it
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function inner(text: Text, failing: Boolean) fails FileError
+ uses console, files
+ try atomically
+  try files.write("both.txt", contents: text)
+  try files.write("{text}.txt", contents: text)
+  console.print("inner {text}")
+  if failing
+   fail FileError(message: "inner gave up")
+  end
+ end
+end
+function main()
+ uses console, files
+ atomically
+  files.write("both.txt", contents: "outer") else return
+  inner("one", failing: false) else return
+  inner("two", failing: true) else console.print(error.message)
+  const both = files.read("both.txt") else return
+  console.print("outer sees {both}")
+  try files.write("last.txt", contents: "last")
+ end else
+  console.print("outer: {error.message}")
+  return
+ end
+end
+--- run
+--- prints
+inner one
+inner gave up
+outer sees one
+--- leaves-bytes both.txt
+6f6e65
+--- leaves-bytes last.txt
+6c617374
+--- leaves-bytes one.txt
+6f6e65
+=== block: a block inside a block adds to it (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function inner(text: Text, failing: Boolean) fails FileError
+ uses console, files
+ try atomically
+  try files.write("both.txt", contents: text)
+  try files.write("{text}.txt", contents: text)
+  console.print("inner {text}")
+  if failing
+   fail FileError(message: "inner gave up")
+  end
+ end
+end
+function main()
+ uses console, files
+ atomically
+  files.write("both.txt", contents: "outer") else return
+  inner("one", failing: false) else return
+  inner("two", failing: true) else console.print(error.message)
+  const both = files.read("both.txt") else return
+  console.print("outer sees {both}")
+  fail FileError(message: "gave up")
+ end else
+  console.print("outer: {error.message}")
+  return
+ end
+end
+--- run
+--- prints
+outer: gave up
+=== block: a failure takes everything back
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function save(a: Text, b: Text, folder: Text) fails FileError
+ uses console, files
+ try atomically
+  try files.write("a.txt", contents: a)
+  console.print("wrote {a}")
+  try files.write("{folder}/b.txt", contents: b)
+  console.print("wrote {b}")
+ end
+end
+function main()
+ uses console, files
+ save("one", b: "two", folder: "missing") else console.print(error.message)
+end
+--- check
+=== block: a failure takes everything back (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function save(a: Text, b: Text, folder: Text) fails FileError
+ uses console, files
+ try atomically
+  try files.write("a.txt", contents: a)
+  console.print("wrote {a}")
+  try files.write("{folder}/b.txt", contents: b)
+  console.print("wrote {b}")
+ end
+end
+function main()
+ uses console, files
+ save("one", b: "two", folder: "missing") else console.print(error.message)
+end
+--- bytes a.txt
+6f6c64
+--- run
+--- prints
+Cannot write missing/b.txt: No such file or directory
+=== block: a program that stops leaves nothing
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ const numbers = [1, 2]
+ atomically
+  files.write("a.txt", contents: "a") else return
+  console.print("never shown")
+  console.print("{numbers[5]}")
+ end
+end
+--- run
+--- stops 13
+Index 5 is outside the list, which has 2 item(s).
+=== block: a read inside sees what the block wrote
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function look() returns Text
+ uses files
+ const text = files.read("a.txt") else "none"
+ return "{text} {files.exists("a.txt")} {files.exists("b.bin")}"
+end
+function main()
+ uses console, files
+ console.print(look())
+ atomically
+  files.write("sub/../a.txt", contents: "new") else return
+  files.write_bytes("./b.bin", contents: "héllo".to_bytes()) else return
+  console.print(look())
+  const raw = files.read_bytes("b.bin") else return
+  console.print("{raw.length()} bytes")
+  fail FileError(message: "taken back")
+ end else
+  console.print("{error.message}: {look()}")
+  return
+ end
+end
+--- check
+=== block: a read inside sees what the block wrote (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function look() returns Text
+ uses files
+ const text = files.read("a.txt") else "none"
+ return "{text} {files.exists("a.txt")} {files.exists("b.bin")}"
+end
+function main()
+ uses console, files
+ console.print(look())
+ atomically
+  files.write("sub/../a.txt", contents: "new") else return
+  files.write_bytes("./b.bin", contents: "héllo".to_bytes()) else return
+  console.print(look())
+  const raw = files.read_bytes("b.bin") else return
+  console.print("{raw.length()} bytes")
+  fail FileError(message: "taken back")
+ end else
+  console.print("{error.message}: {look()}")
+  return
+ end
+end
+--- bytes a.txt
+6f6c64
+--- folder sub
+--- run
+--- prints
+old true false
+taken back: old true false
+=== block: a read inside sees what the block wrote (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ atomically
+  files.write("a.txt", contents: "one") else return
+  files.write("./a.txt", contents: "two") else return
+  const text = files.read("sub/../a.txt") else return
+  console.print(text)
+ end
+end
+--- check
+=== block: a read inside sees what the block wrote (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ atomically
+  files.write("a.txt", contents: "one") else return
+  files.write("./a.txt", contents: "two") else return
+  const text = files.read("sub/../a.txt") else return
+  console.print(text)
+ end
+end
+--- bytes a.txt
+6f6c64
+--- folder sub
+--- run
+--- prints
+two
+--- leaves-bytes a.txt
+74776f
+=== block: a scope is checked inside a block
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f() returns Text
+ uses files under "data/"
+ atomically
+  try files.write("data/in.txt", contents: "in")
+  try files.write("out.txt", contents: "out")
+ end else return error.message.copy()
+ return "written"
+end
+function main()
+ uses console, files
+ console.print(f())
+end
+--- check
+=== block: a scope is checked inside a block (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f() returns Text
+ uses files under "data/"
+ atomically
+  try files.write("data/in.txt", contents: "in")
+  try files.write("out.txt", contents: "out")
+ end else return error.message.copy()
+ return "written"
+end
+function main()
+ uses console, files
+ console.print(f())
+end
+--- folder data
+--- run
+--- prints
+Cannot write out.txt: it is outside `files under "data/"`, which is all this function may use
+=== block: a write fails as it does outside a block
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function inside(path: Text) returns Text
+ uses files
+ atomically
+  try files.write(path, contents: "x")
+ end else return error.message.copy()
+ return "written"
+end
+function outside(path: Text) returns Text
+ uses files
+ files.write(path, contents: "x") else return error.message.copy()
+ return "written"
+end
+function main()
+ uses console, files
+ for path in ["folder", "folder/", "new/", "missing/x.txt", "a.txt/x.txt", ""]
+  console.print(inside(path))
+  console.print(outside(path))
+ end
+end
+--- check
+=== block: a write fails as it does outside a block (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function inside(path: Text) returns Text
+ uses files
+ atomically
+  try files.write(path, contents: "x")
+ end else return error.message.copy()
+ return "written"
+end
+function outside(path: Text) returns Text
+ uses files
+ files.write(path, contents: "x") else return error.message.copy()
+ return "written"
+end
+function main()
+ uses console, files
+ for path in ["folder", "folder/", "new/", "missing/x.txt", "a.txt/x.txt", ""]
+  console.print(inside(path))
+  console.print(outside(path))
+ end
+end
+--- bytes a.txt
+612066696c65
+--- folder folder
+--- run
+--- prints
+Cannot write folder: Is a directory
+Cannot write folder: Is a directory
+Cannot write folder/: Is a directory
+Cannot write folder/: Is a directory
+Cannot write new/: Is a directory
+Cannot write new/: Is a directory
+Cannot write missing/x.txt: No such file or directory
+Cannot write missing/x.txt: No such file or directory
+Cannot write a.txt/x.txt: Not a directory
+Cannot write a.txt/x.txt: Not a directory
+Cannot write : No such file or directory
+Cannot write : No such file or directory
+=== block: everything happens at the end
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function save(a: Text, b: Text, folder: Text) fails FileError
+ uses console, files
+ try atomically
+  try files.write("a.txt", contents: a)
+  console.print("wrote {a}")
+  try files.write("{folder}/b.txt", contents: b)
+  console.print("wrote {b}")
+ end
+end
+function main()
+ uses console, files
+ console.print("before")
+ save("one", b: "two", folder: ".") else return
+ console.print("after")
+end
+--- run
+--- prints
+before
+wrote one
+wrote two
+after
+--- leaves-bytes a.txt
+6f6e65
+--- leaves-bytes b.txt
+74776f
+=== block: leaving with return break or continue keeps what the block did
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function first() returns Text
+ uses console, files
+ atomically
+  files.write("r.txt", contents: "returned") else return "?"
+  console.print("leaving")
+  return files.read("r.txt") else "?"
+ end
+end
+function main()
+ uses console, files
+ console.print(first())
+ for n in range(1, to: 5)
+  atomically
+   files.write("n{n}.txt", contents: "{n}") else return
+   if n == 2
+    continue
+   end
+   if n == 4
+    break
+   end
+   console.print("round {n}")
+  end
+ end
+end
+--- run
+--- prints
+leaving
+returned
+round 1
+round 3
+--- leaves-bytes n1.txt
+31
+--- leaves-bytes n2.txt
+32
+--- leaves-bytes n3.txt
+33
+--- leaves-bytes n4.txt
+34
+--- leaves-bytes r.txt
+72657475726e6564
+=== block: variables keep what a failed block gave them
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console
+ var steps = 0
+ atomically
+  steps = steps + 1
+  console.print("never shown")
+  fail FileError(message: "stop")
+ end else
+  console.print("{steps} {error.message}")
+  return
+ end
+end
+--- run
+--- prints
+1 stop
+=== failure: a block in an anonymous function is its own
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function each(action: function() returns Integer) returns Integer
+ return action()
+end
+function f() returns Integer
+ uses files
+ return each(function()
+  atomically
+   try files.write("a.txt", contents: "a")
+  end else return 0
+  return 1
+ end)
+end
+--- check
+=== failure: a block in an anonymous function is its own (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function each(action: function() returns Integer) returns Integer
+ return action()
+end
+function f() returns Integer
+ uses files
+ return each(function()
+  try atomically
+   try files.write("a.txt", contents: "a")
+  end
+  return 1
+ end)
+end
+--- check
+--- problems
+main.primer:13:3 An anonymous function cannot fail, so it cannot pass this failure on. Handle the failure with `else` after the block's `end`.
+=== failure: a block in an anonymous function is its own (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function each(action: function() returns Integer) returns Integer
+ return action()
+end
+function f() returns Integer
+ uses files
+ var made = 0
+ atomically
+  made = each(function()
+   try files.write("a.txt", contents: "a")
+   return 1
+  end)
+ end
+ return made
+end
+--- check
+--- problems
+main.primer:15:4 An anonymous function cannot fail, so it cannot pass this failure on. Handle the failure here with `else`.
+=== failure: a block that can fail says what happens then
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f()
+ uses files
+ atomically
+  try files.write("a.txt", contents: "a")
+ end
+end
+--- check
+--- problems
+main.primer:9:2 This block can fail with FileError. Write `try atomically` to pass the failure on, or handle it with `else` after the block's `end`.
+=== failure: a block that cannot fail takes no try or else
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f()
+ uses console
+ try atomically
+  console.print("a")
+ end
+end
+--- check
+--- problems
+main.primer:9:2 Nothing in this block can fail, so remove `try`.
+=== failure: a block that cannot fail takes no try or else (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f()
+ uses console
+ atomically
+  console.print("a")
+ end else return
+end
+--- check
+--- problems
+main.primer:9:2 Nothing in this block can fail, so remove the `else`.
+=== failure: a failure inside goes to the block and not to the function
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+record Bad
+ why: Text
+end
+function f(n: Integer) returns Text
+ uses console
+ atomically
+  console.print("a")
+  if n > 2
+   fail Bad(why: "too many")
+  end
+ end else return error.why.copy()
+ return "fine"
+end
+--- check
+=== failure: a write that is handled where it is cannot fail the block
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f()
+ uses files
+ atomically
+  files.write("a.txt", contents: "a") else return
+ end
+end
+--- check
+=== failure: an else block must leave
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f()
+ uses files, console
+ atomically
+  try files.write("a.txt", contents: "a")
+ end else
+  console.print(error.message)
+ end
+end
+--- check
+--- problems
+main.primer:9:2 This `else` block must leave: end it with `return`, `fail`, `break` or `continue`.
+=== failure: an inner block passes its failure to the outer one
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f()
+ uses files
+ atomically
+  try atomically
+   try files.write("a.txt", contents: "a")
+  end
+ end else return
+end
+--- check
+=== failure: an inner block passes its failure to the outer one (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+record Bad
+ why: Text
+end
+function f()
+ uses files
+ atomically
+  try atomically
+   try files.write("a.txt", contents: "a")
+  end
+  fail Bad(why: "x")
+ end else return
+end
+--- check
+--- problems
+main.primer:16:8 Everything that fails inside one `atomically` block must fail with the same type. This fails with Bad, and line 13 with FileError. Convert one of them: `... else fail FileError(...)`.
+=== failure: error is the blocks failure
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f() returns Text
+ uses files
+ atomically
+  try files.write("a.txt", contents: "a")
+ end else return error.why.copy()
+ return ""
+end
+--- check
+--- problems
+main.primer:11:24 Record `FileError` has no field `why`. Its fields are: message.
+=== failure: everything in a block fails with one type
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+record Bad
+ why: Text
+end
+function f() fails FileError
+ uses files
+ try atomically
+  try files.write("a.txt", contents: "a")
+  fail Bad(why: "x")
+ end
+end
+--- check
+--- problems
+main.primer:14:8 Everything that fails inside one `atomically` block must fail with the same type. This fails with Bad, and line 13 with FileError. Convert one of them: `... else fail FileError(...)`.
+=== failure: try passes the failure to the function
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f()
+ uses files
+ try atomically
+  try files.write("a.txt", contents: "a")
+ end
+end
+--- check
+--- problems
+main.primer:9:2 Function `f` does not declare `fails`, so it cannot pass this failure on. Add `fails FileError` to its signature, or handle the failure with `else` after the block's `end`.
+=== failure: try passes the failure to the function (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+record Bad
+ why: Text
+end
+function f() fails Bad
+ uses files
+ try atomically
+  try files.write("a.txt", contents: "a")
+ end
+end
+--- check
+--- problems
+main.primer:12:2 This block fails with FileError, but function `f` fails with Bad. Convert it after the block's `end`: `end else fail Bad(...)`.
+=== file: a file keeps its permissions
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ atomically
+  files.write("run.sh", contents: "new") else return
+ end
+end
+--- check
+=== file: a file keeps its permissions (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ atomically
+  files.write("run.sh", contents: "new") else return
+ end
+end
+--- bytes run.sh
+6f6c64
+--- run
+--- leaves-bytes run.sh
+6e6577
+=== file: a link stays a link
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ atomically
+  files.write("link.txt", contents: "new") else return
+ end
+end
+--- check
+=== file: a link stays a link (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ atomically
+  files.write("link.txt", contents: "new") else return
+ end
+end
+--- link link.txt real/target.txt
+--- folder real
+--- bytes real/target.txt
+6f6c64
+--- run
+--- leaves-bytes real/target.txt
+6e6577
+=== recording: a replay writes nothing
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ console.print("before")
+ atomically
+  files.write("a.txt", contents: "a") else return
+  const text = files.read("a.txt") else return
+  console.print("inside {text}")
+ end
+ atomically
+  files.write("b.txt", contents: "b") else return
+  console.print("never shown")
+  fail FileError(message: "taken back")
+ end else
+  console.print(error.message)
+  return
+ end
+end
+--- check
+=== syntax: a block needs its end
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f()
+ uses console
+ atomically
+  console.print("a")
+--- check
+--- problems
+main.primer:9:2 This `atomically` is missing its `end`.
+=== syntax: the three ways to end a block
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f()
+ uses console
+ atomically
+  console.print("a")
+ end
+end
+--- check
+=== syntax: the three ways to end a block (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f() fails FileError
+ uses files
+ try atomically
+  try files.write("a.txt", contents: "a")
+ end
+end
+--- check
+=== syntax: the three ways to end a block (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+record Bad
+ why: Text
+end
+function f() fails Bad
+ uses files, console
+ atomically
+  try files.write("a.txt", contents: "a")
+  console.print("a")
+ end else return
+end
+--- check
+=== syntax: the three ways to end a block (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+record Bad
+ why: Text
+end
+function f() fails Bad
+ uses files, console
+ atomically
+  try files.write("a.txt", contents: "a")
+  console.print("a")
+ end else fail Bad(why: error.message)
+end
+--- check
+=== syntax: the three ways to end a block (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+record Bad
+ why: Text
+end
+function f() fails Bad
+ uses files, console
+ atomically
+  try files.write("a.txt", contents: "a")
+  console.print("a")
+ end else
+  console.print(error.message)
+  return
+ end
+end
+--- check
+=== syntax: the word is not reserved
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f() returns Integer
+ const atomically = 2
+ return atomically + 1
+end
+--- check
+=== syntax: try takes no else
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f() fails FileError
+ uses files
+ try atomically
+  try files.write("a.txt", contents: "a")
+ end else return
+end
+--- check
+--- problems
+main.primer:11:6 `try atomically` already passes a failure on to the caller, so it takes no `else`.
+=== task: a function that was passed in may not wait
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function apply(action: function() returns Integer) returns Integer
+ uses files
+ var made = 0
+ atomically
+  files.write("a.txt", contents: "a") else return 0
+  made = action()
+ end
+ return made
+end
+function main()
+ uses console, files, clock
+ const made = apply(function()
+  clock.sleep(0.01)
+  return 1
+ end)
+ console.print("{made}")
+end
+--- run
+--- stops 19
+`clock.sleep` cannot be used inside `atomically`: it cannot be held back until the block ends.
+=== task: a task that fails fails the block
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function part(name: Text) returns Integer fails FileError
+ uses files
+ try files.write("{name}.txt", contents: name)
+ return 1
+end
+function main()
+ uses console, files
+ var parts: List<Integer> = []
+ atomically
+  try together
+   start part("x")
+   start part("missing/y")
+  end into parts
+ end else
+  console.print(error.message)
+  return
+ end
+end
+--- run
+--- prints
+Cannot write missing/y.txt: No such file or directory
+=== task: a task that is stopped inside a block leaves nothing
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function waits(quiet: Channel<Integer>) returns Integer
+ uses files
+ atomically
+  files.write("waits.txt", contents: "never") else return 0
+  const value = quiet.receive() else 0
+ end
+ return 1
+end
+function gives_up() returns Integer fails FileError
+ fail FileError(message: "gave up")
+end
+function main()
+ uses console, files
+ const quiet = Channel<Integer>(capacity: 0)
+ var results: List<Integer> = []
+ together
+  start waits(quiet)
+  start gives_up()
+ end into results else
+  console.print(error.message)
+  return
+ end
+end
+--- run
+--- prints
+gave up
+=== task: tasks started inside a block add to it
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function part(name: Text) returns Integer fails FileError
+ uses files
+ try files.write("{name}.txt", contents: name)
+ return 1
+end
+function main()
+ uses console, files
+ var parts: List<Integer> = []
+ atomically
+  try together
+   start part("x")
+   start part("y")
+  end into parts
+  console.print("{parts.length()} parts")
+  fail FileError(message: "taken back")
+ end else
+  console.print(error.message)
+  return
+ end
+end
+--- run
+--- prints
+taken back
+=== task: tasks that finish are kept
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function part(name: Text) returns Integer fails FileError
+ uses files
+ try files.write("{name}.txt", contents: name)
+ return 1
+end
+function main()
+ uses console, files
+ var parts: List<Integer> = []
+ atomically
+  try together
+   start part("x")
+   start part("y")
+  end into parts
+  console.print("{parts.length()} parts")
+ end else return
+ console.print("{files.exists("x.txt")}")
+end
+--- run
+--- prints
+2 parts
+true
+--- leaves-bytes x.txt
+78
+--- leaves-bytes y.txt
+79
+=== waiting: a call that leads to waiting
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function nap()
+ uses clock
+ clock.sleep(1.0)
+end
+function f()
+ uses clock
+ atomically
+  nap()
+ end
+end
+--- check
+--- problems
+main.primer:14:3 Function `nap` cannot be called inside `atomically`: it uses `clock.sleep` (line 9), and waiting cannot be held back.
+=== waiting: a call that leads to waiting (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function nap()
+ uses clock
+ clock.sleep(1.0)
+end
+function middle()
+ uses clock
+ nap()
+end
+function f()
+ uses clock
+ atomically
+  middle()
+ end
+end
+--- check
+--- problems
+main.primer:18:3 Function `middle` cannot be called inside `atomically`: it leads to function `nap`, which uses `clock.sleep` (line 9), and waiting cannot be held back.
+=== waiting: a call that leads to waiting (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function nap()
+ uses clock
+ clock.sleep(1.0)
+end
+function middle()
+ uses clock
+ nap()
+end
+function f()
+ uses clock
+ middle()
+ atomically
+ end
+end
+--- check
+=== waiting: a function of an interface that waits
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+interface Slow
+ function rest(self)
+  uses clock
+end
+record Cat
+ name: Text
+end
+function rest(self: Cat)
+ uses clock
+ clock.sleep(1.0)
+end
+function f(animal: Slow)
+ uses clock
+ atomically
+  animal.rest()
+ end
+end
+--- check
+--- problems
+main.primer:21:10 Function `rest` cannot be called inside `atomically`: it leads to function `rest`, which uses `clock.sleep` (line 16), and waiting cannot be held back.
+=== waiting: a select with a timeout
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f(numbers: Channel<Integer>) returns Integer
+ uses clock
+ atomically
+  select
+   case n from numbers
+    return n
+   case timeout after 1.0
+    return 0
+   else
+    return 1
+  end
+ end
+end
+--- check
+--- problems
+main.primer:10:3 A `select` with a `timeout` cannot be used inside `atomically`: waiting cannot be held back. Do it before the block.
+=== waiting: a select with a timeout (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f(numbers: Channel<Integer>) returns Integer
+ atomically
+  select
+   case n from numbers
+    return n
+   else
+    return 1
+  end
+ end
+end
+--- check
+=== waiting: a task belongs to a together block inside the block
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function one() returns Integer
+ return 1
+end
+function f()
+ atomically
+  together
+   start one()
+  end
+ end
+end
+--- check
+=== waiting: a task belongs to a together block inside the block (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function one() returns Integer
+ return 1
+end
+function f()
+ together
+  atomically
+   start one()
+  end
+ end
+end
+--- check
+--- problems
+main.primer:13:4 This task would go on after the `atomically` block around it has ended, because the `together` block it belongs to is outside. Put the `together` block inside the `atomically` block.
+=== waiting: a time limit
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function one() returns Integer
+ return 1
+end
+function f()
+ uses clock
+ atomically
+  together within 1.0
+   start one()
+  end timeout return
+ end
+end
+--- check
+--- problems
+main.primer:13:3 `together within` cannot be used inside `atomically`: waiting cannot be held back. Do it before the block.
+=== waiting: an anonymous function written inside a block
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function each(action: function() returns Integer) returns Integer
+ return action()
+end
+function f() returns Integer
+ uses clock
+ var made = 0
+ atomically
+  made = each(function()
+   clock.sleep(1.0)
+   return 1
+  end)
+ end
+ return made
+end
+--- check
+--- problems
+main.primer:15:10 `clock.sleep` cannot be used inside `atomically`: waiting cannot be held back. Do it before the block.
+=== waiting: reading what someone types
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f()
+ uses console
+ atomically
+  const line = console.read_line() else ""
+  console.print(line)
+ end
+end
+--- check
+--- problems
+main.primer:10:24 `console.read_line` cannot be used inside `atomically`: what someone types cannot be given back, and nothing the block printed is shown yet. Do it before the block.
+=== waiting: sleeping
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f()
+ uses clock, console
+ atomically
+  console.print("a")
+  clock.sleep(1.0)
+ end
+end
+--- check
+--- problems
+main.primer:11:9 `clock.sleep` cannot be used inside `atomically`: waiting cannot be held back. Do it before the block.
+=== waiting: the clock may be read
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function f()
+ uses clock, console
+ atomically
+  console.print("{clock.now()}")
+ end
+end
+--- check
+=== block: a file that may not be written
+--- not as root
+--- file locked.txt
+old
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ atomically
+  try files.write("locked.txt", contents: "new")
+ end else
+  console.print(error.message)
+  return
+ end
+end
+--- start /bin/chmod 444 locked.txt
+--- run
+--- prints
+Cannot write locked.txt: Permission denied
+--- leaves locked.txt
+old
+=== recording: the end of a block is in the recording, and a replay writes nothing
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ console.print("before")
+ atomically
+  files.write("a.txt", contents: "a") else return
+  const text = files.read("a.txt") else return
+  console.print("inside {text}")
+ end
+ atomically
+  files.write("b.txt", contents: "b") else return
+  console.print("never shown")
+  fail FileError(message: "taken back")
+ end else
+  console.print(error.message)
+  return
+ end
+end
+--- primer run --record run.trace main.primer
+--- prints
+before
+inside a
+taken back
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- has run.trace
+{"call": "console.print", ${one}
+{"call": "files.write", ${two}
+{"call": "files.read", ${three}
+{"call": "console.print", ${four}
+{"call": "atomically", ${five}
+{"call": "files.write", ${six}
+{"call": "console.print", ${seven}
+{"call": "console.print", ${eight}
+{"end": "returned"}
+--- has a.txt
+a
+--- gone b.txt
+--- start /bin/rm a.txt
+--- primer replay run.trace
+--- prints
+before
+inside a
+taken back
+--- says
+The replay did what was recorded.
+--- gone a.txt
+--- gone b.txt
+=== file: a file that cannot be put in place stops the program
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ atomically
+  files.write("a.txt", contents: "a") else return
+  files.write("b.txt", contents: "b") else return
+  files.write("c.txt", contents: "c") else return
+  console.print("never shown")
+ end
+end
+--- file hooks.txt
+@replace third: place.folder, fourth: path_bytes(place.name)
+third: place.folder, fourth: path_bytes(hook_where(place.name))
+@functions
+
+// The second file of the block cannot be put in place: it is sent to a folder that is not there.
+function hook_where(name: Text) returns Text
+    if name.ends_with("b.txt")
+        return "not-there/b.txt"
+    end
+    return name.copy()
+end
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer three
+--- start three
+--- says
+The program stopped at line 9: An `atomically` block could not put b.txt in place: ${why}. Already in place: a.txt.
+--- status 2
+--- has a.txt
+a
+--- gone b.txt
+--- gone c.txt
+=== recording: a block that could not be put in place replays
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ atomically
+  files.write("a.txt", contents: "a") else return
+  files.write("b.txt", contents: "b") else return
+  files.write("c.txt", contents: "c") else return
+  console.print("never shown")
+ end
+end
+--- file hooks.txt
+@replace third: place.folder, fourth: path_bytes(place.name)
+third: place.folder, fourth: path_bytes(hook_where(place.name))
+@functions
+
+// The second file of the block cannot be put in place: it is sent to a folder that is not there.
+function hook_where(name: Text) returns Text
+    if name.ends_with("b.txt")
+        return "not-there/b.txt"
+    end
+    return name.copy()
+end
+--- file run.trace
+{"primer": "0.1", "trace": 1, "program": "main.primer", "arguments": [], "sources": {}}
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer three
+--- start three
+--- set
+PRIMER_RECORD=run.trace
+--- says
+The program stopped at line 9: An `atomically` block could not put b.txt in place: ${why}. Already in place: a.txt.
+--- status 2
+--- has run.trace
+{"call": "atomically", "module": "test", "line": 9, ${rest}
+--- start three
+--- set
+PRIMER_REPLAY=run.trace
+--- says
+The program stopped at line 9: An `atomically` block could not put b.txt in place: ${why}. Already in place: a.txt.
+The replay did what was recorded.
+--- status 2

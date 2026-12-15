@@ -1,0 +1,504 @@
+// gzip: bytes packed so that they take less room, and unpacked again.
+//
+//     import primer.gzip
+//
+//     const small = gzip.pack(text.to_bytes())
+//     const again = try gzip.unpack(small, limit: 1000000)
+//
+// What `unpack` reads is the format of `.gz` files and of the `gzip` program (RFC 1952, with DEFLATE,
+// RFC 1951, inside), whoever packed them. It checks the sum at the end, so bytes that were damaged on
+// the way fail and do not come out wrong. `limit` is the most bytes it gives: a few thousand packed bytes
+// can unpack to many millions, and a program that unpacks what a stranger sent has to say where to stop.
+//
+// `pack` gives the same bytes every time for the same data. It packs less tightly than the `gzip`
+// program does, and what it packs every other program can unpack.
+module gzip
+
+public record GzipError
+    message: Text
+end
+
+// Where the reading of packed bytes is: the next byte, and the bits of the byte before that are not
+// yet taken.
+record Reader
+    position: Integer
+    bits: Integer
+    count: Integer
+end
+
+// A set of codes: how many codes there are of each length, and the symbols in the order of their codes.
+record Codes
+    counts: List<Integer>
+    symbols: List<Integer>
+end
+
+// What is being written: the bytes so far, and the bits that do not fill a byte yet.
+record Writer
+    out: Bytes
+    bits: Integer
+    count: Integer
+end
+
+// ----- the sum at the end -----
+
+// CRC-32 of `data`: a number that changes when any of the bytes does.
+public function crc32(data: Bytes) returns Integer
+    example crc32([]) == 0
+    example crc32("123456789".to_bytes()) == 0xCBF43926
+
+    var table: List<Integer> = []
+    for index in range(0, to: 255)
+        var value = index
+        for bit in range(1, to: 8)
+            if value.bit_and(1) == 1
+                value = value.shifted_right(1).bit_xor(0xEDB88320)
+            else
+                value = value.shifted_right(1)
+            end
+        end
+        table.add(value)
+    end
+    var sum = 0xFFFFFFFF
+    for byte in data
+        sum = sum.shifted_right(8).bit_xor(table[sum.bit_xor(byte.to_integer()).bit_and(0xFF)])
+    end
+    return sum.bit_xor(0xFFFFFFFF)
+end
+
+// ----- unpacking -----
+
+// Unpacks what `pack`, the `gzip` program or anything else packed in that format. Fails if it would give
+// more than `limit` bytes, and if the bytes are not what was packed.
+public function unpack(data: Bytes, limit: Integer) returns Bytes fails GzipError
+    example (unpack(pack("hello hello hello hello".to_bytes()), limit: 100) else []) == "hello hello hello hello".to_bytes()
+    example (unpack(pack([]), limit: 0) else [1]) == []
+    example (unpack(pack("hello hello hello hello".to_bytes()), limit: 10) else []) == []
+    example (unpack([0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff, 0x4b, 0x4c, 0x4a, 0x06, 0, 0xc2, 0x41, 0x24, 0x35, 3, 0, 0, 0], limit: 100) else []) == "abc".to_bytes()
+    example (unpack([0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff, 0x4b, 0x4c, 0x4a, 0x06, 0, 0xc2, 0x41, 0x24, 0x36, 3, 0, 0, 0], limit: 100) else []) == []
+    example (unpack("not packed".to_bytes(), limit: 100) else []) == []
+
+    var out: Bytes = []
+    var position = 0
+    var parts = 0
+    while position < data.length() or parts == 0  // a file can hold several parts, one after the other
+        position = try skip_header(data, from: position)
+        var reader = Reader(position: position, bits: 0, count: 0)
+        const before = out.length()
+        try inflate(data, reader: change reader, out: change out, limit: limit)
+        position = reader.position
+        if position + 8 > data.length()
+            fail GzipError(message: "The packed bytes end before their sum does")
+        end
+        const part = out.slice(before, length: out.length() - before)
+        if number_at(data, position: position) != crc32(part)
+            fail GzipError(message: "The bytes are not the ones that were packed: their sum is different")
+        else if number_at(data, position: position + 4) != part.length().bit_and(0xFFFFFFFF)
+            fail GzipError(message: "The bytes are not the ones that were packed: their count is different")
+        end
+        position = position + 8
+        parts = parts + 1
+    end
+    return out
+end
+
+// Four bytes as one number, the lowest first.
+function number_at(data: Bytes, position: Integer) returns Integer
+    var value = 0
+    for index in range(0, to: 3)
+        value = value.bit_or(data[position + index].to_integer().shifted_left(8 * index))
+    end
+    return value
+end
+
+// Goes over the first bytes of a part, which say how it was packed, and gives where the packed bytes begin.
+function skip_header(data: Bytes, from: Integer) returns Integer fails GzipError
+    if data.length() < from + 10 or data[from] != 0x1f or data[from + 1] != 0x8b
+        fail GzipError(message: "These bytes are not packed with gzip: they do not begin as it does")
+    else if data[from + 2] != 8
+        fail GzipError(message: "These bytes are packed in a way that is not known")
+    end
+    const flags = data[from + 3].to_integer()
+    if flags.bit_and(0xE0) != 0
+        fail GzipError(message: "These bytes are packed in a way that is not known")
+    end
+    var position = from + 10
+    if flags.bit_and(4) != 0  // something extra, with its length before it
+        if position + 2 > data.length()
+            fail GzipError(message: "The packed bytes end in the middle of their first lines")
+        end
+        position = position + 2 + data[position].to_integer() + data[position + 1].to_integer() * 256
+    end
+    for flag in [8, 16]  // the name of a file, and a comment: each ends with a zero byte
+        if flags.bit_and(flag) != 0
+            while position < data.length() and data[position] != 0
+                position = position + 1
+            end
+            position = position + 1
+        end
+    end
+    if flags.bit_and(2) != 0  // a sum of these first bytes
+        position = position + 2
+    end
+    if position > data.length()
+        fail GzipError(message: "The packed bytes end in the middle of their first lines")
+    end
+    return position
+end
+
+// Takes `count` bits, the lowest first.
+function take(change reader: Reader, data: Bytes, count: Integer) returns Integer fails GzipError
+    while reader.count < count
+        if reader.position >= data.length()
+            fail GzipError(message: "The packed bytes end before what they hold does")
+        end
+        reader.bits = reader.bits.bit_or(data[reader.position].to_integer().shifted_left(reader.count))
+        reader.position = reader.position + 1
+        reader.count = reader.count + 8
+    end
+    const value = reader.bits.bit_and(1.shifted_left(count) - 1)
+    reader.bits = reader.bits.shifted_right(count)
+    reader.count = reader.count - count
+    return value
+end
+
+// The codes for symbols whose code lengths are given, the shortest first and then in the order of the
+// symbols: that is how DEFLATE gives them. `left` in the result of `spare` says how much room they leave.
+function codes_of(lengths: List<Integer>) returns Codes
+    var counts: List<Integer> = []
+    for length in range(0, to: 15)
+        counts.add(0)
+    end
+    for length in lengths
+        counts[length] = counts[length] + 1
+    end
+    var starts: List<Integer> = [0, 0]
+    for length in range(1, to: 14)
+        starts.add(starts[length] + counts[length])
+    end
+    var symbols: List<Integer> = []
+    for length in lengths
+        symbols.add(0)
+    end
+    for which, length in lengths
+        if length != 0
+            symbols[starts[length]] = which
+            starts[length] = starts[length] + 1
+        end
+    end
+    return Codes(counts: move counts, symbols: move symbols)
+end
+
+// How many codes of the longest length are left unused: 0 for a full set, below 0 for lengths that
+// cannot be a set of codes.
+function spare(codes: Codes) returns Integer
+    var left = 1
+    for length in range(1, to: 15)
+        left = left * 2 - codes.counts[length]
+        if left < 0
+            return left
+        end
+    end
+    return left
+end
+
+// Reads one symbol: bits are taken one at a time until they are a code.
+function symbol(change reader: Reader, data: Bytes, codes: Codes) returns Integer fails GzipError
+    var code = 0
+    var first = 0
+    var index = 0
+    for length in range(1, to: 15)
+        code = code.bit_or(try take(change reader, data: data, count: 1))
+        const count = codes.counts[length]
+        if code - count < first
+            return codes.symbols[index + code - first]
+        end
+        index = index + count
+        first = (first + count) * 2
+        code = code * 2
+    end
+    fail GzipError(message: "The packed bytes hold a code that stands for nothing")
+end
+
+// The codes that a block uses when it does not bring its own.
+function fixed_lengths() returns List<Integer>
+    var lengths: List<Integer> = []
+    for one in range(0, to: 287)
+        if one < 144
+            lengths.add(8)
+        else if one < 256
+            lengths.add(9)
+        else if one < 280
+            lengths.add(7)
+        else
+            lengths.add(8)
+        end
+    end
+    return lengths
+end
+
+function length_base() returns List<Integer>
+    return [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258]
+end
+
+function length_extra() returns List<Integer>
+    return [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0]
+end
+
+function distance_base() returns List<Integer>
+    return [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577]
+end
+
+function distance_extra() returns List<Integer>
+    return [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13]
+end
+
+// The bytes of one block: each symbol is a byte, the end of the block, or "the same as so many bytes,
+// so far back".
+function block(change reader: Reader, data: Bytes, literals: Codes, distances: Codes, change out: Bytes, limit: Integer) fails GzipError
+    const lengths = length_base()
+    const more_length = length_extra()
+    const far = distance_base()
+    const more_far = distance_extra()
+    while true
+        const found = try symbol(change reader, data: data, codes: literals)
+        if found == 256
+            return
+        else if found < 256
+            if out.length() >= limit
+                fail GzipError(message: "The packed bytes unpack to more than {limit} bytes, which is the most that is taken")
+            end
+            out.add(found.to_byte() else 0)
+        else
+            if found > 285
+                fail GzipError(message: "The packed bytes hold a length that cannot be")
+            end
+            const length = lengths[found - 257] + (try take(change reader, data: data, count: more_length[found - 257]))
+            const which = try symbol(change reader, data: data, codes: distances)
+            if which > 29
+                fail GzipError(message: "The packed bytes hold a distance that cannot be")
+            end
+            const back = far[which] + (try take(change reader, data: data, count: more_far[which]))
+            if back > out.length()
+                fail GzipError(message: "The packed bytes point back to before their beginning")
+            else if out.length() + length > limit
+                fail GzipError(message: "The packed bytes unpack to more than {limit} bytes, which is the most that is taken")
+            end
+            for one in range(1, to: length)
+                out.add(out[out.length() - back])
+            end
+        end
+    end
+end
+
+// A block that brings its own codes: first the codes in which their lengths are written.
+function own_codes(change reader: Reader, data: Bytes, change out: Bytes, limit: Integer) fails GzipError
+    const literal_count = (try take(change reader, data: data, count: 5)) + 257
+    const distance_count = (try take(change reader, data: data, count: 5)) + 1
+    const first_count = (try take(change reader, data: data, count: 4)) + 4
+    if literal_count > 286 or distance_count > 30
+        fail GzipError(message: "The packed bytes name more codes than there can be")
+    end
+    const order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
+    var first: List<Integer> = []
+    for one in range(0, to: 18)
+        first.add(0)
+    end
+    for index in range(0, to: first_count - 1)
+        first[order[index]] = try take(change reader, data: data, count: 3)
+    end
+    const first_codes = codes_of(first)
+    if spare(first_codes) != 0
+        fail GzipError(message: "The packed bytes hold lengths that cannot be a set of codes")
+    end
+    var lengths: List<Integer> = []
+    while lengths.length() < literal_count + distance_count
+        const found = try symbol(change reader, data: data, codes: first_codes)
+        if found < 16
+            lengths.add(found)
+            continue
+        end
+        var again = 0  // a length said several times: the one before, or 0
+        var times = 0
+        if found == 16
+            again = lengths.last() else fail GzipError(message: "The packed bytes repeat a length before there is one")
+            times = 3 + (try take(change reader, data: data, count: 2))
+        else if found == 17
+            times = 3 + (try take(change reader, data: data, count: 3))
+        else
+            times = 11 + (try take(change reader, data: data, count: 7))
+        end
+        if lengths.length() + times > literal_count + distance_count
+            fail GzipError(message: "The packed bytes give more lengths than they have codes")
+        end
+        for one in range(1, to: times)
+            lengths.add(again)
+        end
+    end
+    if lengths[256] == 0
+        fail GzipError(message: "The packed bytes have no code for the end of a block")
+    end
+    const literals = codes_of(lengths.slice(0, length: literal_count))
+    const distances = codes_of(lengths.slice(literal_count, length: distance_count))
+    // A set that leaves room is only allowed when it is one code of one bit.
+    const literal_spare = spare(literals)
+    const distance_spare = spare(distances)
+    if literal_spare < 0 or (literal_spare > 0 and literal_count != literals.counts[0] + literals.counts[1])
+        fail GzipError(message: "The packed bytes hold lengths that cannot be a set of codes")
+    else if distance_spare < 0 or (distance_spare > 0 and distance_count != distances.counts[0] + distances.counts[1])
+        fail GzipError(message: "The packed bytes hold lengths that cannot be a set of codes")
+    end
+    try block(change reader, data: data, literals: literals, distances: distances, out: change out, limit: limit)
+end
+
+// Unpacks DEFLATE: blocks, up to the one that says it is the last. The reader is left after it, at the
+// beginning of a byte.
+function inflate(data: Bytes, change reader: Reader, change out: Bytes, limit: Integer) fails GzipError
+    var last = false
+    while not last
+        last = (try take(change reader, data: data, count: 1)) == 1
+        const kind = try take(change reader, data: data, count: 2)
+        if kind == 0  // bytes as they are, with their count before them, twice: once turned over
+            reader.bits = 0
+            reader.count = 0
+            if reader.position + 4 > data.length()
+                fail GzipError(message: "The packed bytes end before what they hold does")
+            end
+            const count = data[reader.position].to_integer() + data[reader.position + 1].to_integer() * 256
+            const turned = data[reader.position + 2].to_integer() + data[reader.position + 3].to_integer() * 256
+            if count.bit_xor(turned) != 0xFFFF
+                fail GzipError(message: "The packed bytes hold a count that does not agree with itself")
+            else if reader.position + 4 + count > data.length()
+                fail GzipError(message: "The packed bytes end before what they hold does")
+            else if out.length() + count > limit
+                fail GzipError(message: "The packed bytes unpack to more than {limit} bytes, which is the most that is taken")
+            end
+            out.add_all(data.slice(reader.position + 4, length: count))
+            reader.position = reader.position + 4 + count
+        else if kind == 1
+            var far: List<Integer> = []
+            for one in range(0, to: 29)
+                far.add(5)
+            end
+            try block(change reader, data: data, literals: codes_of(fixed_lengths()), distances: codes_of(far), out: change out, limit: limit)
+        else if kind == 2
+            try own_codes(change reader, data: data, out: change out, limit: limit)
+        else
+            fail GzipError(message: "The packed bytes hold a block of a kind that is not known")
+        end
+    end
+    reader.bits = 0
+    reader.count = 0
+end
+
+// ----- packing -----
+
+// Packs the bytes. `unpack` gives them back.
+public function pack(data: Bytes) returns Bytes
+    example pack([]).length() == 20
+    example pack("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_bytes()).length() < 30
+    example pack("the same".to_bytes()) == pack("the same".to_bytes())
+
+    // No time and no name of a file are written, so the same bytes are packed to the same bytes.
+    var writer = Writer(out: [0x1f, 0x8b, 0x08, 0, 0, 0, 0, 0, 0, 0xff], bits: 0, count: 0)
+    deflate(data, writer: change writer)
+    var out = writer.out.copy()
+    const sum = crc32(data)
+    for index in range(0, to: 3)
+        out.add(sum.shifted_right(8 * index).bit_and(0xFF).to_byte() else 0)
+    end
+    for index in range(0, to: 3)
+        out.add(data.length().shifted_right(8 * index).bit_and(0xFF).to_byte() else 0)
+    end
+    return out
+end
+
+// Writes `count` bits, the lowest first.
+function put(change writer: Writer, value: Integer, count: Integer)
+    writer.bits = writer.bits.bit_or(value.shifted_left(writer.count))
+    writer.count = writer.count + count
+    while writer.count >= 8
+        writer.out.add(writer.bits.bit_and(0xFF).to_byte() else 0)
+        writer.bits = writer.bits.shifted_right(8)
+        writer.count = writer.count - 8
+    end
+end
+
+// Writes a code, which goes highest bit first.
+function put_code(change writer: Writer, code: Integer, length: Integer)
+    var turned = 0
+    for index in range(0, to: length - 1)
+        if code.bit_and(1.shifted_left(index)) != 0
+            turned = turned.bit_or(1.shifted_left(length - 1 - index))
+        end
+    end
+    put(change writer, value: turned, count: length)
+end
+
+// Writes a byte, the end of the block (256) or a length (257 and up) in the codes every reader knows.
+function put_symbol(change writer: Writer, found: Integer)
+    if found < 144
+        put_code(change writer, code: 0x30 + found, length: 8)
+    else if found < 256
+        put_code(change writer, code: 0x190 + found - 144, length: 9)
+    else if found < 280
+        put_code(change writer, code: found - 256, length: 7)
+    else
+        put_code(change writer, code: 0xC0 + found - 280, length: 8)
+    end
+end
+
+// The place in a table of the largest number that is not above `value`.
+function place_in(table: List<Integer>, value: Integer) returns Integer
+    var place = 0
+    for index, base in table
+        if base <= value
+            place = index
+        end
+    end
+    return place
+end
+
+// Packs the bytes as one block of DEFLATE. Where three bytes or more were there before, within the last
+// 32768 bytes, it writes how long and how far back, and not the bytes again.
+function deflate(data: Bytes, change writer: Writer)
+    put(change writer, value: 1, count: 1)  // the last block
+    put(change writer, value: 1, count: 2)  // in the codes every reader knows
+    const lengths = length_base()
+    const more_length = length_extra()
+    const far = distance_base()
+    const more_far = distance_extra()
+    var seen: List<Integer> = []            // for three bytes, by a number made of them: where they were last
+    for one in range(0, to: 32767)
+        seen.add(-1)
+    end
+    var position = 0
+    while position < data.length()
+        var length = 0
+        var back = 0
+        if position + 2 < data.length()
+            const key = data[position].to_integer().shifted_left(7).bit_xor(data[position + 1].to_integer().shifted_left(4)).bit_xor(data[position + 2].to_integer()).bit_and(32767)
+            const before = seen[key]
+            seen[key] = position
+            if before >= 0 and position - before <= 32768
+                while length < 258 and position + length < data.length() and data[before + length] == data[position + length]
+                    length = length + 1
+                end
+                back = position - before
+            end
+        end
+        if length < 3
+            put_symbol(change writer, found: data[position].to_integer())
+            position = position + 1
+        else
+            const place = place_in(lengths, value: length)
+            put_symbol(change writer, found: 257 + place)
+            put(change writer, value: length - lengths[place], count: more_length[place])
+            const where = place_in(far, value: back)
+            put_code(change writer, code: where, length: 5)
+            put(change writer, value: back - far[where], count: more_far[where])
+            position = position + length
+        end
+    end
+    put_symbol(change writer, found: 256)
+    put(change writer, value: 0, count: 7)  // fills the last byte
+end

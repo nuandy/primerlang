@@ -1,0 +1,858 @@
+// TOML 1.0 configuration parser and writer.
+//
+//     import primer.toml
+//
+//     const doc = try toml.parse('[server]\nhost = "127.0.0.1"\nport = 8080\n')
+//     const host = doc.at_path("server.host").as_text() else ""
+//     const port = doc.at_path("server.port").as_integer() else 0
+//     console.print(toml.write(doc))
+//
+// Nothing here touches the outside world.
+module toml
+
+public variant Value
+    boolean(value: Boolean)
+    integer(value: Integer)
+    float(value: Float)
+    text(value: Text)
+    list(items: List<Value>)
+    table(fields: Map<Text, Value>)
+end
+
+public record TomlError
+    message: Text
+end
+
+// ----- accessors -----
+
+public function get(self: Value?, name: Text) returns Value?
+    if const value = self
+        match value
+            case table(held)
+                if const found = held.get(name)
+                    return found.copy()
+                end
+                return nothing
+            else
+                return nothing
+        end
+    end
+    return nothing
+end
+
+public function item(self: Value?, index: Integer) returns Value?
+    if const value = self
+        match value
+            case list(held)
+                if const found = held.at(index)
+                    return found.copy()
+                end
+                return nothing
+            else
+                return nothing
+        end
+    end
+    return nothing
+end
+
+// Navigates a dot-separated path of table keys and list indices, such as `"server.ports.0"`.
+public function at_path(self: Value?, path: Text) returns Value?
+    var current = self.copy()
+    if path.is_empty()
+        return current
+    end
+    for segment in path.split(".")
+        var next: Value? = nothing
+        if const cur = current
+            match cur
+                case table(held)
+                    if const found = held.get(segment)
+                        next = found.copy()
+                    else
+                        return nothing
+                    end
+                case list(held)
+                    const idx = segment.to_integer() else return nothing
+                    if const found = held.at(idx)
+                        next = found.copy()
+                    else
+                        return nothing
+                    end
+                else
+                    return nothing
+            end
+        else
+            return nothing
+        end
+        current = move next
+    end
+    return current
+end
+
+public function as_text(self: Value?) returns Text?
+    if const value = self
+        match value
+            case text(v)
+                return v.copy()
+            else
+                return nothing
+        end
+    end
+    return nothing
+end
+
+public function as_integer(self: Value?) returns Integer?
+    if const value = self
+        match value
+            case integer(v)
+                return v
+            else
+                return nothing
+        end
+    end
+    return nothing
+end
+
+public function as_float(self: Value?) returns Float?
+    if const value = self
+        match value
+            case float(v)
+                return v
+            case integer(v)
+                return v.to_float()
+            else
+                return nothing
+        end
+    end
+    return nothing
+end
+
+public function as_boolean(self: Value?) returns Boolean?
+    if const value = self
+        match value
+            case boolean(v)
+                return v
+            else
+                return nothing
+        end
+    end
+    return nothing
+end
+
+public function items(self: Value?) returns List<Value>
+    if const value = self
+        match value
+            case list(held)
+                return held.copy()
+            else
+                return []
+        end
+    end
+    return []
+end
+
+public function fields(self: Value?) returns Map<Text, Value>
+    if const value = self
+        match value
+            case table(held)
+                return held.copy()
+            else
+                return [:]
+        end
+    end
+    return [:]
+end
+
+// ----- parser -----
+
+record Reader
+    chars: List<Text>
+    pos: Integer
+    line: Integer
+end
+
+function at(r: Reader) returns Text
+    return r.chars.at(r.pos) else ""
+end
+
+function peek_at(r: Reader, offset: Integer) returns Text
+    return r.chars.at(r.pos + offset) else ""
+end
+
+function is_bare_key_char(ch: Text) returns Boolean
+    if ch.is_empty()
+        return false
+    end
+    return ch.is_letter() or ch.is_digit() or ch == "_" or ch == "-"
+end
+
+function skip_ws(change r: Reader)
+    while at(r) == " " or at(r) == "\t"
+        r.pos = r.pos + 1
+    end
+end
+
+function skip_comment(change r: Reader)
+    if at(r) == "#"
+        while not at(r).is_empty() and at(r) != "\n"
+            r.pos = r.pos + 1
+        end
+    end
+end
+
+function skip_ws_and_newlines(change r: Reader)
+    while true
+        const ch = at(r)
+        if ch == " " or ch == "\t" or ch == "\r"
+            r.pos = r.pos + 1
+        else if ch == "\n"
+            r.pos = r.pos + 1
+            r.line = r.line + 1
+        else if ch == "#"
+            skip_comment(change r)
+        else
+            break
+        end
+    end
+end
+
+function expect_line_end(change r: Reader) fails TomlError
+    skip_ws(change r)
+    skip_comment(change r)
+    const ch = at(r)
+    if ch.is_empty()
+        return
+    else if ch == "\r"
+        r.pos = r.pos + 1
+        if at(r) == "\n"
+            r.pos = r.pos + 1
+        end
+        r.line = r.line + 1
+    else if ch == "\n"
+        r.pos = r.pos + 1
+        r.line = r.line + 1
+    else
+        fail TomlError(message: "line {r.line}: unexpected `{ch}` after value")
+    end
+end
+
+function read_basic_string(change r: Reader) returns Text fails TomlError
+    const start_line = r.line
+    // Check multiline """
+    if peek_at(r, offset: 1) == "\"" and peek_at(r, offset: 2) == "\""
+        r.pos = r.pos + 3
+        if at(r) == "\r" and peek_at(r, offset: 1) == "\n"
+            r.pos = r.pos + 2
+            r.line = r.line + 1
+        else if at(r) == "\n"
+            r.pos = r.pos + 1
+            r.line = r.line + 1
+        end
+        var parts: List<Text> = []
+        while not at(r).is_empty()
+            if at(r) == "\"" and peek_at(r, offset: 1) == "\"" and peek_at(r, offset: 2) == "\""
+                r.pos = r.pos + 3
+                return parts.join("")
+            end
+            const ch = at(r)
+            if ch == "\\"
+                r.pos = r.pos + 1
+                const esc = at(r)
+                if esc == "\n" or (esc == "\r" and peek_at(r, offset: 1) == "\n")
+                    while at(r) == " " or at(r) == "\t" or at(r) == "\r" or at(r) == "\n"
+                        if at(r) == "\n"
+                            r.line = r.line + 1
+                        end
+                        r.pos = r.pos + 1
+                    end
+                else
+                    parts.add(try read_escape(change r))
+                end
+            else
+                if ch == "\n"
+                    r.line = r.line + 1
+                end
+                parts.add(ch.copy())
+                r.pos = r.pos + 1
+            end
+        end
+        fail TomlError(message: "line {start_line}: unclosed multiline string")
+    end
+    r.pos = r.pos + 1  // skip opening "
+    var parts: List<Text> = []
+    while not at(r).is_empty()
+        const ch = at(r)
+        if ch == "\""
+            r.pos = r.pos + 1
+            return parts.join("")
+        else if ch == "\n" or ch == "\r"
+            fail TomlError(message: "line {start_line}: unclosed string")
+        else if ch == "\\"
+            r.pos = r.pos + 1
+            parts.add(try read_escape(change r))
+        else
+            parts.add(ch.copy())
+            r.pos = r.pos + 1
+        end
+    end
+    fail TomlError(message: "line {start_line}: unclosed string")
+end
+
+function read_escape(change r: Reader) returns Text fails TomlError
+    const ch = at(r)
+    if ch.is_empty()
+        fail TomlError(message: "line {r.line}: trailing backslash in string")
+    end
+    r.pos = r.pos + 1
+    if ch == "n"
+        return "\n"
+    else if ch == "r"
+        return "\r"
+    else if ch == "t"
+        return "\t"
+    else if ch == "\""
+        return "\""
+    else if ch == "\\"
+        return "\\"
+    else if ch == "b"
+        const b: Bytes = [8]
+        return b.to_text() else ""
+    else if ch == "f"
+        const f: Bytes = [12]
+        return f.to_text() else ""
+    end
+    fail TomlError(message: "line {r.line}: unknown escape `\\{ch}`")
+end
+
+function read_literal_string(change r: Reader) returns Text fails TomlError
+    const start_line = r.line
+    if peek_at(r, offset: 1) == "'" and peek_at(r, offset: 2) == "'"
+        r.pos = r.pos + 3
+        if at(r) == "\r" and peek_at(r, offset: 1) == "\n"
+            r.pos = r.pos + 2
+            r.line = r.line + 1
+        else if at(r) == "\n"
+            r.pos = r.pos + 1
+            r.line = r.line + 1
+        end
+        var parts: List<Text> = []
+        while not at(r).is_empty()
+            if at(r) == "'" and peek_at(r, offset: 1) == "'" and peek_at(r, offset: 2) == "'"
+                r.pos = r.pos + 3
+                return parts.join("")
+            end
+            const ch = at(r)
+            if ch == "\n"
+                r.line = r.line + 1
+            end
+            parts.add(ch.copy())
+            r.pos = r.pos + 1
+        end
+        fail TomlError(message: "line {start_line}: unclosed multiline literal string")
+    end
+    r.pos = r.pos + 1  // skip opening '
+    var parts: List<Text> = []
+    while not at(r).is_empty()
+        const ch = at(r)
+        if ch == "'"
+            r.pos = r.pos + 1
+            return parts.join("")
+        else if ch == "\n" or ch == "\r"
+            fail TomlError(message: "line {start_line}: unclosed literal string")
+        end
+        parts.add(ch.copy())
+        r.pos = r.pos + 1
+    end
+    fail TomlError(message: "line {start_line}: unclosed literal string")
+end
+
+function read_key_part(change r: Reader) returns Text fails TomlError
+    skip_ws(change r)
+    const ch = at(r)
+    if ch == "\""
+        return try read_basic_string(change r)
+    else if ch == "'"
+        return try read_literal_string(change r)
+    end
+    var parts: List<Text> = []
+    while is_bare_key_char(at(r))
+        parts.add(at(r).copy())
+        r.pos = r.pos + 1
+    end
+    if parts.is_empty()
+        fail TomlError(message: "line {r.line}: expected a key")
+    end
+    return parts.join("")
+end
+
+function read_key_path(change r: Reader) returns List<Text> fails TomlError
+    var path: List<Text> = [try read_key_part(change r)]
+    while true
+        skip_ws(change r)
+        if at(r) == "."
+            r.pos = r.pos + 1
+            path.add(try read_key_part(change r))
+        else
+            break
+        end
+    end
+    return path
+end
+
+function parse_radix(digits: Text, radix: Integer, line: Integer) returns Integer fails TomlError
+    if digits.is_empty()
+        fail TomlError(message: "line {line}: invalid integer")
+    end
+    var acc = 0
+    for ch in digits.characters()
+        if ch == "_"
+            continue
+        end
+        const b = ch.to_bytes()[0].to_integer()
+        var d = -1
+        if b >= 48 and b <= 57
+            d = b - 48
+        else if b >= 97 and b <= 102
+            d = b - 87
+        else if b >= 65 and b <= 70
+            d = b - 55
+        end
+        if d < 0 or d >= radix
+            fail TomlError(message: "line {line}: invalid digit `{ch}` in base-{radix} integer")
+        end
+        acc = acc * radix + d
+    end
+    return acc
+end
+
+function read_value(change r: Reader, depth: Integer) returns Value fails TomlError
+    if depth > 64
+        fail TomlError(message: "line {r.line}: nesting too deep")
+    end
+    skip_ws(change r)
+    const ch = at(r)
+    if ch == "\""
+        return Value.text(value: try read_basic_string(change r))
+    else if ch == "'"
+        return Value.text(value: try read_literal_string(change r))
+    else if ch == "["
+        r.pos = r.pos + 1
+        var elems: List<Value> = []
+        while true
+            skip_ws_and_newlines(change r)
+            if at(r) == "]"
+                r.pos = r.pos + 1
+                return Value.list(items: move elems)
+            end
+            elems.add(try read_value(change r, depth: depth + 1))
+            skip_ws_and_newlines(change r)
+            if at(r) == ","
+                r.pos = r.pos + 1
+            else if at(r) == "]"
+                r.pos = r.pos + 1
+                return Value.list(items: move elems)
+            else
+                fail TomlError(message: "line {r.line}: expected `,` or `]` in array")
+            end
+        end
+    else if ch == "\{"
+        r.pos = r.pos + 1
+        var tbl: Map<Text, Value> = [:]
+        skip_ws(change r)
+        if at(r) == "\}"
+            r.pos = r.pos + 1
+            return Value.table(fields: move tbl)
+        end
+        while true
+            const kp = try read_key_path(change r)
+            skip_ws(change r)
+            if at(r) != "="
+                fail TomlError(message: "line {r.line}: expected `=` in inline table")
+            end
+            r.pos = r.pos + 1
+            const val = try read_value(change r, depth: depth + 1)
+            tbl = try insert_path(move tbl, path: kp, at_index: 0, value: move val, line: r.line)
+            skip_ws(change r)
+            if at(r) == ","
+                r.pos = r.pos + 1
+                skip_ws(change r)
+            else if at(r) == "\}"
+                r.pos = r.pos + 1
+                return Value.table(fields: move tbl)
+            else
+                fail TomlError(message: "line {r.line}: expected `,` or `\}` in inline table")
+            end
+        end
+    end
+    // Bare token: boolean, integer, or float
+    var raw_parts: List<Text> = []
+    while not at(r).is_empty()
+        const c = at(r)
+        if c == " " or c == "\t" or c == "\r" or c == "\n" or c == "#" or c == "," or c == "]" or c == "\}"
+            break
+        end
+        raw_parts.add(c.copy())
+        r.pos = r.pos + 1
+    end
+    const tok = raw_parts.join("")
+    if tok.is_empty()
+        fail TomlError(message: "line {r.line}: expected a value")
+    end
+    if tok == "true"
+        return Value.boolean(value: true)
+    else if tok == "false"
+        return Value.boolean(value: false)
+    end
+    if tok.starts_with("0x") or tok.starts_with("0X")
+        return Value.integer(value: try parse_radix(tok.slice(2, length: tok.length() - 2), radix: 16, line: r.line))
+    else if tok.starts_with("0o") or tok.starts_with("0O")
+        return Value.integer(value: try parse_radix(tok.slice(2, length: tok.length() - 2), radix: 8, line: r.line))
+    else if tok.starts_with("0b") or tok.starts_with("0B")
+        return Value.integer(value: try parse_radix(tok.slice(2, length: tok.length() - 2), radix: 2, line: r.line))
+    end
+    const clean = tok.replace("_", with: "")
+    if clean.contains(".") or clean.contains("e") or clean.contains("E")
+        const f = clean.to_float() else fail TomlError(message: "line {r.line}: invalid float `{tok}`")
+        return Value.float(value: f)
+    end
+    const iv = clean.to_integer() else fail TomlError(message: "line {r.line}: invalid value `{tok}`")
+    return Value.integer(value: iv)
+end
+
+// Inserts `value` at `path[at_index..]` inside `tbl`, creating intermediate tables as needed.
+// If an intermediate segment is a list of tables (`[[arr]]`), descends into its last table.
+function insert_path(move tbl: Map<Text, Value>, path: List<Text>, at_index: Integer, move value: Value, line: Integer) returns Map<Text, Value> fails TomlError
+    var out = move tbl
+    const key = path[at_index]
+    if at_index == path.length() - 1
+        out.set(key.copy(), value: move value)
+        return out
+    end
+    if const existing = out.take(key)
+        match existing
+            case table(sub)
+                const updated = try insert_path(sub.copy(), path: path, at_index: at_index + 1, value: move value, line: line)
+                out.set(key.copy(), value: Value.table(fields: move updated))
+                return out
+            case list(arr)
+                if arr.is_empty()
+                    fail TomlError(message: "line {line}: `{key}` is an empty array, not a table")
+                end
+                var list_copy = arr.copy()
+                if const last_val = list_copy.pop()
+                    match last_val
+                        case table(sub)
+                            const updated = try insert_path(sub.copy(), path: path, at_index: at_index + 1, value: move value, line: line)
+                            list_copy.add(Value.table(fields: move updated))
+                            out.set(key.copy(), value: Value.list(items: move list_copy))
+                            return out
+                        else
+                            fail TomlError(message: "line {line}: `{key}` is not an array of tables")
+                    end
+                end
+                fail TomlError(message: "line {line}: `{key}` is not a table")
+            else
+                fail TomlError(message: "line {line}: cannot index into non-table `{key}`")
+        end
+    end
+    const empty: Map<Text, Value> = [:]
+    const sub = try insert_path(move empty, path: path, at_index: at_index + 1, value: move value, line: line)
+    out.set(key.copy(), value: Value.table(fields: sub.copy()))
+    return out
+end
+
+// Ensures a table exists at `path`.
+function ensure_table(move tbl: Map<Text, Value>, path: List<Text>, at_index: Integer, line: Integer) returns Map<Text, Value> fails TomlError
+    var out = move tbl
+    const key = path[at_index]
+    if at_index == path.length() - 1
+        if const existing = out.take(key)
+            match existing
+                case table(sub)
+                    out.set(key.copy(), value: Value.table(fields: sub.copy()))
+                    return out
+                else
+                    fail TomlError(message: "line {line}: `{key}` is already defined as a non-table")
+            end
+        end
+        out.set(key.copy(), value: Value.table(fields: [:]))
+        return out
+    end
+    if const existing = out.take(key)
+        match existing
+            case table(sub)
+                const updated = try ensure_table(sub.copy(), path: path, at_index: at_index + 1, line: line)
+                out.set(key.copy(), value: Value.table(fields: move updated))
+                return out
+            case list(arr)
+                var list_copy = arr.copy()
+                if const last_val = list_copy.pop()
+                    match last_val
+                        case table(sub)
+                            const updated = try ensure_table(sub.copy(), path: path, at_index: at_index + 1, line: line)
+                            list_copy.add(Value.table(fields: move updated))
+                            out.set(key.copy(), value: Value.list(items: move list_copy))
+                            return out
+                        else
+                            fail TomlError(message: "line {line}: `{key}` is not an array of tables")
+                    end
+                end
+                fail TomlError(message: "line {line}: `{key}` is not a table")
+            else
+                fail TomlError(message: "line {line}: `{key}` is already defined as a non-table")
+        end
+    end
+    const empty: Map<Text, Value> = [:]
+    const sub = try ensure_table(move empty, path: path, at_index: at_index + 1, line: line)
+    out.set(key.copy(), value: Value.table(fields: sub.copy()))
+    return out
+end
+
+// Appends a new empty table to an `[[array_of_tables]]` at `path`.
+function append_array_table(move tbl: Map<Text, Value>, path: List<Text>, at_index: Integer, line: Integer) returns Map<Text, Value> fails TomlError
+    var out = move tbl
+    const key = path[at_index]
+    if at_index == path.length() - 1
+        if const existing = out.take(key)
+            match existing
+                case list(arr)
+                    var list_copy = arr.copy()
+                    list_copy.add(Value.table(fields: [:]))
+                    out.set(key.copy(), value: Value.list(items: move list_copy))
+                    return out
+                else
+                    fail TomlError(message: "line {line}: `{key}` is already defined as a non-array")
+            end
+        end
+        out.set(key.copy(), value: Value.list(items: [Value.table(fields: [:])]))
+        return out
+    end
+    if const existing = out.take(key)
+        match existing
+            case table(sub)
+                const updated = try append_array_table(sub.copy(), path: path, at_index: at_index + 1, line: line)
+                out.set(key.copy(), value: Value.table(fields: move updated))
+                return out
+            case list(arr)
+                var list_copy = arr.copy()
+                if const last_val = list_copy.pop()
+                    match last_val
+                        case table(sub)
+                            const updated = try append_array_table(sub.copy(), path: path, at_index: at_index + 1, line: line)
+                            list_copy.add(Value.table(fields: move updated))
+                            out.set(key.copy(), value: Value.list(items: move list_copy))
+                            return out
+                        else
+                            fail TomlError(message: "line {line}: `{key}` is not an array of tables")
+                    end
+                end
+                fail TomlError(message: "line {line}: `{key}` is not a table")
+            else
+                fail TomlError(message: "line {line}: `{key}` is not a table")
+        end
+    end
+    const empty: Map<Text, Value> = [:]
+    const sub = try append_array_table(move empty, path: path, at_index: at_index + 1, line: line)
+    out.set(key.copy(), value: Value.table(fields: sub.copy()))
+    return out
+end
+
+// Parses TOML text into a `Value.table`.
+public function parse(text: Text) returns Value fails TomlError
+    var r = Reader(chars: text.characters(), pos: 0, line: 1)
+    var root: Map<Text, Value> = [:]
+    var current_table: List<Text> = []
+    while true
+        skip_ws_and_newlines(change r)
+        if at(r).is_empty()
+            break
+        end
+        if at(r) == "["
+            if peek_at(r, offset: 1) == "["
+                r.pos = r.pos + 2
+                const hdr = try read_key_path(change r)
+                skip_ws(change r)
+                if at(r) != "]" or peek_at(r, offset: 1) != "]"
+                    fail TomlError(message: "line {r.line}: expected `]]`")
+                end
+                r.pos = r.pos + 2
+                try expect_line_end(change r)
+                root = try append_array_table(move root, path: hdr, at_index: 0, line: r.line)
+                current_table = move hdr
+            else
+                r.pos = r.pos + 1
+                const hdr = try read_key_path(change r)
+                skip_ws(change r)
+                if at(r) != "]"
+                    fail TomlError(message: "line {r.line}: expected `]`")
+                end
+                r.pos = r.pos + 1
+                try expect_line_end(change r)
+                root = try ensure_table(move root, path: hdr, at_index: 0, line: r.line)
+                current_table = move hdr
+            end
+        else
+            const kp = try read_key_path(change r)
+            skip_ws(change r)
+            if at(r) != "="
+                fail TomlError(message: "line {r.line}: expected `=` after key")
+            end
+            r.pos = r.pos + 1
+            const val = try read_value(change r, depth: 0)
+            try expect_line_end(change r)
+            var full_path = current_table.copy()
+            for seg in kp
+                full_path.add(seg.copy())
+            end
+            root = try insert_path(move root, path: full_path, at_index: 0, value: move val, line: r.line)
+        end
+    end
+    return Value.table(fields: move root)
+end
+
+// ----- writer -----
+
+function escape_basic(s: Text) returns Text
+    var out: List<Text> = ["\""]
+    for ch in s.characters()
+        if ch == "\\"
+            out.add("\\\\")
+        else if ch == "\""
+            out.add("\\\"")
+        else if ch == "\n"
+            out.add("\\n")
+        else if ch == "\r"
+            out.add("\\r")
+        else if ch == "\t"
+            out.add("\\t")
+        else
+            out.add(ch.copy())
+        end
+    end
+    out.add("\"")
+    return out.join("")
+end
+
+function format_key(k: Text) returns Text
+    if k.is_empty()
+        return "\"\""
+    end
+    for ch in k.characters()
+        if not is_bare_key_char(ch)
+            return escape_basic(k)
+        end
+    end
+    return k.copy()
+end
+
+function format_inline(v: Value) returns Text
+    match v
+        case boolean(b)
+            return "{b}"
+        case integer(n)
+            return "{n}"
+        case float(f)
+            return "{f}"
+        case text(s)
+            return escape_basic(s)
+        case list(arr)
+            var parts: List<Text> = []
+            for e in arr
+                parts.add(format_inline(e))
+            end
+            return "[{parts.join(", ")}]"
+        case table(m)
+            var parts: List<Text> = []
+            for k, val in m
+                parts.add("{format_key(k)} = {format_inline(val)}")
+            end
+            return "\{ {parts.join(", ")} \}"
+    end
+end
+
+function is_table_val(v: Value) returns Boolean
+    match v
+        case table(m)
+            return true
+        else
+            return false
+    end
+end
+
+function is_array_of_tables(v: Value) returns Boolean
+    match v
+        case list(arr)
+            if arr.is_empty()
+                return false
+            end
+            for e in arr
+                if not is_table_val(e)
+                    return false
+                end
+            end
+            return true
+        else
+            return false
+    end
+end
+
+function write_table_lines(change lines: List<Text>, prefix: List<Text>, entries: Map<Text, Value>)
+    // Scalar / normal list entries first
+    for k, v in entries
+        if not is_table_val(v) and not is_array_of_tables(v)
+            lines.add("{format_key(k)} = {format_inline(v)}")
+        end
+    end
+    // Nested tables
+    for k, v in entries
+        match v
+            case table(sub)
+                var next_prefix = prefix.copy()
+                next_prefix.add(format_key(k))
+                if not lines.is_empty()
+                    lines.add("")
+                end
+                lines.add("[{next_prefix.join(".")}]")
+                write_table_lines(change lines, prefix: next_prefix, entries: sub)
+            else
+        end
+    end
+    // Arrays of tables
+    for k, v in entries
+        if is_array_of_tables(v)
+            match v
+                case list(arr)
+                    var next_prefix = prefix.copy()
+                    next_prefix.add(format_key(k))
+                    const hdr = "[[{next_prefix.join(".")}]]"
+                    for elem in arr
+                        match elem
+                            case table(sub)
+                                if not lines.is_empty()
+                                    lines.add("")
+                                end
+                                lines.add(hdr.copy())
+                                write_table_lines(change lines, prefix: next_prefix, entries: sub)
+                            else
+                        end
+                    end
+                else
+            end
+        end
+    end
+end
+
+// Formats a `Value.table` as TOML text.
+public function write(value: Value) returns Text
+    match value
+        case table(entries)
+            var lines: List<Text> = []
+            write_table_lines(change lines, prefix: [], entries: entries)
+            if lines.is_empty()
+                return ""
+            end
+            return "{lines.join("\n")}\n"
+        else
+            return format_inline(value)
+    end
+end

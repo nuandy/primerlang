@@ -1,0 +1,92 @@
+// Functions that can fail, and every way of handling a failure or an absent value.
+module failures
+
+import primer.console
+
+record ParseError
+    message: Text
+    line: Integer
+end
+
+variant Problem
+    missing(name: Text)
+    invalid(detail: ParseError)
+end
+
+function parse_line(text: Text, line: Integer) returns Integer fails ParseError
+    const number = text.trim().to_integer() else fail ParseError(message: "not a number: {text}", line: line)
+    if number < 0
+        fail ParseError(message: "negative: {number}", line: line)
+    end
+    return number
+end
+
+function total(lines: List<Text>) returns Integer fails ParseError
+    var sum = 0
+    var line = 0
+    for text in lines
+        line = line + 1
+        sum = sum + (try parse_line(text, line: line))
+    end
+    return sum
+end
+
+function lenient(lines: List<Text>) returns Integer
+    uses console
+
+    var sum = 0
+    var line = 0
+    for text in lines
+        line = line + 1
+        if text == "stop"
+            break
+        end
+        const number = parse_line(text, line: line) else
+            console.print("skipped line {error.line}: {error.message}")
+            continue
+        end
+        sum = sum + number
+    end
+    return sum
+end
+
+function or_zero(text: Text) returns Integer
+    const number = parse_line(text, line: 1) else return 0
+    return number + 1
+end
+
+function find(names: List<Text>, wanted: Text) returns Text fails Problem
+    for name in names
+        if name == wanted
+            return name.copy()
+        end
+    end
+    fail Problem.missing(name: wanted.copy())
+end
+
+function check(names: List<Text>, wanted: Text, value: Text) returns Integer fails Problem
+    const name = try find(names, wanted: wanted)
+    const number = parse_line(value, line: 7) else fail Problem.invalid(detail: error)
+    return number + name.length()
+end
+
+function nickname(names: List<Text>) returns Text?
+    if names.is_empty()
+        return nothing
+    end
+    return names[0].slice(0, length: 1)
+end
+
+function main()
+    uses console
+
+    console.print("{total(["1", " 2 ", "3"]) else -1} {total(["1", "x"]) else error.line} {or_zero("4")} {or_zero("-4")}")
+    console.print("{lenient(["10", "oops", "-3", "5", "stop", "100"])}")
+    const names = ["ann", "bob"]
+    console.print("{check(names, wanted: "bob", value: "4") else -1}")
+    const first = check(names, wanted: "cy", value: "4") else
+        console.print("failed: {error}")
+        return
+    end
+    console.print("not reached {first}")
+end

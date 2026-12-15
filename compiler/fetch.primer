@@ -1,0 +1,42 @@
+// Asks an `https://` address for a file, for the `primer` command, which fetches packages with it.
+//
+//     fetch ADDRESS FILE
+//
+// What the server answers is written to FILE. If it cannot be had, what went wrong is written to
+// FILE.problem. The command builds this program when a shelf is an `https://` address, and not before,
+// so that building every other command stays quick.
+module fetch
+
+import primer.environment
+import primer.files
+import primer.http
+import primer.https
+
+function main()
+    uses clock, environment, files, network, random
+
+    const arguments = environment.arguments()
+    if arguments.length() != 2
+        return
+    end
+    var problem = ""
+    if const answer = asked(arguments[0], problem: change problem)
+        if answer.status == 200
+            files.write_bytes(arguments[1], contents: answer.body) else return
+            return
+        end
+        problem = "{arguments[0]} is not there: the server answered {answer.status}"
+    end
+    files.write("{arguments[1]}.problem", contents: "{problem}\n") else return
+end
+
+// The answer of the server, or nothing after writing why there is none to `problem`.
+function asked(address: Text, change problem: Text) returns http.Response?
+    uses clock, network, random
+
+    const answer = https.get(address) else
+        problem = error.message.copy()
+        return nothing
+    end
+    return answer
+end

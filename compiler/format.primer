@@ -1,0 +1,589 @@
+// `primer format`: the one layout of a Primer program.
+//
+// What it decides is the space around what is written: how far a line is indented, the spaces between
+// the words and symbols of a line, where the comment at the end of a line begins, and the empty lines.
+// What it leaves alone is everything that is written: every word, number, text and comment stays as it
+// is and on its line, so the lines of a program keep their order and a long line stays long.
+//
+// It works on the tokens of the program, with the comments among them, and asks the parser for the two
+// things that tokens do not say: where blocks begin and end, and which symbols are not what they look
+// like (parser.Shape). At the end it reads its own result again: if that has other tokens than the
+// program had, it refuses, so that a mistake here cannot change what a program means.
+//
+// The reference says what the layout is: "The layout".
+module format
+
+import lexer
+import parser
+
+// One line of the program.
+record Line
+    code: Text             // its tokens, with the spaces between them that the layout gives
+    comment: Text          // its comment, from the `//`, or empty
+    level: Integer         // how far it is indented, in steps of four spaces
+    begins_block: Boolean  // a block begins after it
+    ends_block: Boolean    // it begins with `end`
+    declares: Boolean      // it begins a record, a variant, an interface or a function, at the top of the file
+    verbatim: Boolean      // inside a text in `'...'` that began on a line before it: written as it is, every space its own
+end
+
+// Something that is open at a line: a bracket or a block.
+record Open
+    is_block: Boolean
+    level: Integer  // the level of the line that the lines inside are one deeper than
+end
+
+function is_symbol(token: lexer.Token, symbol: Text) returns Boolean
+    return token.kind == lexer.Kind.operator and token.content == symbol
+end
+
+function mark_of(shape: parser.Shape, token: lexer.Token) returns Text
+    const found = shape.marks.get(parser.place_of(token.line, column: token.column)) else ""
+    return found.copy()
+end
+
+function opens_bracket(shape: parser.Shape, token: lexer.Token) returns Boolean
+    if token.kind != lexer.Kind.operator
+        return false
+    end
+    return token.content == "(" or token.content == "[" or (token.content == "<" and mark_of(shape, token: token) == "types")
+end
+
+function closes_bracket(shape: parser.Shape, token: lexer.Token) returns Boolean
+    if token.kind != lexer.Kind.operator
+        return false
+    end
+    return token.content == ")" or token.content == "]" or (token.content == ">" and mark_of(shape, token: token) == "types")
+end
+
+// Whether a space is written between two tokens that follow each other on a line.
+function spaced(shape: parser.Shape, before: lexer.Token, after: lexer.Token) returns Boolean
+    const before_mark = mark_of(shape, token: before)
+    const after_mark = mark_of(shape, token: after)
+    if is_symbol(before, symbol: "(") or is_symbol(before, symbol: "[")
+        return false
+    end
+    if after.kind == lexer.Kind.operator and [")", "]", ",", ":", "?", "."].contains(after.content)
+        return false
+    end
+    if is_symbol(before, symbol: ".")
+        return false
+    end
+    if is_symbol(before, symbol: "-") and before_mark == "alone"
+        return false
+    end
+    if is_symbol(before, symbol: "<") and before_mark == "types"
+        return false
+    end
+    if (is_symbol(after, symbol: "<") or is_symbol(after, symbol: ">")) and after_mark == "types"
+        return false
+    end
+    if is_symbol(after, symbol: "(") or is_symbol(after, symbol: "[")
+        // One that begins a value stands apart: `return (a + b)`. A call or an index follows what it belongs to.
+        return after_mark == "apart"
+    end
+    return true
+end
+
+// A comment as it is written: with a space after the `//`, and nothing after its last word.
+function tidy_comment(written: Text) returns Text
+    const characters = written.characters()
+    var length = characters.length()
+    while length > 0 and [" ", "\t", "\r"].contains(characters[length - 1])
+        length = length - 1
+    end
+    const comment = characters.slice(0, length: length).join("")
+    if comment.length() > 2
+        const next = comment.slice(2, length: 1)
+        if next != " " and next != "/"
+            return "// {comment.slice(2, length: comment.length() - 2)}"
+        end
+    end
+    return comment.copy()
+end
+
+function spaces(count: Integer) returns Text
+    var text = ""
+    for one in range(1, to: count)
+        text = text + " "
+    end
+    return text
+end
+
+function is_blank(line: Line) returns Boolean
+    return line.code.is_empty() and line.comment.is_empty() and not line.verbatim
+end
+
+function is_only_comment(line: Line) returns Boolean
+    return line.code.is_empty() and not line.comment.is_empty()
+end
+
+function count_of(lines: List<Integer>, last: Integer) returns List<Integer>
+    var counts: List<Integer> = []
+    for one in range(0, to: last + 1)
+        counts.add(0)
+    end
+    for line in lines
+        if line >= 0 and line <= last + 1
+            counts[line] = counts[line] + 1
+        end
+    end
+    return counts
+end
+
+// The lines of the program, each with its tokens set apart as the layout says and its level.
+function lines_of(source: Text, tokens: List<lexer.Token>, shape: parser.Shape) returns List<Line>
+    const written = source.split("\n")
+    const last = written.length()
+    const begins = count_of(shape.deeper_after, last: last)
+    const ends = count_of(shape.back_at, last: last)
+    var lines: List<Line> = []
+    var open: List<Open> = []
+    var index = 0
+    var verbatim_until = 0  // the last line inside a text in `'...'` that runs over lines
+    for number in range(1, to: last)
+        var runs_to = 0
+        const characters = written[number - 1].characters()
+        // The tokens of this line.
+        var first = index
+        while tokens[index].kind != lexer.Kind.end_of_file and tokens[index].line <= number
+            if tokens[index].kind == lexer.Kind.newline and first == index
+                first = index + 1
+            end
+            index = index + 1
+        end
+        var here: List<Integer> = []
+        var comment = ""
+        for at in range(first, to: index - 1)
+            if tokens[at].kind == lexer.Kind.comment
+                comment = tidy_comment(tokens[at].content)
+            else if tokens[at].kind != lexer.Kind.newline and tokens[at].line == number
+                here.add(at)
+            end
+        end
+        // How far the line is indented: one step deeper than the line that opened what it is in. A line that
+        // begins by closing something is as deep as the line that opened it.
+        var level = -1
+        for one in range(1, to: ends[number])
+            if not open.is_empty()
+                level = open[open.length() - 1].level
+                open.remove_at(open.length() - 1)
+            end
+        end
+        var leading = 0
+        if level < 0
+            while leading < here.length() and closes_bracket(shape, token: tokens[here[leading]]) and not open.is_empty()
+                level = open[open.length() - 1].level
+                open.remove_at(open.length() - 1)
+                leading = leading + 1
+            end
+        end
+        if level < 0
+            if open.is_empty()
+                level = 0
+            else
+                level = open[open.length() - 1].level + 1
+            end
+        end
+        // A block that begins after this line is as deep as the first line of what it belongs to: this line,
+        // or the line that opened a bracket that this line closes.
+        var base = level
+        // The tokens as they are written, with the spaces between them.
+        var code = ""
+        var position = 0
+        for at in here
+            const token = tokens[at]
+            var finish = characters.length() + 1
+            if at + 1 < tokens.length() and tokens[at + 1].line == number and tokens[at + 1].kind != lexer.Kind.newline and tokens[at + 1].kind != lexer.Kind.end_of_file
+                finish = tokens[at + 1].column
+            end
+            var text = characters.slice(token.column - 1, length: finish - token.column).join("").trim()
+            if token.kind == lexer.Kind.text and characters.slice(token.column - 1, length: 1).join("") == "'" and not token.parts.is_empty() and token.parts[0].content.contains("\n")
+                // a text in `'...'` that runs over lines: from here to the end of the line is its own, spaces too
+                text = characters.slice(token.column - 1, length: characters.length() - token.column + 1).join("")
+                runs_to = number + token.parts[0].content.split("\n").length() - 1
+            end
+            if position > 0 and spaced(shape, before: tokens[here[position - 1]], after: token)
+                code = code + " "
+            end
+            code = code + text
+            if position >= leading
+                if opens_bracket(shape, token: token)
+                    open.add(Open(is_block: false, level: level))
+                else if closes_bracket(shape, token: token) and not open.is_empty()
+                    if open[open.length() - 1].level < base
+                        base = open[open.length() - 1].level
+                    end
+                    open.remove_at(open.length() - 1)
+                end
+            end
+            position = position + 1
+        end
+        for one in range(1, to: begins[number])
+            open.add(Open(is_block: true, level: base))
+        end
+        var ends_block = false
+        var declares = false
+        if not here.is_empty()
+            const word = tokens[here[0]]
+            ends_block = word.kind == lexer.Kind.keyword and word.content == "end"
+            const begins_one = ["record", "variant", "function", "interface", "foreign", "secret", "public"].contains(word.content)
+            declares = level == 0 and begins_one and (word.kind == lexer.Kind.keyword or word.kind == lexer.Kind.name) and begins[number] > 0
+        end
+        if number <= verbatim_until  // what the text it is inside of has: as it is written
+            code = written[number - 1].copy()
+            comment = ""
+            ends_block = false
+            declares = false
+        end
+        lines.add(Line(code: move code, comment: move comment, level: level, begins_block: begins[number] > 0, ends_block: ends_block, declares: declares, verbatim: number <= verbatim_until))
+        if runs_to > verbatim_until
+            verbatim_until = runs_to
+        end
+    end
+    return lines
+end
+
+// The empty lines of the layout: none at the top or the bottom of the file, after a line that begins a
+// block or before an `end`, never two together, and one before and after each record, variant, interface
+// and function at the top of the file, where a comment above it belongs to it.
+function with_empty_lines(lines: List<Line>) returns List<Line>
+    // Which lines get an empty line before them that the program did not have.
+    var wanted: List<Boolean> = []
+    for line in lines
+        wanted.add(false)
+    end
+    var index = 0
+    while index < lines.length()
+        if lines[index].declares
+            var top = index
+            while top > 0 and is_only_comment(lines[top - 1])
+                top = top - 1
+            end
+            wanted[top] = true
+        end
+        if lines[index].ends_block and lines[index].level == 0 and index + 1 < lines.length()
+            wanted[index + 1] = true
+        end
+        index = index + 1
+    end
+    var laid: List<Line> = []
+    index = 0
+    for line in lines
+        var empty = is_blank(line)
+        if not empty and wanted[index] and not laid.is_empty() and not is_blank(laid[laid.length() - 1])
+            laid.add(Line(code: "", comment: "", level: 0, begins_block: false, ends_block: false, declares: false, verbatim: false))
+        end
+        if empty
+            // Kept only between two lines that may have one between them.
+            var keep = not laid.is_empty() and not is_blank(laid[laid.length() - 1]) and not laid[laid.length() - 1].begins_block
+            var next = index + 1
+            while next < lines.length() and is_blank(lines[next])
+                next = next + 1
+            end
+            if next >= lines.length() or lines[next].ends_block
+                keep = false
+            end
+            if keep
+                laid.add(line.copy())
+            end
+        else
+            laid.add(line.copy())
+        end
+        index = index + 1
+    end
+    return laid
+end
+
+// The text of the lines. Comments at the ends of lines that follow each other at one level begin in the
+// same column, two spaces after the longest of those lines.
+function written_out(lines: List<Line>) returns Text
+    var out: List<Text> = []
+    var index = 0
+    while index < lines.length()
+        const line = lines[index]
+        if line.verbatim
+            out.add(line.code.copy())
+            index = index + 1
+            continue
+        end
+        if is_blank(line)
+            out.add("")
+            index = index + 1
+            continue
+        end
+        const indent = spaces(line.level * 4)
+        if line.code.is_empty()
+            out.add("{indent}{line.comment}")
+            index = index + 1
+            continue
+        end
+        // The lines of code that follow each other at this level.
+        var finish = index
+        var widest = 0
+        while finish < lines.length() and not lines[finish].code.is_empty() and lines[finish].level == line.level and not lines[finish].verbatim
+            if not lines[finish].comment.is_empty() and lines[finish].code.length() > widest
+                widest = lines[finish].code.length()
+            end
+            finish = finish + 1
+        end
+        while index < finish
+            const one = lines[index]
+            if one.comment.is_empty()
+                out.add("{indent}{one.code}")
+            else
+                out.add("{indent}{one.code}{spaces(widest - one.code.length() + 2)}{one.comment}")
+            end
+            index = index + 1
+        end
+    end
+    if out.is_empty()
+        return ""
+    end
+    return "{out.join("\n")}\n"
+end
+
+// True if the two have the same tokens in the same order: the same words, numbers, symbols and texts, and
+// as many comments.
+function same_tokens(first: List<lexer.Token>, second: List<lexer.Token>) returns Boolean
+    var left = 0
+    var right = 0
+    while true
+        while first[left].kind == lexer.Kind.newline
+            left = left + 1
+        end
+        while second[right].kind == lexer.Kind.newline
+            right = right + 1
+        end
+        const one = first[left]
+        const other = second[right]
+        if one.kind != other.kind
+            return false
+        end
+        if one.kind == lexer.Kind.end_of_file
+            return true
+        end
+        if one.kind != lexer.Kind.comment and one.content != other.content
+            return false
+        end
+        if one.parts.length() != other.parts.length()
+            return false
+        end
+        var part = 0
+        while part < one.parts.length()
+            if one.parts[part].is_code != other.parts[part].is_code or one.parts[part].content != other.parts[part].content
+                return false
+            end
+            part = part + 1
+        end
+        left = left + 1
+        right = right + 1
+    end
+    return false
+end
+
+// The program in the layout. It fails for a program that is not well formed, with what is wrong with it:
+// such a program has no layout.
+public function formatted(source: Text) returns Text fails parser.ParseError
+    const shape = try parser.shape_of(source)
+    const tokens = lexer.tokenize_with_comments(source) else fail parser.ParseError(message: error.message.copy(), line: error.line, column: error.column)
+    const laid = written_out(with_empty_lines(lines_of(source, tokens: tokens, shape: shape)))
+    const again = lexer.tokenize_with_comments(laid) else fail refusal()
+    if not same_tokens(tokens, second: again)
+        fail refusal()
+    end
+    return laid
+end
+
+// Formats `source` and wraps lines longer than `width` characters at top-level commas inside `(...)` or `[...]`.
+// With `width <= 0`, behaves identically to `formatted`.
+public function formatted_width(source: Text, width: Integer) returns Text fails parser.ParseError
+    const base = try formatted(source)
+    if width <= 0
+        return base
+    end
+    const original = lexer.tokenize_with_comments(source) else fail parser.ParseError(message: error.message.copy(), line: error.line, column: error.column)
+    var current = base.copy()
+    var pass = 0
+    while pass < 4
+        var changed = false
+        var out: List<Text> = []
+        const lines = current.lines()
+        for line in lines
+            if line.length() > width and not line.trim().starts_with("//")
+                const wrapped = wrap_long_line(line, width: width)
+                if wrapped.length() > 1
+                    changed = true
+                    for one in wrapped
+                        out.add(one.copy())
+                    end
+                    continue
+                end
+            end
+            out.add(line.copy())
+        end
+        if not changed
+            break
+        end
+        const candidate = "{out.join("\n")}\n"
+        const re_laid = formatted(candidate) else
+            break
+        end
+        const check_toks = lexer.tokenize_with_comments(re_laid) else
+            break
+        end
+        if not same_tokens(original, second: check_toks)
+            break
+        end
+        if re_laid == current
+            break
+        end
+        current = move re_laid
+        pass = pass + 1
+    end
+    return current
+end
+
+// Attempts to wrap a single line that exceeds `width` by breaking its widest top-level `(...)` or `[...]`
+// containing commas onto one indented line per item. Returns `[line]` if no safe break point exists.
+function wrap_long_line(line: Text, width: Integer) returns List<Text>
+    const chars = line.characters()
+    var indent_count = 0
+    while indent_count < chars.length() and chars[indent_count] == " "
+        indent_count = indent_count + 1
+    end
+    // Do not wrap lines with trailing comments to avoid moving comments across tokens.
+    var quote = ""
+    var escaped = false
+    var pos = indent_count
+    while pos < chars.length()
+        const ch = chars[pos]
+        if not quote.is_empty()
+            if escaped
+                escaped = false
+            else if ch == "\\"
+                escaped = true
+            else if ch == quote
+                quote = ""
+            end
+        else if ch == "\"" or ch == "'"
+            quote = ch.copy()
+        else if ch == "/" and pos + 1 < chars.length() and chars[pos + 1] == "/"
+            return [line.copy()]
+        end
+        pos = pos + 1
+    end
+    // Find the first balanced `(...)` or `[...]` that has at least one top-level comma inside it.
+    var open_pos = -1
+    var close_pos = -1
+    var comma_positions: List<Integer> = []
+    var scan = indent_count
+    quote = ""
+    escaped = false
+    while scan < chars.length()
+        const ch = chars[scan]
+        if not quote.is_empty()
+            if escaped
+                escaped = false
+            else if ch == "\\"
+                escaped = true
+            else if ch == quote
+                quote = ""
+            end
+            scan = scan + 1
+            continue
+        end
+        if ch == "\"" or ch == "'"
+            quote = ch.copy()
+            scan = scan + 1
+            continue
+        end
+        if ch == "(" or ch == "["
+            var want_close = ")"
+            if ch == "["
+                want_close = "]"
+            end
+            var depth_p = 0
+            var depth_b = 0
+            var depth_a = 0
+            if ch == "("
+                depth_p = 1
+            else
+                depth_b = 1
+            end
+            var inner_quote = ""
+            var inner_esc = false
+            var commas: List<Integer> = []
+            var k = scan + 1
+            var matched_close = -1
+            while k < chars.length()
+                const c = chars[k]
+                if not inner_quote.is_empty()
+                    if inner_esc
+                        inner_esc = false
+                    else if c == "\\"
+                        inner_esc = true
+                    else if c == inner_quote
+                        inner_quote = ""
+                    end
+                else if c == "\"" or c == "'"
+                    inner_quote = c.copy()
+                else if c == "("
+                    depth_p = depth_p + 1
+                else if c == ")"
+                    depth_p = depth_p - 1
+                    if depth_p == 0 and depth_b == 0 and want_close == ")"
+                        matched_close = k
+                        break
+                    end
+                else if c == "["
+                    depth_b = depth_b + 1
+                else if c == "]"
+                    depth_b = depth_b - 1
+                    if depth_p == 0 and depth_b == 0 and want_close == "]"
+                        matched_close = k
+                        break
+                    end
+                else if c == "<"
+                    depth_a = depth_a + 1
+                else if c == ">" and depth_a > 0
+                    depth_a = depth_a - 1
+                else if c == "," and depth_a == 0 and ((want_close == ")" and depth_p == 1 and depth_b == 0) or (want_close == "]" and depth_b == 1 and depth_p == 0))
+                    commas.add(k)
+                end
+                k = k + 1
+            end
+            if matched_close > scan and not commas.is_empty()
+                open_pos = scan
+                close_pos = matched_close
+                comma_positions = move commas
+                break
+            end
+        end
+        scan = scan + 1
+    end
+    if open_pos < 0
+        return [line.copy()]
+    end
+    const prefix = chars.slice(0, length: open_pos + 1).join("")
+    const suffix = chars.slice(close_pos, length: chars.length() - close_pos).join("")
+    const inner_indent = spaces(indent_count + 4)
+    const outer_indent = spaces(indent_count)
+    var result: List<Text> = [move prefix]
+    var item_start = open_pos + 1
+    for comma_at in comma_positions
+        const part = chars.slice(item_start, length: comma_at - item_start).join("").trim()
+        result.add("{inner_indent}{part},")
+        item_start = comma_at + 1
+    end
+    const last_part = chars.slice(item_start, length: close_pos - item_start).join("").trim()
+    if not last_part.is_empty()
+        result.add("{inner_indent}{last_part}")
+    end
+    result.add("{outer_indent}{suffix}")
+    return result
+end
+
+function refusal() returns parser.ParseError
+    return parser.ParseError(message: "`primer format` would have changed what this program says, so it has left it alone. That is a mistake in Primer and not in the program: please report it.", line: 0, column: 0)
+end

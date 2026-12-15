@@ -1,0 +1,63 @@
+// A small report: the helpers of lists and numbers.
+//
+//     ./primer run examples/report.primer
+//
+// `any`, `all`, `find`, `sum`, `minimum`, `maximum`, `reverse` and `insert` say in a word what would
+// otherwise be a loop. `for position, item in items` numbers the items, from 0. `to_text` writes a
+// number with a number of digits after the point, and to a width, so that a column lines up.
+module report
+
+import primer.console
+
+record Sale
+    item: Text
+    quantity: Integer
+    price: Decimal
+end
+
+function total_of(sale: Sale) returns Decimal
+    example total_of(Sale(item: "tea", quantity: 2, price: 1.50)) == 3.00
+    return sale.price * sale.quantity.to_decimal()
+end
+
+// One line of the report: its number, the item, how many, and what they cost together.
+function line_of(sale: Sale, position: Integer) returns Text
+    example line_of(Sale(item: "tea", quantity: 2, price: 1.5), position: 0) == "01    2 x     1.50 =     3.00  tea"
+    const number = (position + 1).to_text(width: 2, fill: "0")
+    const quantity = sale.quantity.to_text(width: 4)
+    const price = sale.price.to_text(places: 2, width: 8)
+    const total = total_of(sale).to_text(places: 2, width: 8)
+    return "{number} {quantity} x {price} = {total}  {sale.item}"
+end
+
+function main()
+    uses console
+    var sales = [
+        Sale(item: "tea", quantity: 12, price: 1.50),
+        Sale(item: "coffee", quantity: 3, price: 2.75),
+        Sale(item: "cake", quantity: 1, price: 12.00)
+    ]
+    sales.insert(Sale(item: "bread", quantity: 20, price: 0.95), at: 1)
+
+    for position, sale in sales
+        console.print(line_of(sale, position: position))
+    end
+
+    const totals = sales.map(total_of)
+    console.print("                  total {totals.sum().to_text(places: 2, width: 8)}")
+
+    if const largest = totals.maximum()
+        console.print("The largest sale was {largest.to_text(places: 2)}.")
+    end
+    if const smallest = totals.minimum()
+        console.print("The smallest sale was {smallest.to_text(places: 2)}.")
+    end
+    if const big = sales.find(function(sale) sale.quantity >= 10)
+        console.print("The first sale of ten or more was {big.item}.")
+    end
+    console.print("Was anything sold one at a time? {sales.any(function(sale) sale.quantity == 1)}")
+    console.print("Did every sale cost less than 20? {totals.all(function(total) total < 20.00)}")
+
+    const names = sales.map(function(sale) sale.item.copy())
+    console.print("Last sold first: {names.reverse().join(", ")}")
+end

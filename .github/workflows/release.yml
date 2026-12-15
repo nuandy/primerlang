@@ -1,0 +1,94 @@
+# Makes a release when a tag `vVERSION` is pushed: on each platform it builds Primer, runs every case and
+# makes primer-PLATFORM.tar.gz (release/package.sh); then it makes the VS Code extension, primer.vsix, and
+# puts them all, and SHA256SUMS, in a draft release on GitHub. The draft is published by hand, after a look.
+#
+# A tag that already has a release, a draft or a published one, is left alone: a release made by hand
+# with files built elsewhere must not be built again by its tag.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    outputs:
+      released: ${{ steps.release.outputs.released }}
+    steps:
+      - name: Whether the tag has a release already
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "$GITHUB_REF_NAME has a release already, so nothing is built."
+            echo "released=yes" >> "$GITHUB_OUTPUT"
+          else
+            echo "released=no" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    needs: check
+    if: needs.check.outputs.released == 'no'
+    strategy:
+      fail-fast: false  # a platform that fails leaves the others to finish, and say how they did
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-latest, macos-15-intel]  # Linux on x86-64 and on ARM64, macOS on Apple silicon and on Intel
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag and VERSION agree
+        run: |
+          if [ "v$(cat VERSION)" != "$GITHUB_REF_NAME" ]; then
+            echo "The tag is $GITHUB_REF_NAME, and VERSION says $(cat VERSION)."
+            exit 1
+          fi
+      - name: Build the compiler
+        run: sh bootstrap/build.sh
+      - name: Run the cases
+        run: sh tests/run.sh
+        env:
+          PRIMER_TESTS_PATIENCE: 360  # some runners, Intel Macs most, are several times slower than a laptop
+      - name: Make the release for this platform
+        run: mkdir out && sh release/package.sh out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.os }}
+          path: out/*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Make the VS Code extension, with the version of Primer
+        run: |
+          mkdir -p out
+          cd editors/vscode
+          npm ci --no-audit --no-fund
+          npm version --no-git-tag-version --allow-same-version "$(cat ../../VERSION)"
+          npx vsce package --out ../../out/primer.vsix
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Make a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd out
+          cat *.sha256 > SHA256SUMS
+          sha256sum primer.vsix >> SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" primer-*.tar.gz primer.vsix SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --draft \
+            --title "Primer ${GITHUB_REF_NAME#v}" \
+            --notes "Primer ${GITHUB_REF_NAME#v}, built from $GITHUB_SHA on Linux and macOS, on x86-64 and on ARM64."

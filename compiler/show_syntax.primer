@@ -1,0 +1,434 @@
+// Prints the syntax tree of a Primer file. tests/cases/syntax.cases compares what it prints
+// with the trees that the cases keep.
+module show_syntax
+
+import primer.console
+import primer.environment
+import primer.files
+import parser
+import tree
+
+function quoted(text: Text) returns Text
+    return "{[text.copy()]}"
+end
+
+function at(line: Integer, column: Integer) returns Text
+    return "@{line}:{column}"
+end
+
+function dash(text: Text) returns Text
+    if text.is_empty()
+        return "-"
+    end
+    return text.copy()
+end
+
+// A whole number without leading zeros.
+function whole(digits: Text) returns Text
+    const characters = digits.characters()
+    var start = 0
+    while start < characters.length() - 1 and characters[start] == "0"
+        start = start + 1
+    end
+    return digits.slice(start, length: characters.length() - start)
+end
+
+function show_type(type: tree.TypeRef) returns Text
+    if type.name.is_empty()  // a parameter that is written without a type
+        return "-"
+    end
+    var out = "(type{at(type.line, column: type.column)} {type.name} "
+    if type.optional
+        out = out + "?"
+    else
+        out = out + "-"
+    end
+    for argument in type.arguments
+        out = out + " " + show_type(argument)
+    end
+    for result in type.result
+        out = out + " -> " + show_type(result)
+    end
+    for fail_type in type.fails
+        out = out + " fails " + show_type(fail_type)
+    end
+    if not type.effects.is_empty()
+        out = out + show_uses(type.effects, scopes: type.scopes)
+    end
+    return out + ")"
+end
+
+function show_optional_type(types: List<tree.TypeRef>) returns Text
+    if types.is_empty()
+        return "-"
+    end
+    return show_type(types[0])
+end
+
+function show_field(field: tree.Param) returns Text
+    return "(field{at(field.line, column: field.column)} {field.name} {show_type(field.type)})"
+end
+
+// The type arguments written after a name: ` <Integer Text>`, or nothing.
+function show_type_arguments(arguments: List<tree.TypeRef>) returns Text
+    if arguments.is_empty()
+        return ""
+    end
+    var out = " <"
+    var first = true
+    for argument in arguments
+        if not first
+            out = out + " "
+        end
+        first = false
+        out = out + show_type(argument)
+    end
+    return out + ">"
+end
+
+function show_params(params: List<tree.Param>) returns Text
+    var out = ""
+    for param in params
+        out = out + " (param{at(param.line, column: param.column)} {param.name} {dash(param.mode)} {show_type(param.type)})"
+    end
+    return out
+end
+
+function show_type_params(params: List<tree.TypeParam>) returns Text
+    var out = ""
+    for param in params
+        out = out + " (of {param.name}{at(param.line, column: param.column)})"
+    end
+    return out
+end
+
+function show_interfaces(word: Text, interfaces: List<tree.InterfaceRef>) returns Text
+    var out = ""
+    for one in interfaces
+        out = out + " ({word} {one.name}{at(one.line, column: one.column)}"
+        for argument in one.arguments
+            out = out + " " + show_type(argument)
+        end
+        out = out + ")"
+    end
+    return out
+end
+
+function show_constraints(constraints: List<tree.Constraint>) returns Text
+    var out = ""
+    for one in constraints
+        out = out + " (where {one.param}{at(one.line, column: one.column)}{show_interfaces("is", interfaces: one.interfaces)})"
+    end
+    return out
+end
+
+function show_uses(effects: List<tree.Effect>, scopes: List<tree.Scope>) returns Text
+    var out = " uses"
+    for effect in effects
+        out = out + " {effect.name}{at(effect.line, column: effect.column)}"
+    end
+    for scope in scopes
+        out = out + " (scope{at(scope.line, column: scope.column)} {scope.effect} {scope.word}"
+        for entry in scope.entries
+            out = out + " {quoted(entry.text)}{at(entry.line, column: entry.column)}"
+        end
+        out = out + ")"
+    end
+    return out
+end
+
+// The parameters of `uses what answer uses` lines, if there are any.
+function show_passes(passes: List<tree.Effect>) returns Text
+    var out = ""
+    for one in passes
+        out = out + " (uses what {one.name}{at(one.line, column: one.column)} uses)"
+    end
+    return out
+end
+
+function show_optional_expr(values: List<tree.Expr>) returns Text
+    if values.is_empty()
+        return "-"
+    end
+    return show_expr(values[0])
+end
+
+function show_optional_handler(handlers: List<tree.Handler>) returns Text
+    if handlers.is_empty()
+        return "-"
+    end
+    return show_handler(handlers[0])
+end
+
+function show_block(statements: List<tree.Stmt>) returns Text
+    var out = ""
+    for statement in statements
+        out = out + " " + show_stmt(statement)
+    end
+    return out
+end
+
+function show_handler(handler: tree.Handler) returns Text
+    match handler
+        case pass_on
+            return "(try)"
+        case fail_with(value)
+            return "(fail {show_expr(value)})"
+        case return_with(value)
+            if value.is_empty()
+                return "(return)"
+            end
+            return "(return {show_expr(value[0])})"
+        case block(body)
+            return "(block{show_block(body)})"
+        case fallback(value)
+            return "(value {show_expr(value)})"
+    end
+end
+
+function show_expr(expr: tree.Expr) returns Text
+    const here = at(expr.line, column: expr.column)
+    match expr.kind
+        case integer(digits)
+            return "(integer{here} {whole(digits)})"
+        case decimal(digits)
+            return "(decimal{here} {digits})"
+        case text(parts)
+            var out = "(text{here}"
+            for part in parts
+                match part
+                    case plain(content)
+                        out = out + " " + quoted(content)
+                    case code(inner)
+                        out = out + " " + show_expr(inner)
+                end
+            end
+            return out + ")"
+        case boolean(value)
+            return "(boolean{here} {value})"
+        case nothing_literal
+            return "(nothing{here})"
+        case error_reference
+            return "(error{here})"
+        case name(name, type_arguments)
+            return "(name{here} {name}{show_type_arguments(type_arguments)})"
+        case list(items)
+            var out = "(list{here}"
+            for item in items
+                out = out + " " + show_expr(item)
+            end
+            return out + ")"
+        case map(pairs)
+            var out = "(map{here}"
+            for pair in pairs
+                out = out + " ({show_expr(pair.key)} {show_expr(pair.value)})"
+            end
+            return out + ")"
+        case binary(operator, left, right)
+            return "(binary{here} {operator} {show_expr(left)} {show_expr(right)})"
+        case unary(operator, operand)
+            return "(unary{here} {operator} {show_expr(operand)})"
+        case move_expression(operand)
+            return "(move{here} {show_expr(operand)})"
+        case field(target, name, type_arguments)
+            return "(field{here} {show_expr(target)} {name}{show_type_arguments(type_arguments)})"
+        case index(target, position)
+            return "(index{here} {show_expr(target)} {show_expr(position)})"
+        case call(callee, arguments)
+            var out = "(call{here} {show_expr(callee)}"
+            for argument in arguments
+                out = out + " (arg{at(argument.line, column: argument.column)} {dash(argument.name)} {dash(argument.mode)} {show_expr(argument.value)})"
+            end
+            return out + ")"
+        case else_expression(subject, handler)
+            return "(else{here} {show_expr(subject)} {show_handler(handler)})"
+        case type_check(subject, target, cast)
+            var word = "is"
+            if cast
+                word = "as"
+            end
+            return "({word}{here} {show_expr(subject)} {show_type(target)})"
+        case anonymous(params, value, body)
+            if value.is_empty()
+                return "(function{here}{show_params(params)} :{show_block(body)})"
+            end
+            return "(function{here}{show_params(params)} = {show_expr(value[0])})"
+    end
+end
+
+function show_stmt(statement: tree.Stmt) returns Text
+    const here = at(statement.line, column: statement.column)
+    match statement.kind
+        case declaration(changeable, name, type, value)
+            var word = "const"
+            if changeable
+                word = "var"
+            end
+            return "({word}{here} {name} {show_optional_type(type)} {show_expr(value)})"
+        case tuple_declaration(changeable, names, value)
+            var word = "const"
+            if changeable
+                word = "var"
+            end
+            var parts: List<Text> = []
+            for one in names
+                parts.add(one.name.copy())
+            end
+            return "({word}{here} ({parts.join(", ")}) {show_expr(value)})"
+        case assignment(target, value)
+            return "(assign{here} {show_expr(target)} {show_expr(value)})"
+        case if_statement(branches, has_else, else_body)
+            var out = "(if{here}"
+            for branch in branches
+                if branch.bound.is_empty()
+                    out = out + " (branch {show_expr(branch.condition)}{show_block(branch.body)})"
+                else
+                    out = out + " (branch (bind{at(branch.bound_line, column: branch.bound_column)} {branch.bound} {show_expr(branch.condition)}){show_block(branch.body)})"
+                end
+            end
+            if has_else
+                out = out + " (else{show_block(else_body)})"
+            end
+            return out + ")"
+        case for_statement(name, items, body, position)
+            if not position.is_empty()
+                return "(for{here} {position}, {name} {show_expr(items)}{show_block(body)})"
+            end
+            return "(for{here} {name} {show_expr(items)}{show_block(body)})"
+        case while_statement(condition, body)
+            return "(while{here} {show_expr(condition)}{show_block(body)})"
+        case match_statement(subject, cases, has_else, else_body)
+            var out = "(match{here} {show_expr(subject)}"
+            for one in cases
+                out = out + " (case{at(one.line, column: one.column)} {one.name}"
+                for binding in one.bindings
+                    out = out + " (bind{at(binding.line, column: binding.column)} {binding.name})"
+                end
+                out = out + " :{show_block(one.body)})"
+            end
+            if has_else
+                out = out + " (else{show_block(else_body)})"
+            end
+            return out + ")"
+        case return_statement(value)
+            if value.is_empty()
+                return "(return{here})"
+            end
+            return "(return{here} {show_expr(value[0])})"
+        case fail_statement(value)
+            return "(fail{here} {show_expr(value)})"
+        case break_statement
+            return "(break{here})"
+        case continue_statement
+            return "(continue{here})"
+        case expression(expr)
+            return "(expr{here} {show_expr(expr)})"
+        case together_statement(block)
+            var out = "(together{here} {show_optional_expr(block.limit)} {show_optional_expr(block.within)} {show_optional_expr(block.into)}"
+            out = out + " {show_optional_handler(block.handler)} {show_optional_handler(block.timeout)}@{block.timeout_line}"
+            if not block.stopped.is_empty()
+                out = out + " stopped {show_optional_handler(block.stopped)}"
+            end
+            if not block.interrupted.is_empty()
+                out = out + " interrupted {show_optional_handler(block.interrupted)}"
+            end
+            return out + " :{show_block(block.body)})"
+        case start_statement(call)
+            return "(start{here} {show_expr(call)})"
+        case atomically_statement(body, handler)
+            return "(atomically{here} {show_optional_handler(handler)} :{show_block(body)})"
+        case select_statement(cases, timeout, timeout_body, else_body)
+            var out = "(select{here}"
+            for one in cases
+                if one.sending.is_empty()
+                    out = out + " (case{at(one.line, column: one.column)} {one.name} {show_expr(one.channel)} :{show_block(one.body)})"
+                else
+                    out = out + " (case-send{at(one.line, column: one.column)} {show_expr(one.sending[0])} {show_expr(one.channel)} :{show_block(one.body)})"
+                end
+            end
+            if not timeout.is_empty()
+                out = out + " (timeout {show_expr(timeout[0])} :{show_block(timeout_body)})"
+            end
+            return out + " (else{show_block(else_body)}))"
+    end
+end
+
+function show_program(program: tree.Program)
+    uses console
+
+    console.print("module {program.name} {at(program.line, column: program.column)}")
+    for one in program.imports
+        console.print("import {one.path.join(".")} {at(one.line, column: one.column)}")
+    end
+    for one in program.records
+        var out = "record {one.name} {at(one.line, column: one.column)}"
+        if one.secret
+            out = "secret {out}"
+        end
+        out = out + show_type_params(one.type_params) + show_interfaces("implements", interfaces: one.implements) + show_constraints(one.constraints)
+        for field in one.fields
+            out = out + " " + show_field(field)
+        end
+        console.print(out)
+    end
+    for one in program.variants
+        var out = "variant {one.name} {at(one.line, column: one.column)}"
+        out = out + show_type_params(one.type_params) + show_interfaces("implements", interfaces: one.implements) + show_constraints(one.constraints)
+        for each in one.cases
+            out = out + " (case{at(each.line, column: each.column)} {each.name}"
+            for field in each.fields
+                out = out + " " + show_field(field)
+            end
+            out = out + ")"
+        end
+        console.print(out)
+    end
+    for one in program.functions
+        var out = "function {one.name} {at(one.line, column: one.column)}"
+        if one.foreign
+            out = "foreign {out}"
+        end
+        out = out + show_type_params(one.type_params) + show_params(one.params)
+        out = out + " returns {show_optional_type(one.returns)} fails {show_optional_type(one.fails)}"
+        console.print(out + show_uses(one.uses, scopes: one.scopes) + show_passes(one.passes) + show_constraints(one.constraints))
+        for sample in one.examples
+            console.print("  example {show_expr(sample)}")
+        end
+        for statement in one.body
+            console.print("  {show_stmt(statement)}")
+        end
+    end
+end
+
+function show_interface(one: tree.InterfaceDecl)
+    uses console
+
+    console.print("interface {one.name} {at(one.line, column: one.column)}{show_type_params(one.type_params)}")
+    for each in one.functions
+        var out = "  function {each.name} {at(each.line, column: each.column)}{show_params(each.params)}"
+        out = out + " returns {show_optional_type(each.returns)} fails {show_optional_type(each.fails)}"
+        console.print(out + show_uses(each.uses, scopes: each.scopes))
+    end
+end
+
+function main()
+    uses console, environment, files
+
+    const arguments = environment.arguments()
+    const path = arguments.first() else
+        console.print("Usage: show_syntax FILE")
+        return
+    end
+    const source = files.read(path) else
+        console.print(error.message)
+        return
+    end
+    const program = parser.parse(source) else
+        console.print("error {error.line}:{error.column} {error.message}")
+        return
+    end
+    show_program(program)
+    for one in program.interfaces
+        show_interface(one)
+    end
+end

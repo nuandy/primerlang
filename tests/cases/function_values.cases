@@ -1,0 +1,982 @@
+=== function values: a function that uses an effect is a value of a type that says so
+--- file main.primer
+module main
+
+import primer.console
+
+function shout(text: Text) returns Text
+    uses console
+    console.print("shouting {text}")
+    return text.to_upper()
+end
+
+function quiet(text: Text) returns Text
+    return text.to_lower()
+end
+
+// Calls whatever it is given, which may print.
+function apply(f: function(Text) returns Text uses console, text: Text) returns Text
+    uses console
+    return f(text)
+end
+
+record Rule
+    name: Text
+    step: function(Text) returns Text uses console
+end
+
+function main()
+    uses console
+    console.print(apply(shout, text: "hi"))
+    console.print(apply(quiet, text: "HI"))
+    const rules = [Rule(name: "loud", step: shout), Rule(name: "soft", step: quiet)]
+    for rule in rules
+        console.print("{rule.name}: {apply(rule.step, text: "Ada")}")
+    end
+    const kept: function(Text) returns Text uses console = shout
+    console.print(kept("kept"))
+end
+--- run
+--- prints
+shouting hi
+HI
+hi
+shouting Ada
+loud: ADA
+soft: ada
+shouting kept
+KEPT
+=== function values: the type of one is shown with what it uses
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function reads(path: Text) returns Text
+    uses console
+    uses files under "public/", "notes/"
+    console.print("reading {path}")
+    return files.read(path) else ""
+end
+
+function main()
+    const f: Integer = reads
+end
+--- check
+--- problems
+main.primer:14:24 `f` is declared as Integer, but this value is function(Text) returns Text uses console, files under "notes/", "public/".
+=== function values: a function that uses more than the type allows is not one of its functions
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function shout(text: Text) returns Text
+    uses console
+    console.print(text)
+    return text.copy()
+end
+
+function anywhere(path: Text) returns Text
+    uses files
+    return files.read(path) else ""
+end
+
+function pure(f: function(Text) returns Text, text: Text) returns Text
+    return f(text)
+end
+
+function public_only(f: function(Text) returns Text uses files under "public/", text: Text) returns Text
+    uses files under "public/"
+    return f(text)
+end
+
+function main()
+    uses files
+    const a = pure(shout, text: "x")
+    const b = public_only(anywhere, text: "x")
+end
+--- check
+--- problems
+main.primer:28:20 `pure` expects function(Text) returns Text for `f`, but this is function(Text) returns Text uses console. It uses `console`, which the type does not allow: add that after `uses` in the type, or give a function that does without it.
+main.primer:29:27 `public_only` expects function(Text) returns Text uses files under "public/" for `f`, but this is function(Text) returns Text uses files. It uses `files` with no scope, and the type allows only `files under "public/"`.
+=== function values: a function within the scope of the type is one of its functions
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function reports(path: Text) returns Boolean
+    uses files under "public/reports/"
+    return files.exists(path)
+end
+
+function check(f: function(Text) returns Boolean uses files under "public/", path: Text) returns Boolean
+    uses files under "public/"
+    return f(path)
+end
+
+function main()
+    uses console
+    uses files under "public/"
+    console.print("{check(reports, path: "public/reports/a.txt")}")
+end
+--- run
+--- prints
+false
+=== function values: whoever calls one declares what its type allows
+--- file main.primer
+module main
+
+import primer.console
+
+function forgets(f: function(Text) returns Text uses console, text: Text) returns Text
+    return f(text)
+end
+
+function narrower(f: function() uses files, text: Text)
+    uses files under "public/"
+    f()
+end
+
+function main()
+end
+--- check
+--- problems
+main.primer:6:12 This function uses `console`, but function `forgets` does not declare it. Add `uses console` under its signature.
+=== function values: the effects of a function type are checked as those of a function
+--- file main.primer
+module main
+
+function one(f: function() uses clok)
+end
+
+function two(f: function() uses clock, clock)
+end
+
+function three(f: function() uses console under "x")
+end
+
+function four(f: function() uses files on "x/")
+end
+
+function five(f: function() uses foreign)
+end
+
+function main()
+end
+--- check
+--- problems
+main.primer:3:33 Unknown effect `clok`. Effects are: clock, console, environment, files, foreign, hardware, log, network, process, random.
+main.primer:6:40 `clock` is listed twice.
+main.primer:9:35 `console` takes no scope. The effects that do are `environment`, `files`, `foreign`, `network`, `process`.
+main.primer:12:34 The scope of `files` is written with `under`, as in `uses files under "reports/"`.
+main.primer:15:34 `foreign` names the libraries whose C code is used: `uses foreign "sqlite3"`.
+=== function values: a type's effects end where the next parameter begins
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+
+function run(f: function() returns Float uses clock, files: Integer, g: function() uses clock, console, h: function() returns Integer) returns Float
+    uses clock, console
+    g()
+    console.print("{files} {h()}")
+    return f()
+end
+
+function now() returns Float
+    uses clock
+    return clock.now()
+end
+
+function hello()
+    uses console
+    console.print("hello")
+end
+
+function seven() returns Integer
+    return 7
+end
+
+function main()
+    uses clock, console
+    console.print("{run(now, files: 3, g: hello, h: seven) > 0.0}")
+end
+--- run
+--- prints
+hello
+3 7
+true
+=== function values: the scope of the function that calls one with none of its own goes with the call
+--- folder public
+--- folder private
+--- file public/a.txt
+open
+--- file private/b.txt
+secret
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+// Reads any file it is asked for: it has no scope of its own.
+function anywhere(path: Text) returns Text
+    uses files
+    return (files.read(path) else "refused: {error.message}").trim()
+end
+
+// Calls what it is given, kept to "public/".
+function from_public(read: function(Text) returns Text uses files, path: Text) returns Text
+    uses files under "public/"
+    return read(path)
+end
+
+function main()
+    uses console, files
+    console.print(from_public(anywhere, path: "public/a.txt"))
+    console.print(from_public(anywhere, path: "private/b.txt"))
+end
+--- run
+--- prints
+open
+refused: Cannot read private/b.txt: it is outside `files under "public/"`, which is all that `from_public` and the functions it calls may use
+=== function values: what a function that is only passed on touches is in the report
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function reader(path: Text) returns Text
+    uses files under "public/"
+    return files.read(path) else ""
+end
+
+function apply(f: function(Text) returns Text uses files under "public/", text: Text) returns Text
+    uses files under "public/"
+    return f(text)
+end
+
+function main()
+    uses console
+    uses files under "public/"
+    console.print(apply(reader, text: "public/a.txt"))
+end
+--- check --effects
+--- prints
+console
+files under public/
+=== function values: `map`, `filter` and the like take one, and whoever calls them declares what it uses
+--- file main.primer
+module main
+
+import primer.console
+
+function show(n: Integer) returns Integer
+    uses console
+    console.print("{n}")
+    return n * 2
+end
+
+function big(n: Integer) returns Boolean
+    uses console
+    console.print("is {n} big?")
+    return n > 1
+end
+
+function main()
+    uses console
+    const xs = [1, 2, 3]
+    console.print("{xs.map(show)}")
+    console.print("{xs.filter(big)}")
+    console.print("{xs.any(big)}")
+end
+--- run
+--- prints
+1
+2
+3
+[2, 4, 6]
+is 1 big?
+is 2 big?
+is 3 big?
+[2, 3]
+is 1 big?
+is 2 big?
+true
+=== function values: `map` given one that uses what its caller does not declare
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function show(n: Integer) returns Integer
+    uses console
+    console.print("{n}")
+    return n
+end
+
+function anywhere(path: Text) returns Text
+    uses files
+    return files.read(path) else ""
+end
+
+function forgets(xs: List<Integer>) returns List<Integer>
+    return xs.map(show)
+end
+
+function kept(paths: List<Text>) returns List<Text>
+    uses files under "public/"
+    return paths.map(anywhere)
+end
+
+function wrapped(paths: List<Text>) returns List<Text>
+    uses files under "public/"
+    return paths.map(function(path) anywhere(path))
+end
+
+function main()
+end
+--- check
+--- problems
+main.primer:18:19 This function uses `console`, but function `forgets` does not declare it. Add `uses console` under its signature.
+main.primer:23:22 This function uses `files` with no scope, and function `kept` may only use `files under "public/"`, which cannot be carried into `map` yet. Give it an anonymous function that calls this one: that call is kept to the scope.
+=== function values: one that uses an effect is not called inside `atomically`
+--- file main.primer
+module main
+
+import primer.files
+
+function save(f: function(Text) uses files, text: Text)
+    uses files
+    atomically
+        f(text)
+    end
+end
+
+function main()
+end
+--- check
+--- problems
+main.primer:8:9 A function value that uses files cannot be called inside `atomically` yet: which function it is, and so what it does, is not known here.
+=== function values: one that can fail, or changes or takes its argument, is still not a value
+--- file main.primer
+module main
+
+record Wrong
+    message: Text
+end
+
+function parse(text: Text) returns Integer fails Wrong
+    return text.to_integer() else fail Wrong(message: "no")
+end
+
+function grow(change items: List<Integer>)
+    items.add(1)
+end
+
+function main()
+    const a = parse
+    const b = grow
+end
+--- check
+--- problems
+main.primer:17:15 Function `grow` cannot be passed as a value, because it declares a `change` or `move` parameter.
+=== function values: the syntax tree of a function type with effects
+--- primer build $PRIMER/compiler/show_syntax.primer -o show_syntax
+--- prints
+Built show_syntax
+--- file types.primer
+module types
+
+function apply(f: function(Text) returns Text uses clock, files under "a/", "b/", text: Text)
+end
+--- start show_syntax types.primer
+--- prints
+module types @1:1
+function apply @3:10 (param@3:16 f - (type@3:19 function - (type@3:28 Text -) -> (type@3:42 Text -) uses clock@3:52 files@3:59 (scope@3:59 files under ["a/"]@3:71 ["b/"]@3:77))) (param@3:83 text - (type@3:89 Text -)) returns - fails - uses
+=== function values: tasks can be given a function, with effects, stored, or written there
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+
+function slow_double(n: Integer) returns Integer
+    uses clock
+    clock.sleep(0.01)
+    return n * 2
+end
+
+function plus_one(n: Integer) returns Integer
+    return n + 1
+end
+
+// Runs `step` on `n`, in a task of its own.
+function each(step: function(Integer) returns Integer uses clock, n: Integer) returns Integer
+    uses clock
+    return step(n)
+end
+
+record Rule
+    step: function(Integer) returns Integer
+end
+
+function main()
+    uses clock, console
+    const price: Decimal = 2.50
+    const names = ["a", "b", "c"]
+    const rule = Rule(step: plus_one)
+    var doubled: List<Integer> = []
+    together
+        for n in range(1, to: 5)
+            start each(slow_double, n: n)
+        end
+    end into doubled
+    console.print("{doubled}")
+    var plus: List<Integer> = []
+    together
+        for n in range(1, to: 5)
+            start each(rule.step, n: n)
+        end
+    end into plus
+    console.print("{plus}")
+    var priced: List<Integer> = []
+    together
+        var n = 0
+        while n < 5
+            n = n + 1
+            start each(function(k) slow_double(k) + names.length() + (price * 2.0).to_integer(), n: n)
+        end
+    end into priced
+    console.print("{priced}")
+end
+--- run
+--- prints
+[2, 4, 6, 8, 10]
+[2, 3, 4, 5, 6]
+[10, 12, 14, 16, 18]
+=== function values: an anonymous function given to tasks reads a number made in the block
+--- file main.primer
+module main
+
+import primer.console
+
+function each(step: function(Integer) returns Integer, n: Integer) returns Integer
+    return step(n)
+end
+
+function main()
+    uses console
+    var out: List<Integer> = []
+    together
+        for n in range(1, to: 4)
+            const extra = n * 10
+            const price: Decimal = 1.5
+            start each(function(k) k + extra + n, n: n)
+        end
+    end into out
+    console.print("{out}")
+end
+--- run
+--- prints
+[12, 24, 36, 48]
+=== function values: a function that was given to this one is given on to tasks
+--- file main.primer
+module main
+
+import primer.console
+
+function each(step: function(Integer) returns Integer, n: Integer) returns Integer
+    return step(n)
+end
+
+// Gives the function it was given to a task for each number.
+function all(step: function(Integer) returns Integer, count: Integer) returns List<Integer>
+    var out: List<Integer> = []
+    together
+        for n in range(1, to: count)
+            start each(step, n: n)
+        end
+    end into out
+    return out
+end
+
+function main()
+    uses console
+    const names = ["a", "b", "c"]
+    const scale: Decimal = 3.0
+    console.print("{all(function(k) k * names.length() + scale.to_integer(), count: 4)}")
+end
+--- run
+--- prints
+[6, 9, 12, 15]
+=== function values: what a function given to a task reads is lent to the block
+--- file main.primer
+module main
+
+function each(step: function(Integer) returns Integer, n: Integer) returns Integer
+    return step(n)
+end
+
+function made_inside() returns List<Integer>
+    var out: List<Integer> = []
+    together
+        for n in range(1, to: 3)
+            const price: Decimal = 1.5
+            const names = ["a", "b"]
+            start each(function(k) k + names.length() + price.to_integer(), n: n)
+        end
+    end into out
+    return out
+end
+
+function changed() returns List<Integer>
+    var names = ["a"]
+    var out: List<Integer> = []
+    together
+        for n in range(1, to: 3)
+            start each(function(k) k + names.length(), n: n)
+            names.add("b")
+        end
+    end into out
+    return out
+end
+
+function main()
+end
+--- check
+--- problems
+main.primer:13:24 This function reads `names`, which was made inside this `together` block, so it could be gone before the task finishes. Declare `names` before `together`.
+main.primer:13:24 This function reads `price`, which was made inside this `together` block, so it could be gone before the task finishes. Declare `price` before `together`.
+main.primer:25:19 `names` is lent to a task started on line 24, so it cannot be changed until the `together` block ends.
+=== function values: a function that says `uses what job uses` uses whatever the function given as `job` uses
+--- folder public
+--- file public/a.txt
+hello
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+import primer.files
+
+// Runs `job` once.
+function once(job: function(Integer) returns Integer, n: Integer) returns Integer
+    uses what job uses
+    return job(n)
+end
+
+// Runs `job` on every number, each in a task of its own.
+function run_all(job: function(Integer) returns Integer, count: Integer) returns List<Integer>
+    uses what job uses
+    var results: List<Integer> = []
+    together
+        for n in range(1, to: count)
+            start once(job, n: n)
+        end
+    end into results
+    return results
+end
+
+function double(n: Integer) returns Integer
+    return n * 2
+end
+
+function loud(n: Integer) returns Integer
+    uses console
+    console.print("job {n}")
+    return n
+end
+
+function size_of_file(n: Integer) returns Integer
+    uses files under "public/"
+    const text = files.read("public/a.txt") else ""
+    return text.length() + n
+end
+
+function main()
+    uses console
+    uses files under "public/"
+    console.print("{run_all(double, count: 3)}")
+    console.print("{once(loud, n: 7)}")
+    console.print("{run_all(size_of_file, count: 2)}")
+    console.print("{run_all(function(n) n + 100, count: 2)}")
+end
+--- run
+--- prints
+[2, 4, 6]
+job 7
+7
+[7, 8]
+[101, 102]
+=== function values: what can be touched through `uses what job uses`
+--- folder public
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+import primer.files
+
+// Runs `job` once.
+function once(job: function(Integer) returns Integer, n: Integer) returns Integer
+    uses what job uses
+    return job(n)
+end
+
+// Runs `job` on every number, each in a task of its own.
+function run_all(job: function(Integer) returns Integer, count: Integer) returns List<Integer>
+    uses what job uses
+    var results: List<Integer> = []
+    together
+        for n in range(1, to: count)
+            start once(job, n: n)
+        end
+    end into results
+    return results
+end
+
+function double(n: Integer) returns Integer
+    return n * 2
+end
+
+function loud(n: Integer) returns Integer
+    uses console
+    console.print("job {n}")
+    return n
+end
+
+function size_of_file(n: Integer) returns Integer
+    uses files under "public/"
+    const text = files.read("public/a.txt") else ""
+    return text.length() + n
+end
+
+function main()
+    uses console
+    uses files under "public/"
+    console.print("{run_all(double, count: 3)}")
+    console.print("{once(loud, n: 7)}")
+    console.print("{run_all(size_of_file, count: 2)}")
+    console.print("{run_all(function(n) n + 100, count: 2)}")
+end
+--- check --effects
+--- prints
+console
+files under public/
+=== function values: the scope of the caller holds for the function given as `job`, in tasks too
+--- folder public
+--- folder private
+--- file public/a.txt
+hello
+--- file private/b.txt
+secret
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function once(job: function(Text) returns Text, path: Text) returns Text
+    uses what job uses
+    return job(path)
+end
+
+function in_tasks(job: function(Text) returns Text, paths: List<Text>) returns List<Text>
+    uses what job uses
+    var results: List<Text> = []
+    together
+        for path in paths
+            start once(job, path: path)
+        end
+    end into results
+    return results
+end
+
+// Reads any file it is asked for: it has no scope of its own.
+function anywhere(path: Text) returns Text
+    uses files
+    return (files.read(path) else "refused").trim()
+end
+
+function main()
+    uses console
+    uses files under "public/"
+    console.print(once(anywhere, path: "public/a.txt"))
+    console.print(once(anywhere, path: "private/b.txt"))
+    console.print("{in_tasks(anywhere, paths: ["public/a.txt", "private/b.txt"])}")
+end
+--- run
+--- prints
+hello
+refused
+["hello", "refused"]
+=== function values: what `uses what job uses` does not allow
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function once(job: function(Integer) returns Integer, n: Integer) returns Integer
+    uses what job uses
+    return job(n)
+end
+
+function loud(n: Integer) returns Integer
+    uses console
+    console.print("{n}")
+    return n
+end
+
+function forgets() returns Integer
+    return once(loud, n: 1)
+end
+
+function fixed(job: function(Integer) returns Integer uses console, n: Integer) returns Integer
+    uses console
+    return job(n)
+end
+
+function hands_on(job: function(Integer) returns Integer, n: Integer) returns Integer
+    uses what job uses
+    uses console
+    return fixed(job, n: n)
+end
+
+function no_line(job: function(Integer) returns Integer, n: Integer) returns Integer
+    return once(job, n: n)
+end
+
+function wrong_name(job: function(Integer) returns Integer)
+    uses what work uses
+end
+
+function not_a_function(count: Integer)
+    uses what count uses
+end
+
+function both(job: function(Integer) returns Integer uses console)
+    uses what job uses
+end
+
+function main()
+end
+--- check
+--- problems
+main.primer:18:17 The function given as `job` uses `console`, but function `forgets` does not declare it. Add `uses console` under its signature.
+main.primer:29:18 `fixed` expects function(Integer) returns Integer uses console for `job`, but this is function(Integer) returns Integer. It was given to this function, which says `uses what ... uses`, so it may use anything: it can only be given on to a parameter that is named in such a line too.
+main.primer:37:15 Function `wrong_name` has no parameter `work`. `uses what work uses` names a parameter that is a function.
+main.primer:41:15 `count` is Integer, not a function, so it uses nothing of its own.
+main.primer:45:15 The type of `job` says what it may use, and `uses what job uses` says it may use anything its caller gives it. Write one of the two.
+=== function values: a function of an interface says what it uses
+--- file main.primer
+module main
+
+interface Runs
+    function go(self, job: function() returns Integer) returns Integer
+        uses what job uses
+end
+
+function main()
+end
+--- check
+--- problems
+main.primer:5:19 A function of an interface names the effects it may use: `uses what job uses` is for a function with a body.
+=== function values: the syntax tree of `uses what job uses`
+--- primer build $PRIMER/compiler/show_syntax.primer -o show_syntax
+--- prints
+Built show_syntax
+--- file types.primer
+module types
+
+function once(job: function() returns Integer) returns Integer
+    uses console
+    uses what job uses
+    return job()
+end
+--- start show_syntax types.primer
+--- prints
+module types @1:1
+function once @3:10 (param@3:15 job - (type@3:20 function - -> (type@3:39 Integer -))) returns (type@3:56 Integer -) fails - uses console@4:10 (uses what job@5:15 uses)
+  (return@6:5 (call@6:12 (name@6:12 job)))
+=== function values: a function type may take or give back a channel
+--- file main.primer
+module main
+
+import primer.console
+
+// Sends the numbers from 1 to `count` into `out`.
+function count_to(out: Channel<Integer>, count: Integer)
+    for n in range(1, to: count)
+        out.send(n)
+    end
+end
+
+// Sends each number doubled.
+function doubles(out: Channel<Integer>, count: Integer)
+    for n in range(1, to: count)
+        out.send(n * 2)
+    end
+end
+
+// Runs `produce` in a task, and adds up what it sends.
+function total(produce: function(Channel<Integer>, Integer), count: Integer) returns Integer
+    const numbers = Channel<Integer>(capacity: 4)
+    var sums: List<Integer> = []
+    together
+        start send_then_close(produce, out: numbers, count: count)
+        start add_up(numbers)
+    end into sums
+    return sums[1]
+end
+
+function send_then_close(produce: function(Channel<Integer>, Integer), out: Channel<Integer>, count: Integer) returns Integer
+    produce(out, count)
+    out.close()
+    return 0
+end
+
+function add_up(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+// A function that gives back a channel it made.
+function ready(first: Integer) returns Channel<Integer>
+    const made = Channel<Integer>(capacity: 2)
+    made.send(first)
+    return made
+end
+
+function take_one(make: function(Integer) returns Channel<Integer>) returns Integer
+    const got = make(41)
+    const value = got.receive() else 0
+    return value + 1
+end
+
+record Step
+    name: Text
+    produce: function(Channel<Integer>, Integer)
+end
+
+function main()
+    uses console
+    console.print("{total(count_to, count: 10)}")
+    console.print("{total(doubles, count: 10)}")
+    console.print("{total(function(out, count) out.send(count * 100), count: 3)}")
+    console.print("{take_one(ready)}")
+    const steps = [Step(name: "count", produce: count_to), Step(name: "double", produce: doubles)]
+    for step in steps
+        console.print("{step.name}: {total(step.produce, count: 4)}")
+    end
+end
+--- run
+--- prints
+55
+110
+300
+42
+count: 10
+double: 20
+=== function values: a function type may take a connection
+--- file main.primer
+module main
+
+import primer.console
+import primer.network
+
+// Answers one caller with what `greet` says.
+function serve_one(listener: network.Listener, greet: function(network.Connection) returns Text) returns Text
+    const connection = listener.accept() else return "no caller: {error.message}"
+    const words = greet(connection)
+    connection.write(words.to_bytes()) else return "not written"
+    return "answered"
+end
+
+// Writes a greeting on the connection, and says what it wrote.
+function hello(connection: network.Connection) returns Text
+    connection.write("hello ".to_bytes()) else return "not written"
+    return "from a function value"
+end
+
+function ask(port: Integer) returns Text
+    uses network to "localhost"
+    const connection = network.connect("localhost", port: port) else return "no connection: {error.message}"
+    var heard = ""
+    while true
+        const got = connection.read() else return heard
+        const bytes = move got else return heard
+        heard = heard + (bytes.to_text() else "")
+    end
+    return heard
+end
+
+function main()
+    uses console
+    uses network to "localhost"
+    const listener = network.listen("localhost", port: 0) else
+        console.print(error.message)
+        return
+    end
+    var said: List<Text> = []
+    together
+        start serve_one(listener, greet: hello)
+        start ask(listener.port())
+    end into said
+    console.print("{said[0]} / {said[1]}")
+end
+--- run
+--- prints
+answered / hello from a function value
+=== function values: a channel is still held by a variable or a parameter, and nothing else
+--- file main.primer
+module main
+
+record Holder
+    numbers: Channel<Integer>
+end
+
+function main()
+    const one = Channel<Integer>(capacity: 1)
+    const many = [one]
+end
+--- check
+--- problems
+main.primer:9:19 This would give `one` away. Write `move one` to hand it over.
+=== function values: a function has no text form and cannot be compared, nor what holds one
+--- file main.primer
+module test
+import primer.console
+record Rule
+ apply: function(Integer) returns Integer
+end
+function twice(n: Integer) returns Integer
+ return n * 2
+end
+function main()
+ uses console
+ const f = twice
+ const rule = Rule(apply: twice)
+ console.print("{f}")
+ console.print("{rule}")
+ console.print("{[rule.copy()]}")
+ console.print("{rule == rule}")
+end
+--- check
+--- problems
+main.primer:13:18 A function cannot be placed in text: it has no text form. Show what it gives back.
+main.primer:14:18 A Rule holds a function, so it cannot be placed in text: a function has no text form. Show the fields that can be shown.
+main.primer:15:18 A List<Rule> holds a function, so it cannot be placed in text: a function has no text form. Show the fields that can be shown.
+main.primer:16:23 A Rule holds a function, so it cannot be compared with `==`: functions cannot be compared.

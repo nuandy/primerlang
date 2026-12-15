@@ -1,0 +1,375 @@
+// Extra collections: a double-ended queue (`Deque<T>`), a binary min-heap (`Heap<T>`), and a map kept in
+// the order of its keys (`OrderedMap<K, V>`).
+//
+//     import primer.collections
+//
+//     var dq = collections.deque<Integer>()
+//     dq.push_back(2)
+//     dq.push_front(1)
+//     dq.pop_front()    // 1
+//
+//     var pq = collections.heap<Integer>()
+//     pq.push(30)
+//     pq.push(10)
+//     pq.push(20)
+//     pq.pop()          // 10
+//
+// Nothing here touches the outside world.
+module collections
+
+// A queue with two ends: items can be pushed and popped at both the front and the back in O(1)
+// amortized time. Backed by two lists (`front` holds the front elements in reverse order so its
+// last item is the front of the deque; `back` holds the back elements in order).
+public record Deque<T>
+    front: List<T>
+    back: List<T>
+end
+
+// Makes an empty double-ended queue.
+public function deque<T>() returns Deque<T>
+    return Deque(front: [], back: [])
+end
+
+// How many items are in the deque.
+public function length<T>(self: Deque<T>) returns Integer
+    return self.front.length() + self.back.length()
+end
+
+// True if the deque holds no items.
+public function is_empty<T>(self: Deque<T>) returns Boolean
+    return self.front.is_empty() and self.back.is_empty()
+end
+
+// Adds an item to the front of the deque in O(1) time.
+public function push_front<T>(change self: Deque<T>, move item: T)
+    self.front.add(move item)
+end
+
+// Adds an item to the back of the deque in O(1) time.
+public function push_back<T>(change self: Deque<T>, move item: T)
+    self.back.add(move item)
+end
+
+// Removes and returns the front item, or `nothing` if empty. O(1) amortized, zero element copies.
+public function pop_front<T>(change self: Deque<T>) returns T?
+    if self.front.is_empty()
+        while not self.back.is_empty()
+            if const item = self.back.pop()
+                self.front.add(move item)
+            end
+        end
+    end
+    return self.front.pop()
+end
+
+// Removes and returns the back item, or `nothing` if empty. O(1) amortized, zero element copies.
+public function pop_back<T>(change self: Deque<T>) returns T?
+    if self.back.is_empty()
+        while not self.front.is_empty()
+            if const item = self.front.pop()
+                self.back.add(move item)
+            end
+        end
+    end
+    return self.back.pop()
+end
+
+// A copy of the front item without removing it, or `nothing` if empty.
+public function first<T>(self: Deque<T>) returns T?
+    if not self.front.is_empty()
+        return self.front.last()
+    end
+    return self.back.first()
+end
+
+// A copy of the back item without removing it, or `nothing` if empty.
+public function last<T>(self: Deque<T>) returns T?
+    if not self.back.is_empty()
+        return self.back.last()
+    end
+    return self.front.first()
+end
+
+// A copy of the item at `index` (counting from 0 at the front), or `nothing` if out of range.
+public function at<T>(self: Deque<T>, index: Integer) returns T?
+    if index < 0
+        return nothing
+    end
+    const flen = self.front.length()
+    if index < flen
+        return self.front.at(flen - 1 - index)
+    end
+    return self.back.at(index - flen)
+end
+
+// Removes every item from the deque.
+public function clear<T>(change self: Deque<T>)
+    self.front.clear()
+    self.back.clear()
+end
+
+// Every item of the deque from front to back, as a list.
+public function to_list<T>(self: Deque<T>) returns List<T>
+    var out: List<T> = []
+    var i = self.front.length() - 1
+    while i >= 0
+        out.add(self.front[i].copy())
+        i = i - 1
+    end
+    for item in self.back
+        out.add(item.copy())
+    end
+    return out
+end
+
+// ----- binary min-heap (priority queue) -----
+
+// A priority queue that always yields the smallest item first.
+public record Heap<T>
+    where T is Comparable
+    items: List<T>
+end
+
+// Makes an empty min-heap.
+public function heap<T>() returns Heap<T>
+    where T is Comparable
+    return Heap(items: [])
+end
+
+// Builds a min-heap from a list in O(n) time.
+public function heap_from<T>(items: List<T>) returns Heap<T>
+    where T is Comparable
+    var h = Heap(items: items.copy())
+    var i = h.items.length().divided_by(2) - 1
+    while i >= 0
+        sift_down(change h.items, from: i)
+        i = i - 1
+    end
+    return h
+end
+
+function sift_up<T>(change items: List<T>, from: Integer)
+    where T is Comparable
+    var idx = from
+    while idx > 0
+        const parent = (idx - 1).divided_by(2)
+        if items[idx] < items[parent]
+            const tmp = items[parent].copy()
+            items[parent] = items[idx].copy()
+            items[idx] = move tmp
+            idx = parent
+        else
+            break
+        end
+    end
+end
+
+function sift_down<T>(change items: List<T>, from: Integer)
+    where T is Comparable
+    const n = items.length()
+    var idx = from
+    while true
+        const left = idx * 2 + 1
+        const right = left + 1
+        var smallest = idx
+        if left < n and items[left] < items[smallest]
+            smallest = left
+        end
+        if right < n and items[right] < items[smallest]
+            smallest = right
+        end
+        if smallest == idx
+            break
+        end
+        const tmp = items[idx].copy()
+        items[idx] = items[smallest].copy()
+        items[smallest] = move tmp
+        idx = smallest
+    end
+end
+
+// How many items are in the heap.
+public function length<T>(self: Heap<T>) returns Integer
+    where T is Comparable
+    return self.items.length()
+end
+
+// True if the heap holds no items.
+public function is_empty<T>(self: Heap<T>) returns Boolean
+    where T is Comparable
+    return self.items.is_empty()
+end
+
+// Inserts an item into the heap in O(log n) time.
+public function push<T>(change self: Heap<T>, move item: T)
+    where T is Comparable
+    self.items.add(move item)
+    sift_up(change self.items, from: self.items.length() - 1)
+end
+
+// A copy of the smallest item without removing it, or `nothing` if empty.
+public function peek<T>(self: Heap<T>) returns T?
+    where T is Comparable
+    return self.items.first()
+end
+
+// Removes and returns the smallest item in O(log n) time, or `nothing` if empty.
+public function pop<T>(change self: Heap<T>) returns T?
+    where T is Comparable
+    if self.items.is_empty()
+        return nothing
+    end
+    if self.items.length() == 1
+        return self.items.pop()
+    end
+    const top = self.items[0].copy()
+    if const tail = self.items.pop()
+        self.items[0] = move tail
+    end
+    sift_down(change self.items, from: 0)
+    return top
+end
+
+// Removes every item from the heap.
+public function clear<T>(change self: Heap<T>)
+    where T is Comparable
+    self.items.clear()
+end
+
+// Every item in ascending order, without changing the heap.
+public function to_sorted_list<T>(self: Heap<T>) returns List<T>
+    where T is Comparable
+    var copy_items = self.items.copy()
+    copy_items.sort_in_place()
+    return copy_items
+end
+
+// ----- sorted-key map -----
+
+// A map kept in ascending order of its keys. Lookups and range bounds use binary search (O(log n)).
+public record OrderedMap<K, V>
+    where K is Comparable
+    stored_keys: List<K>
+    stored_values: List<V>
+end
+
+// Makes an empty map kept in key order.
+public function ordered_map<K, V>() returns OrderedMap<K, V>
+    where K is Comparable
+    return OrderedMap(stored_keys: [], stored_values: [])
+end
+
+// First index `i` where `stored_keys[i] >= target`, or `stored_keys.length()`.
+function lower_bound<K>(list: List<K>, target: K) returns Integer
+    where K is Comparable
+    var lo = 0
+    var hi = list.length()
+    while lo < hi
+        const mid = lo + (hi - lo).divided_by(2)
+        if list[mid] < target
+            lo = mid + 1
+        else
+            hi = mid
+        end
+    end
+    return lo
+end
+
+// How many entries are in the ordered map.
+public function length<K, V>(self: OrderedMap<K, V>) returns Integer
+    where K is Comparable
+    return self.stored_keys.length()
+end
+
+// True if the ordered map holds no entries.
+public function is_empty<K, V>(self: OrderedMap<K, V>) returns Boolean
+    where K is Comparable
+    return self.stored_keys.is_empty()
+end
+
+// True if `key` is present in the ordered map. O(log n).
+public function has<K, V>(self: OrderedMap<K, V>, key: K) returns Boolean
+    where K is Comparable
+    const idx = lower_bound(self.stored_keys, target: key)
+    return idx < self.stored_keys.length() and not (key < self.stored_keys[idx])
+end
+
+// A copy of the value stored under `key`, or `nothing` if absent. O(log n).
+public function get<K, V>(self: OrderedMap<K, V>, key: K) returns V?
+    where K is Comparable
+    const idx = lower_bound(self.stored_keys, target: key)
+    if idx < self.stored_keys.length() and not (key < self.stored_keys[idx])
+        return self.stored_values[idx].copy()
+    end
+    return nothing
+end
+
+// Stores `value` under `key`, replacing any existing value while preserving ascending key order.
+public function set<K, V>(change self: OrderedMap<K, V>, move key: K, move value: V)
+    where K is Comparable
+    const idx = lower_bound(self.stored_keys, target: key)
+    if idx < self.stored_keys.length() and not (key < self.stored_keys[idx])
+        self.stored_values[idx] = move value
+    else
+        self.stored_keys.insert(move key, at: idx)
+        self.stored_values.insert(move value, at: idx)
+    end
+end
+
+// Removes `key` and returns its value, or `nothing` if absent.
+public function remove<K, V>(change self: OrderedMap<K, V>, key: K) returns V?
+    where K is Comparable
+    const idx = lower_bound(self.stored_keys, target: key)
+    if idx < self.stored_keys.length() and not (key < self.stored_keys[idx])
+        self.stored_keys.remove_at(idx)
+        return self.stored_values.take_at(idx)
+    end
+    return nothing
+end
+
+// The smallest key in the map, or `nothing` if empty.
+public function first_key<K, V>(self: OrderedMap<K, V>) returns K?
+    where K is Comparable
+    return self.stored_keys.first()
+end
+
+// The largest key in the map, or `nothing` if empty.
+public function last_key<K, V>(self: OrderedMap<K, V>) returns K?
+    where K is Comparable
+    return self.stored_keys.last()
+end
+
+// All keys in ascending order.
+public function keys<K, V>(self: OrderedMap<K, V>) returns List<K>
+    where K is Comparable
+    return self.stored_keys.copy()
+end
+
+// All values in ascending key order.
+public function values<K, V>(self: OrderedMap<K, V>) returns List<V>
+    where K is Comparable
+    return self.stored_values.copy()
+end
+
+// All keys `k` with `from <= k` and `k <= to`, in ascending order. O(log n + count).
+public function range_keys<K, V>(self: OrderedMap<K, V>, from: K, to: K) returns List<K>
+    where K is Comparable
+    var out: List<K> = []
+    if to < from
+        return out
+    end
+    var idx = lower_bound(self.stored_keys, target: from)
+    const n = self.stored_keys.length()
+    while idx < n and not (to < self.stored_keys[idx])
+        out.add(self.stored_keys[idx].copy())
+        idx = idx + 1
+    end
+    return out
+end
+
+// Removes every entry from the ordered map.
+public function clear<K, V>(change self: OrderedMap<K, V>)
+    where K is Comparable
+    self.stored_keys.clear()
+    self.stored_values.clear()
+end

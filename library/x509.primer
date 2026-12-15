@@ -1,0 +1,1117 @@
+// Certificates (X.509, RFC 5280): reading them, and checking that a chain of them proves that a server
+// is who it says, as TLS needs.
+//
+//     import primer.x509
+//
+//     const roots = try x509.system_roots()                     // uses network
+//     try x509.check(chain, roots: roots, host: "example.com", now: seconds)
+//
+// What is checked, as browsers and Go do: every signature on the way to a certificate the system trusts,
+// with RSA (PKCS #1 v1.5 or PSS, SHA-256 or more) or ECDSA (P-256, P-384); the dates of each; that each
+// certificate above the server's may issue others (basic constraints, the length of the path, key usage,
+// the DNS names and the addresses it is limited to, and that it is not for something other than
+// servers); that the server's certificate is for `host` (its subject alternative names: the common name
+// is not used, as no browser uses it now), for servers (extended key usage), and has a key that may
+// sign. A certificate with an extension that is marked critical and is not one of these is refused, and
+// so is one with an extension twice.
+//
+// The certificates come from the other side before it has proved anything, so the search for a path is
+// bounded: at most 100 signatures are checked for one chain, however many certificates were sent.
+//
+// Every number and byte here is public: nothing needs to be in constant time.
+module x509
+
+import primer.der
+import primer.ecdsa
+import primer.encoding
+import primer.network
+import primer.rsa
+
+public record CertificateError
+    message: Text
+end
+
+// The key in a certificate: `kind` is "rsa", "P-256", "P-384", or the OID of a kind that is not checked.
+public record PublicKey
+    kind: Text
+    modulus: Bytes
+    exponent: Bytes
+    point: Bytes
+end
+
+// What is read from one certificate.
+public record Certificate
+    der: Bytes
+    signed: Bytes
+    algorithm: Text
+    signature: Bytes
+    issuer: Bytes
+    subject: Bytes
+    not_before: Integer
+    not_after: Integer
+    key: PublicKey
+    is_authority: Boolean
+    path_length: Integer
+    key_usage: Integer
+    names: List<Text>
+    addresses: List<Bytes>
+    for_servers: Boolean
+    permitted: List<Text>
+    excluded: List<Text>
+    permitted_addresses: List<Bytes>    // each an address and its mask: 8 bytes for IPv4, 32 for IPv6
+    excluded_addresses: List<Bytes>
+    emails: List<Text>                  // e-mail addresses it names (rfc822Name), in lower case
+    permitted_emails: List<Text>        // a mailbox, a host, or a domain that begins with "."
+    excluded_emails: List<Text>
+    permitted_directories: List<Bytes>  // the DER of a directory name: a subject has to begin with it
+    excluded_directories: List<Bytes>
+end
+
+// The names and addresses of the certificates under an authority on a path, which its limits apply to.
+record Under
+    names: List<Text>
+    addresses: List<Bytes>
+    emails: List<Text>
+    directories: List<Bytes>  // subjects, the DER of each
+end
+
+// ----- the OIDs that are read, as the hex of their DER content -----
+
+function algorithm_named(oid: Text) returns Text
+    if oid == "2a864886f70d01010b"
+        return "rsa-pkcs1-sha256"
+    else if oid == "2a864886f70d01010c"
+        return "rsa-pkcs1-sha384"
+    else if oid == "2a864886f70d01010d"
+        return "rsa-pkcs1-sha512"
+    else if oid == "2a8648ce3d040302"
+        return "ecdsa-sha256"
+    else if oid == "2a8648ce3d040303"
+        return "ecdsa-sha384"
+    else if oid == "2a8648ce3d040304"
+        return "ecdsa-sha512"
+    else if oid == "2a864886f70d01010a"
+        return "rsa-pss"
+    end
+    return "unknown {oid}"
+end
+
+function hash_named(oid: Text) returns Text
+    if oid == "608648016503040201"
+        return "sha256"
+    else if oid == "608648016503040202"
+        return "sha384"
+    else if oid == "608648016503040203"
+        return "sha512"
+    end
+    return ""
+end
+
+// ----- reading -----
+
+function oid_of(data: Bytes, of: der.Element) returns Text fails CertificateError
+    if of.tag != 0x06
+        fail CertificateError(message: "An object identifier is not where it should be")
+    end
+    return encoding.to_hex(der.content(data, of: of))
+end
+
+function fail_der(message: Text) returns CertificateError
+    return CertificateError(message: "The certificate is not in valid DER: {message}")
+end
+
+// The algorithm of an AlgorithmIdentifier, with the hash of RSA-PSS read from its parameters: PSS with
+// MGF1 and the same hash, and a salt as long as the hash, or it is refused.
+function signature_algorithm(data: Bytes, of: der.Element) returns Text fails CertificateError
+    const parts = der.expect(data, of: of, tag: 0x30, what: "The signature algorithm") else fail fail_der(error.message)
+    if parts.is_empty()
+        fail fail_der("an algorithm has no identifier")
+    end
+    const name = algorithm_named(try oid_of(data, of: parts[0]))
+    if name != "rsa-pss"
+        // The ECDSA ones have no parameters, and the RSA ones NULL.
+        if name.starts_with("ecdsa") and parts.length() != 1
+            fail fail_der("an ECDSA algorithm has parameters")
+        end
+        return name
+    end
+    if parts.length() != 2
+        fail CertificateError(message: "A certificate signed with RSA-PSS does not say which hash")
+    end
+    const params = der.expect(data, of: parts[1], tag: 0x30, what: "The parameters of RSA-PSS") else fail fail_der(error.message)
+    var hash = ""
+    var mask_hash = ""
+    var salt = 20
+    for item in params
+        const inner = der.read_within(data, at: item.start, limit: item.after) else fail fail_der(error.message)
+        if item.tag == 0xA0
+            const fields = der.expect(data, of: inner, tag: 0x30, what: "The hash of RSA-PSS") else fail fail_der(error.message)
+            if fields.is_empty()
+                fail fail_der("the hash of RSA-PSS is empty")
+            end
+            hash = hash_named(try oid_of(data, of: fields[0]))
+        else if item.tag == 0xA1
+            const fields = der.expect(data, of: inner, tag: 0x30, what: "The mask of RSA-PSS") else fail fail_der(error.message)
+            if fields.length() != 2 or (try oid_of(data, of: fields[0])) != "2a864886f70d010108"
+                fail CertificateError(message: "A certificate signed with RSA-PSS uses a mask other than MGF1")
+            end
+            const inner_hash = der.expect(data, of: fields[1], tag: 0x30, what: "The hash of MGF1") else fail fail_der(error.message)
+            if inner_hash.is_empty()
+                fail fail_der("the hash of MGF1 is empty")
+            end
+            mask_hash = hash_named(try oid_of(data, of: inner_hash[0]))
+        else if item.tag == 0xA2
+            salt = der.small_integer(data, of: inner) else fail fail_der(error.message)
+        end
+    end
+    if hash.is_empty() or hash != mask_hash
+        fail CertificateError(message: "A certificate signed with RSA-PSS uses SHA-1, or two different hashes")
+    end
+    var length = 32
+    if hash == "sha384"
+        length = 48
+    else if hash == "sha512"
+        length = 64
+    end
+    if salt != length
+        fail CertificateError(message: "A certificate signed with RSA-PSS uses a salt that is not as long as its hash")
+    end
+    return "rsa-pss-{hash}"
+end
+
+// Seconds since 1970 of a day, in the proleptic Gregorian calendar (the method of Howard Hinnant).
+function days_from_civil(year: Integer, month: Integer, day: Integer) returns Integer
+    var y = year
+    if month <= 2
+        y = y - 1
+    end
+    const era = y.divided_by(400)
+    const of_era = y - era * 400
+    var shifted = month - 3
+    if month <= 2
+        shifted = month + 9
+    end
+    const of_year = (153 * shifted + 2).divided_by(5) + day - 1
+    const of_era_days = of_era * 365 + of_era.divided_by(4) - of_era.divided_by(100) + of_year
+    return era * 146097 + of_era_days - 719468
+end
+
+// How many days a month has.
+function days_in(month: Integer, year: Integer) returns Integer
+    example days_in(2, year: 2024) == 29
+    example days_in(2, year: 2100) == 28
+    example days_in(4, year: 2026) == 30
+
+    if month == 2
+        if year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+            return 29
+        end
+        return 28
+    else if month == 4 or month == 6 or month == 9 or month == 11
+        return 30
+    end
+    return 31
+end
+
+function digits(text: Bytes, from: Integer, count: Integer) returns Integer fails CertificateError
+    var value = 0
+    for index in range(from, to: from + count - 1)
+        const digit = text[index].to_integer() - 48
+        if digit < 0 or digit > 9
+            fail fail_der("a time has a character that is not a digit")
+        end
+        value = value * 10 + digit
+    end
+    return value
+end
+
+// A UTCTime (YYMMDDHHMMSSZ, where YY below 50 is 20YY) or a GeneralizedTime (YYYYMMDDHHMMSSZ), in
+// seconds since 1970.
+function time_of(data: Bytes, of: der.Element) returns Integer fails CertificateError
+    const text = der.content(data, of: of)
+    var year = 0
+    var at = 0
+    if of.tag == 0x17 and text.length() == 13
+        year = try digits(text, from: 0, count: 2)
+        if year < 50
+            year = year + 2000
+        else
+            year = year + 1900
+        end
+        at = 2
+    else if of.tag == 0x18 and text.length() == 15
+        year = try digits(text, from: 0, count: 4)
+        at = 4
+    else
+        fail fail_der("a time is neither a UTCTime nor a GeneralizedTime of seconds and Z")
+    end
+    if text[text.length() - 1] != 0x5A  // Z
+        fail fail_der("a time is not in UTC")
+    end
+    const month = try digits(text, from: at, count: 2)
+    const day = try digits(text, from: at + 2, count: 2)
+    const hour = try digits(text, from: at + 4, count: 2)
+    const minute = try digits(text, from: at + 6, count: 2)
+    const second = try digits(text, from: at + 8, count: 2)
+    if month < 1 or month > 12 or day < 1 or day > days_in(month, year: year) or hour > 23 or minute > 59 or second > 59
+        fail fail_der("a time is not a time")
+    end
+    return days_from_civil(year, month: month, day: day) * 86400 + hour * 3600 + minute * 60 + second
+end
+
+function public_key_of(data: Bytes, of: der.Element) returns PublicKey fails CertificateError
+    const parts = der.expect(data, of: of, tag: 0x30, what: "The public key") else fail fail_der(error.message)
+    if parts.length() != 2
+        fail fail_der("a public key has the wrong parts")
+    end
+    const algorithm = der.expect(data, of: parts[0], tag: 0x30, what: "The algorithm of the key") else fail fail_der(error.message)
+    if algorithm.is_empty()
+        fail fail_der("the algorithm of a key is empty")
+    end
+    const kind = try oid_of(data, of: algorithm[0])
+    const bits = der.whole_bits(data, of: parts[1]) else fail fail_der(error.message)
+    if kind == "2a864886f70d010101"  // rsaEncryption
+        const top = der.read(bits, at: 0) else fail fail_der(error.message)
+        const numbers = der.expect(bits, of: top, tag: 0x30, what: "An RSA key") else fail fail_der(error.message)
+        if numbers.length() != 2 or top.after != bits.length()
+            fail fail_der("an RSA key is not two numbers")
+        end
+        const modulus = der.positive_integer(bits, of: numbers[0]) else fail fail_der(error.message)
+        const exponent = der.positive_integer(bits, of: numbers[1]) else fail fail_der(error.message)
+        return PublicKey(kind: "rsa", modulus: modulus.copy(), exponent: exponent.copy(), point: [])
+    else if kind == "2a8648ce3d0201"  // id-ecPublicKey
+        if algorithm.length() != 2
+            fail fail_der("an elliptic-curve key does not name its curve")
+        end
+        const curve = try oid_of(data, of: algorithm[1])
+        var name = "unknown {curve}"
+        if curve == "2a8648ce3d030107"
+            name = "P-256"
+        else if curve == "2b81040022"
+            name = "P-384"
+        end
+        return PublicKey(kind: name.copy(), modulus: [], exponent: [], point: bits.copy())
+    end
+    return PublicKey(kind: "unknown {kind}", modulus: [], exponent: [], point: [])
+end
+
+// The dNSNames, iPAddresses and rfc822Names of a GeneralNames, into `names`, `addresses` and `emails`.
+function general_names(data: Bytes, of: der.Element, change names: List<Text>, change addresses: List<Bytes>, change emails: List<Text>) fails CertificateError
+    const items = der.expect(data, of: of, tag: 0x30, what: "A list of names") else fail fail_der(error.message)
+    for item in items
+        if item.tag == 0x82
+            const name = der.content(data, of: item).to_text() else fail fail_der("a DNS name is not text")
+            names.add(name.to_lower())
+        else if item.tag == 0x87
+            addresses.add(der.content(data, of: item))
+        else if item.tag == 0x81
+            const mail = der.content(data, of: item).to_text() else fail fail_der("an e-mail address is not text")
+            emails.add(mail.to_lower())
+        end
+    end
+end
+
+// The names a CA may issue for, or may not (name constraints): DNS names, addresses with their masks,
+// e-mail addresses, and names in a directory, which subjects are. Fails for a permitted subtree of any
+// other kind, which cannot be checked here and so is not trusted. An excluded subtree of another kind
+// (an address on the web, say) is passed over, since no such name of a certificate is used here.
+function name_constraints(data: Bytes, of: der.Element, change limits: Certificate) fails CertificateError
+    const parts = der.expect(data, of: of, tag: 0x30, what: "Name constraints") else fail fail_der(error.message)
+    for part in parts
+        if part.tag != 0xA0 and part.tag != 0xA1
+            fail fail_der("name constraints hold something other than what is permitted and what is excluded")
+        end
+        const subtrees = der.children(data, of: part) else fail fail_der(error.message)
+        for subtree in subtrees
+            const fields = der.expect(data, of: subtree, tag: 0x30, what: "A subtree") else fail fail_der(error.message)
+            if fields.is_empty()
+                fail fail_der("a subtree is empty")
+            end
+            const base = fields[0]
+            if base.tag == 0x82
+                const name = der.content(data, of: base).to_text() else fail fail_der("a DNS name is not text")
+                if part.tag == 0xA0
+                    limits.permitted.add(name.to_lower())
+                else
+                    limits.excluded.add(name.to_lower())
+                end
+            else if base.tag == 0x87
+                const block = der.content(data, of: base)
+                if block.length() != 8 and block.length() != 32
+                    fail fail_der("a range of addresses is not an address and a mask")
+                end
+                if part.tag == 0xA0
+                    limits.permitted_addresses.add(block.copy())
+                else
+                    limits.excluded_addresses.add(block.copy())
+                end
+            else if base.tag == 0x81
+                const mail = der.content(data, of: base).to_text() else fail fail_der("an e-mail address is not text")
+                if part.tag == 0xA0
+                    limits.permitted_emails.add(mail.to_lower())
+                else
+                    limits.excluded_emails.add(mail.to_lower())
+                end
+            else if base.tag == 0xA4
+                const inner = der.children(data, of: base) else fail fail_der(error.message)
+                if inner.length() != 1 or inner[0].tag != 0x30
+                    fail fail_der("a directory name in name constraints is not one name")
+                end
+                if part.tag == 0xA0
+                    limits.permitted_directories.add(der.whole(data, of: inner[0]))
+                else
+                    limits.excluded_directories.add(der.whole(data, of: inner[0]))
+                end
+            else if part.tag == 0xA0
+                fail CertificateError(message: "A certificate limits the names it may issue for in a way that is not checked here")
+            end
+        end
+    end
+end
+
+// One certificate from its DER.
+public function parse(data: Bytes) returns Certificate fails CertificateError
+    const top = der.read(data, at: 0) else fail fail_der(error.message)
+    if top.after != data.length()
+        fail fail_der("there is more after the certificate")
+    end
+    const parts = der.expect(data, of: top, tag: 0x30, what: "The certificate") else fail fail_der(error.message)
+    if parts.length() != 3
+        fail fail_der("a certificate has three parts")
+    end
+    const signed = der.whole(data, of: parts[0])
+    const algorithm = try signature_algorithm(data, of: parts[1])
+    const signature = der.whole_bits(data, of: parts[2]) else fail fail_der(error.message)
+    var fields = der.expect(data, of: parts[0], tag: 0x30, what: "The signed part") else fail fail_der(error.message)
+    var at = 0
+    if not fields.is_empty() and fields[0].tag == 0xA0  // the version, of which only 3 (written 2) is read
+        const version_items = der.children(data, of: fields[0]) else fail fail_der(error.message)
+        if version_items.length() != 1 or (der.small_integer(data, of: version_items[0]) else -1) != 2
+            fail CertificateError(message: "Only certificates of version 3 are read")
+        end
+        at = 1
+    else
+        fail CertificateError(message: "Only certificates of version 3 are read")
+    end
+    if fields.length() < at + 6
+        fail fail_der("the signed part has too few fields")
+    end
+    // serial, algorithm (which has to be the same as outside), issuer, validity, subject, key
+    // It is compared byte for byte: the one outside is not signed, and may not differ in anything.
+    const inner_algorithm = try signature_algorithm(data, of: fields[at + 1])
+    if inner_algorithm != algorithm or der.whole(data, of: fields[at + 1]) != der.whole(data, of: parts[1])
+        fail CertificateError(message: "The certificate names two different signature algorithms")
+    end
+    const issuer = der.whole(data, of: fields[at + 2])
+    const validity = der.expect(data, of: fields[at + 3], tag: 0x30, what: "The validity") else fail fail_der(error.message)
+    if validity.length() != 2
+        fail fail_der("the validity is not two times")
+    end
+    const subject = der.whole(data, of: fields[at + 4])
+    const key = try public_key_of(data, of: fields[at + 5])
+
+    var is_authority = false
+    var path_length = -1
+    var key_usage = -1
+    var names: List<Text> = []
+    var addresses: List<Bytes> = []
+    var emails: List<Text> = []
+    var for_servers = true
+    var limits = Certificate(der: [], signed: [], algorithm: "", signature: [], issuer: [], subject: [], not_before: 0, not_after: 0, key: key.copy(),
+        is_authority: false, path_length: -1, key_usage: -1, names: [], addresses: [], for_servers: true, permitted: [], excluded: [],
+        permitted_addresses: [], excluded_addresses: [], emails: [], permitted_emails: [], excluded_emails: [],
+        permitted_directories: [], excluded_directories: [])
+    var had: List<Text> = []  // the extensions that have come: one twice is refused
+    var blocks = 0
+    for field in fields.slice(at + 6, length: fields.length() - at - 6)
+        if field.tag != 0xA3
+            continue  // the unique identifiers of version 2, which nobody uses
+        end
+        blocks = blocks + 1
+        if blocks > 1
+            fail fail_der("the extensions are there twice")
+        end
+        const wrapper = der.children(data, of: field) else fail fail_der(error.message)
+        if wrapper.length() != 1
+            fail fail_der("the extensions are not one list")
+        end
+        const extensions = der.expect(data, of: wrapper[0], tag: 0x30, what: "The extensions") else fail fail_der(error.message)
+        for extension in extensions
+            const items = der.expect(data, of: extension, tag: 0x30, what: "An extension") else fail fail_der(error.message)
+            if items.length() < 2 or items.length() > 3
+                fail fail_der("an extension has the wrong parts")
+            end
+            const oid = try oid_of(data, of: items[0])
+            if had.contains(oid)
+                fail fail_der("an extension is there twice ({oid})")
+            end
+            had.add(oid.copy())
+            var critical = false
+            if items.length() == 3
+                critical = der.boolean(data, of: items[1]) else fail fail_der(error.message)
+            end
+            const value_holder = items[items.length() - 1]
+            if value_holder.tag != 0x04
+                fail fail_der("the value of an extension is not an OCTET STRING")
+            end
+            const value = der.read_within(data, at: value_holder.start, limit: value_holder.after) else fail fail_der(error.message)
+            if value.after != value_holder.after
+                fail fail_der("there is more after the value of an extension")
+            end
+            if oid == "551d13"  // basic constraints
+                const constraint = der.expect(data, of: value, tag: 0x30, what: "Basic constraints") else fail fail_der(error.message)
+                for item in constraint
+                    if item.tag == 0x01
+                        is_authority = der.boolean(data, of: item) else fail fail_der(error.message)
+                    else if item.tag == 0x02
+                        path_length = der.small_integer(data, of: item) else fail fail_der(error.message)
+                    end
+                end
+            else if oid == "551d0f"  // key usage
+                if value.tag != 0x03 or value.length < 2
+                    fail fail_der("the key usage is not bits")
+                end
+                key_usage = data[value.start + 1].to_integer()
+            else if oid == "551d11"  // subject alternative names
+                try general_names(data, of: value, names: change names, addresses: change addresses, emails: change emails)
+            else if oid == "551d25"  // extended key usage
+                const usages = der.expect(data, of: value, tag: 0x30, what: "Extended key usage") else fail fail_der(error.message)
+                for_servers = false
+                for usage in usages
+                    const named = try oid_of(data, of: usage)
+                    if named == "2b06010505070301" or named == "551d2500"  // serverAuth, or any
+                        for_servers = true
+                    end
+                end
+            else if oid == "551d1e"  // name constraints
+                try name_constraints(data, of: value, limits: change limits)
+            else if critical and oid != "551d20"  // certificate policies are not checked, as browsers do not
+                fail CertificateError(message: "The certificate has a critical extension that is not checked here ({oid})")
+            end
+        end
+    end
+    return Certificate(der: data.copy(), signed: signed.copy(), algorithm: algorithm.copy(), signature: signature.copy(), issuer: issuer.copy(), subject: subject.copy(),
+        not_before: try time_of(data, of: validity[0]), not_after: try time_of(data, of: validity[1]), key: key.copy(),
+        is_authority: is_authority, path_length: path_length, key_usage: key_usage, names: move names, addresses: move addresses,
+        for_servers: for_servers, permitted: limits.permitted.copy(), excluded: limits.excluded.copy(),
+        permitted_addresses: limits.permitted_addresses.copy(), excluded_addresses: limits.excluded_addresses.copy(),
+        emails: move emails, permitted_emails: limits.permitted_emails.copy(), excluded_emails: limits.excluded_emails.copy(),
+        permitted_directories: limits.permitted_directories.copy(), excluded_directories: limits.excluded_directories.copy())
+end
+
+// ----- PEM -----
+
+// The certificates in PEM text: each between -----BEGIN CERTIFICATE----- and -----END CERTIFICATE-----.
+// Blocks of other kinds are passed over. Fails when a block is not base64, or not a certificate.
+public function from_pem(text: Text) returns List<Certificate> fails CertificateError
+    var out: List<Certificate> = []
+    var inside = false
+    var body = ""
+    for line in text.lines()
+        const trimmed = line.trim()
+        if trimmed == "-----BEGIN CERTIFICATE-----"
+            inside = true
+            body = ""
+        else if trimmed == "-----END CERTIFICATE-----" and inside
+            inside = false
+            const data = encoding.from_base64(body) else fail CertificateError(message: "A certificate in PEM is not base64")
+            out.add(try parse(data))
+        else if inside
+            body = body + trimmed
+        end
+    end
+    return out
+end
+
+// The certificates this machine trusts (`network.trusted_certificates`). A certificate there that
+// cannot be read is passed over, as other readers of that file do.
+public function system_roots() returns List<Certificate> fails CertificateError
+    uses network
+    var out: List<Certificate> = []
+    var inside = false
+    var body = ""
+    for line in network.trusted_certificates().lines()
+        const trimmed = line.trim()
+        if trimmed == "-----BEGIN CERTIFICATE-----"
+            inside = true
+            body = ""
+        else if trimmed == "-----END CERTIFICATE-----" and inside
+            inside = false
+            const data = encoding.from_base64(body) else
+                continue
+            end
+            const certificate = parse(data) else
+                continue
+            end
+            out.add(certificate.copy())
+        else if inside
+            body = body + trimmed
+        end
+    end
+    if out.is_empty()
+        fail CertificateError(message: "This machine has no file of trusted certificates in a place that is looked in, or the file that the variable SSL_CERT_FILE names has none in it")
+    end
+    return out
+end
+
+// ----- checking -----
+
+// True if `signed` was signed by the holder of `key` with `algorithm`, as `signature` says.
+public function signature_holds(key: PublicKey, algorithm: Text, signed: Bytes, signature: Bytes) returns Boolean
+    const rsa_key = rsa.PublicKey(modulus: key.modulus.copy(), exponent: key.exponent.copy())
+    if algorithm.starts_with("rsa-pkcs1-") and key.kind == "rsa"
+        return rsa.verify_pkcs1(rsa_key, hash: algorithm.slice(10, length: algorithm.length() - 10), message: signed, signature: signature)
+    else if algorithm.starts_with("rsa-pss-") and key.kind == "rsa"
+        return rsa.verify_pss(rsa_key, hash: algorithm.slice(8, length: algorithm.length() - 8), message: signed, signature: signature)
+    else if algorithm.starts_with("ecdsa-") and (key.kind == "P-256" or key.kind == "P-384")
+        return ecdsa.verify(key.kind, key: key.point, hash: algorithm.slice(6, length: algorithm.length() - 6), message: signed, signature: signature)
+    end
+    return false
+end
+
+// True if the DNS name `host` is within `base`: the same, or a name under it. A `base` that begins with
+// a dot is only the names under it. An empty one is every name.
+function within_name(host: Text, base: Text) returns Boolean
+    example within_name("a.example.com", base: "example.com")
+    example within_name("example.com", base: "example.com")
+    example not within_name("example.com", base: ".example.com")
+    example within_name("a.example.com", base: ".example.com")
+    example not within_name("badexample.com", base: "example.com")
+
+    if base.starts_with(".")
+        return host.ends_with(base)
+    end
+    return host == base or host.ends_with(".{base}") or base.is_empty()
+end
+
+// True if a name with a wildcard, `*.example.com`, stands for a name within `base` though it is not
+// within it as it is written: `*.example.com` and the base `a.example.com`.
+function wildcard_reaches(name: Text, base: Text) returns Boolean
+    example wildcard_reaches("*.example.com", base: "a.example.com")
+    example not wildcard_reaches("*.example.com", base: "a.b.example.com")
+    example not wildcard_reaches("www.example.com", base: "a.example.com")
+
+    if not name.starts_with("*.") or base.starts_with(".")
+        return false
+    end
+    const rest = name.slice(1, length: name.length() - 1)  // ".example.com"
+    if not base.ends_with(rest)
+        return false
+    end
+    const label = base.slice(0, length: base.length() - rest.length())
+    return not label.is_empty() and not label.contains(".")
+end
+
+// True if `address` is in `block`, an address and its mask.
+function within_block(address: Bytes, block: Bytes) returns Boolean
+    example within_block([10, 1, 2, 3], block: [10, 0, 0, 0, 255, 0, 0, 0])
+    example not within_block([11, 1, 2, 3], block: [10, 0, 0, 0, 255, 0, 0, 0])
+    example within_block([192, 0, 2, 7], block: [0, 0, 0, 0, 0, 0, 0, 0])
+
+    const size = block.length().divided_by(2)
+    if address.length() != size
+        return false
+    end
+    for index in range(0, to: size - 1)
+        if address[index].bit_and(block[size + index]) != block[index].bit_and(block[size + index])
+            return false
+        end
+    end
+    return true
+end
+
+// A name from a certificate as it can be shown: the other side wrote it, so what is not a plain
+// character is shown as `?`, and a long name is cut.
+function shown(name: Text) returns Text
+    example shown("example.com") == "example.com"
+
+    var out: Bytes = []
+    for byte in name.to_bytes()
+        if out.length() >= 80
+            break
+        end
+        if byte < 0x21 or byte > 0x7E
+            out.add(0x3F)
+        else
+            out.add(byte)
+        end
+    end
+    return out.to_text() else "?"
+end
+
+// What is wrong with the names and addresses of the certificates under an authority that limits what
+// it may issue for, or "" when nothing is.
+function limited(issuer: Certificate, under: Under) returns Text
+    for name in under.names
+        if not issuer.permitted.is_empty()
+            var inside = false
+            for base in issuer.permitted
+                if within_name(name, base: base)
+                    inside = true
+                end
+            end
+            if not inside
+                return "A certificate on the way may not issue for {shown(name)}"
+            end
+        end
+        for base in issuer.excluded
+            if within_name(name, base: base) or wildcard_reaches(name, base: base)
+                return "A certificate on the way may not issue for {shown(name)}"
+            end
+        end
+    end
+    for address in under.addresses
+        if not issuer.permitted_addresses.is_empty()
+            var inside = false
+            for block in issuer.permitted_addresses
+                if within_block(address, block: block)
+                    inside = true
+                end
+            end
+            if not inside
+                return "A certificate on the way may not issue for an address the certificate names"
+            end
+        end
+        for block in issuer.excluded_addresses
+            if within_block(address, block: block)
+                return "A certificate on the way may not issue for an address the certificate names"
+            end
+        end
+    end
+    for mail in under.emails
+        if not issuer.permitted_emails.is_empty()
+            var inside = false
+            for base in issuer.permitted_emails
+                if within_email(mail, base: base)
+                    inside = true
+                end
+            end
+            if not inside
+                return "A certificate on the way may not issue for the e-mail address {shown(mail)}"
+            end
+        end
+        for base in issuer.excluded_emails
+            if within_email(mail, base: base)
+                return "A certificate on the way may not issue for the e-mail address {shown(mail)}"
+            end
+        end
+    end
+    for subject in under.directories
+        if not issuer.permitted_directories.is_empty()
+            var inside = false
+            for base in issuer.permitted_directories
+                if within_directory(subject, base: base)
+                    inside = true
+                end
+            end
+            if not inside
+                return "A certificate on the way may not issue for the subject of a certificate under it"
+            end
+        end
+        for base in issuer.excluded_directories
+            if within_directory(subject, base: base)
+                return "A certificate on the way may not issue for the subject of a certificate under it"
+            end
+        end
+    end
+    return ""
+end
+
+// True if the e-mail address `mail` is within `base` of name constraints (RFC 5280, 4.2.1.10): a whole
+// mailbox (`a@example.com`), every mailbox on a host (`example.com`), or on every host in a domain
+// (`.example.com`). Both are in lower case. Upper and lower case in the part before the `@` are
+// counted the same, which is stricter, not looser.
+function within_email(mail: Text, base: Text) returns Boolean
+    example within_email("a@example.com", base: "example.com")
+    example within_email("a@mail.example.com", base: ".example.com")
+    example not within_email("a@example.com", base: ".example.com")
+    example within_email("a@example.com", base: "a@example.com")
+    example not within_email("b@example.com", base: "a@example.com")
+    example not within_email("a@badexample.com", base: "example.com")
+
+    if base.contains("@")
+        return mail == base
+    end
+    const halves = mail.split("@")
+    if halves.length() < 2
+        return false
+    end
+    const host = halves[halves.length() - 1]
+    if base.starts_with(".")
+        return host.ends_with(base)
+    end
+    return host == base
+end
+
+// The relative distinguished names of a name in a directory, each as its DER, or none if it is not one.
+function parts_of_name(name: Bytes) returns List<Bytes>
+    const top = der.read(name, at: 0) else return []
+    if top.tag != 0x30 or top.after != name.length()
+        return []
+    end
+    const parts = der.children(name, of: top) else return []
+    var out: List<Bytes> = []
+    for part in parts
+        out.add(der.whole(name, of: part))
+    end
+    return out
+end
+
+// True if the subject `name` is within `base`: its first parts are those of `base`, byte for byte. RFC
+// 5280 compares some strings with their case and spaces made alike; comparing the bytes refuses such a
+// subject instead, which is stricter, not looser. A subject that is empty names nobody, and is within
+// every base.
+function within_directory(name: Bytes, base: Bytes) returns Boolean
+    const parts = parts_of_name(name)
+    const starts = parts_of_name(base)
+    if parts.is_empty()
+        return true
+    end
+    if starts.length() > parts.length()
+        return false
+    end
+    for index in range(0, to: starts.length() - 1)
+        if parts[index] != starts[index]
+            return false
+        end
+    end
+    return true
+end
+
+// The e-mail addresses in the subject of a certificate (the attribute emailAddress), which name
+// constraints on e-mail apply to too, in lower case.
+function subject_emails(name: Bytes) returns List<Text>
+    var out: List<Text> = []
+    for part in parts_of_name(name)
+        for mail in emails_in_part(part)
+            out.add(mail.copy())
+        end
+    end
+    return out
+end
+
+// The emailAddress attributes of one relative distinguished name, as its DER.
+function emails_in_part(part: Bytes) returns List<Text>
+    var out: List<Text> = []
+    const set = der.read(part, at: 0) else return out
+    const attributes = der.children(part, of: set) else return out
+    for attribute in attributes
+        const pair = der.children(part, of: attribute) else return out
+        if pair.length() == 2
+            const oid = oid_of(part, of: pair[0]) else return out
+            if oid == "2a864886f70d010901"  // emailAddress
+                const mail = der.content(part, of: pair[1]).to_text() else return out
+                out.add(mail.to_lower())
+            end
+        end
+    end
+    return out
+end
+
+// What a certificate adds to the names that the limits of the authorities above it apply to. The
+// subject of an authority that issued itself (a new key of the same authority) is left out, as RFC
+// 5280 says, unless it is the server's own.
+function add_under(change under: Under, certificate: Certificate, own: Boolean)
+    for name in certificate.names
+        under.names.add(name.copy())
+    end
+    for address in certificate.addresses
+        under.addresses.add(address.copy())
+    end
+    for mail in certificate.emails
+        under.emails.add(mail.copy())
+    end
+    if own or certificate.subject != certificate.issuer
+        under.directories.add(certificate.subject.copy())
+        for mail in subject_emails(certificate.subject)
+            under.emails.add(mail.copy())
+        end
+    end
+end
+
+// True if the name in a certificate, which may begin with *. for one label, matches `host`.
+function name_matches(pattern: Text, host: Text) returns Boolean
+    if not pattern.starts_with("*.")
+        return pattern == host
+    end
+    const rest = pattern.slice(1, length: pattern.length() - 1)  // ".example.com"
+    if not host.ends_with(rest) or rest.split(".").length() < 3
+        return false  // a wildcard needs two labels after it: not *.com
+    end
+    const label = host.slice(0, length: host.length() - rest.length())
+    return not label.is_empty() and not label.contains(".")
+end
+
+// The bytes of an IPv4 or IPv6 address, or empty when `host` is not one. An IPv4 address is four
+// numbers as they are usually written, and nothing else: `192.0.2.010` is not one here, since the
+// system reads a number with a zero in front as octal, and would connect to another address than the
+// one a certificate is then asked about.
+public function address_bytes(host: Text) returns Bytes
+    example address_bytes("192.0.2.7") == [192, 0, 2, 7]
+    example address_bytes("192.0.2.010") == []
+    example address_bytes("192.0.2. 7") == []
+    example address_bytes("192.0.2.256") == []
+    example address_bytes("example.com") == []
+
+    const parts = host.split(".")
+    if parts.length() == 4 and not host.contains(":")
+        var out: Bytes = []
+        for part in parts
+            if part.is_empty() or part.length() > 3 or (part.length() > 1 and part.starts_with("0"))
+                return []
+            end
+            var number = 0
+            for byte in part.to_bytes()
+                if byte < 0x30 or byte > 0x39
+                    return []
+                end
+                number = number * 10 + byte.to_integer() - 48
+            end
+            if number > 255
+                return []
+            end
+            out.add(number.to_byte() else 0)
+        end
+        return out
+    end
+    if not host.contains(":")
+        return []
+    end
+    // IPv6: groups of hex digits, with at most one :: for the zeros left out.
+    var halves = [host.copy()]
+    if host.contains("::")
+        const at = host.index_of("::") else return []
+        halves = [host.slice(0, length: at), host.slice(at + 2, length: host.length() - at - 2)]
+        if halves[1].contains("::")
+            return []
+        end
+    end
+    var groups: List<List<Integer>> = []
+    for half in halves
+        var numbers: List<Integer> = []
+        if not half.is_empty()
+            for group in half.split(":")
+                if group.is_empty() or group.length() > 4
+                    return []
+                end
+                var value = 0
+                for character in group.to_lower().characters()
+                    const digit = "0123456789abcdef".index_of(character) else return []
+                    value = value * 16 + digit
+                end
+                numbers.add(value)
+            end
+        end
+        groups.add(move numbers)
+    end
+    var all: List<Integer> = groups[0].copy()
+    if groups.length() == 2
+        if groups[0].length() + groups[1].length() > 7
+            return []
+        end
+        while all.length() + groups[1].length() < 8
+            all.add(0)
+        end
+        for value in groups[1]
+            all.add(value)
+        end
+    end
+    if all.length() != 8
+        return []
+    end
+    var out: Bytes = []
+    for value in all
+        out.add(value.shifted_right(8).to_byte() else 0)
+        out.add(value.bit_and(0xFF).to_byte() else 0)
+    end
+    return out
+end
+
+// Checks that `chain`, the certificates a server sent in DER (its own first, then those that issued
+// it), proves that it is `host`, up to one of `roots`, at the time `now` in seconds since 1970. Fails
+// with what is wrong.
+public function check(chain: List<Bytes>, roots: List<Certificate>, host: Text, now: Integer) fails CertificateError
+    if chain.is_empty()
+        fail CertificateError(message: "The server sent no certificate")
+    end
+    const leaf = try parse(chain[0])
+    var others: List<Certificate> = []
+    for data in chain.slice(1, length: chain.length() - 1)
+        const certificate = parse(data) else
+            continue
+        end
+        others.add(certificate.copy())
+    end
+    // The server's own certificate: its name, and that it is for servers.
+    const name = host.to_lower()
+    const address = address_bytes(name)
+    var matched = false
+    if address.is_empty()
+        for pattern in leaf.names
+            if name_matches(pattern, host: name)
+                matched = true
+            end
+        end
+    else
+        for listed in leaf.addresses
+            if listed == address
+                matched = true
+            end
+        end
+    end
+    if not matched
+        // The names are shown as plain characters, and a few of them: the other side wrote them.
+        var listed: List<Text> = []
+        for pattern in leaf.names
+            if listed.length() < 5
+                listed.add(shown(pattern))
+            end
+        end
+        var more = ""
+        if leaf.names.length() > 5
+            more = ", and {leaf.names.length() - 5} more"
+        end
+        fail CertificateError(message: "The certificate is not for {shown(host)}: it is for {listed.join(", ")}{more}")
+    end
+    if not leaf.for_servers
+        fail CertificateError(message: "The certificate is not one for servers")
+    end
+    if leaf.key_usage >= 0 and leaf.key_usage.bit_and(0x80) == 0  // digitalSignature
+        fail CertificateError(message: "The certificate has a key that may not sign, and a server proves itself by signing")
+    end
+    try in_time(leaf, now: now)
+    var search = Search(checks: 0)
+    var under = Under(names: [], addresses: [], emails: [], directories: [])
+    add_under(change under, certificate: leaf, own: true)
+    try path_from(leaf, others: others, roots: roots, now: now, below: 0, used: [], on_path: [who(leaf)], under: under, search: change search)
+end
+
+// How much a search for a path has cost so far.
+record Search
+    checks: Integer  // signatures that were checked
+end
+
+// How many signatures are checked for one chain at most. A chain as servers send them needs two or
+// three; the certificates come from someone who has proved nothing yet, and without a limit a few of
+// them with one name and one key make the search take hours.
+function most_checks() returns Integer
+    return 100
+end
+
+// Who a certificate is, for a path: its subject and its key. Two certificates of one subject and key
+// are the same step on a path, whatever else differs.
+function who(certificate: Certificate) returns Bytes
+    var out = certificate.subject.copy()
+    out.add_all(certificate.key.kind.to_bytes())
+    out.add_all(certificate.key.modulus)
+    out.add_all(certificate.key.exponent)
+    out.add_all(certificate.key.point)
+    return out
+end
+
+function in_time(certificate: Certificate, now: Integer) fails CertificateError
+    if now < certificate.not_before
+        fail CertificateError(message: "A certificate on the way is not valid yet")
+    end
+    if now > certificate.not_after
+        fail CertificateError(message: "A certificate on the way has expired")
+    end
+end
+
+// Checks that `issuer` may have issued `certificate`, which has `below` authorities under it on the
+// path to the server's: names, signature, and what the issuer may do. `under` has the names of every
+// certificate under the issuer on the path, which its limits apply to. `trusted` says that the
+// issuer is one of the roots, whose purpose is not asked about: whoever trusts it has decided that.
+function issued_by(certificate: Certificate, issuer: Certificate, below: Integer, under: Under, trusted: Boolean, change search: Search) returns Text
+    if issuer.subject != certificate.issuer
+        return "names"
+    end
+    if not issuer.is_authority
+        return "A certificate on the way was issued by one that may not issue others"
+    end
+    if issuer.key_usage >= 0 and issuer.key_usage.bit_and(0x04) == 0  // keyCertSign
+        return "A certificate on the way was issued by one whose key may not sign certificates"
+    end
+    if issuer.path_length >= 0 and below > issuer.path_length
+        return "A certificate on the way has more authorities under it than it allows"
+    end
+    if not trusted and not issuer.for_servers
+        return "A certificate on the way is for something other than servers"
+    end
+    const limit = limited(issuer, under: under)
+    if not limit.is_empty()
+        return limit
+    end
+    if search.checks >= most_checks()
+        return too_many()
+    end
+    search.checks = search.checks + 1
+    if not signature_holds(issuer.key, algorithm: certificate.algorithm, signed: certificate.signed, signature: certificate.signature)
+        return "A signature on the way does not hold, or is made with an algorithm that is not checked ({certificate.algorithm})"
+    end
+    return ""
+end
+
+function too_many() returns Text
+    return "The other side sent certificates that take more than {most_checks()} signatures to check, which no honest chain needs"
+end
+
+// Finds a path from `certificate` up to one of `roots`, through `others`. `below` is how many authorities
+// are under `certificate`; `used` is the places in `others` already on the path, and `on_path` who is
+// on it (`who`), so that no loop is followed and nobody is on a path twice. `under` has the names of the
+// certificates on the path so far. Fails with the first reason found when there is no path.
+function path_from(certificate: Certificate, others: List<Certificate>, roots: List<Certificate>, now: Integer, below: Integer, used: List<Integer>, on_path: List<Bytes>, under: Under, change search: Search) fails CertificateError
+    if below > 8
+        fail CertificateError(message: "The chain of certificates is too long")
+    end
+    var reason = ""
+    for root in roots
+        const why = issued_by(certificate, issuer: root, below: below, under: under, trusted: true, search: change search)
+        if why.is_empty()
+            in_time(root, now: now) else
+                reason = error.message.copy()
+                continue
+            end
+            return
+        else if why != "names" and reason.is_empty()
+            reason = why.copy()
+        end
+    end
+    for place in range(0, to: others.length() - 1)
+        if search.checks >= most_checks()
+            fail CertificateError(message: too_many())
+        end
+        const issuer = others[place]
+        if used.contains(place) or on_path.contains(who(issuer))
+            continue
+        end
+        const why = issued_by(certificate, issuer: issuer, below: below, under: under, trusted: false, search: change search)
+        if why.is_empty()
+            in_time(issuer, now: now) else
+                reason = error.message.copy()
+                continue
+            end
+            var deeper = used.copy()
+            deeper.add(place)
+            var above = on_path.copy()
+            above.add(who(issuer))
+            var all = under.copy()
+            add_under(change all, certificate: issuer, own: false)
+            path_from(issuer, others: others, roots: roots, now: now, below: below + 1, used: deeper, on_path: above, under: all, search: change search) else
+                if reason.is_empty() or error.message == too_many()
+                    reason = error.message.copy()
+                end
+                continue
+            end
+            return
+        else if why != "names" and reason.is_empty()
+            reason = why.copy()
+        end
+    end
+    if search.checks >= most_checks()
+        reason = too_many()
+    else if reason.is_empty()
+        reason = "The certificate is not issued by one that is trusted"
+    end
+    fail CertificateError(message: reason.copy())
+end

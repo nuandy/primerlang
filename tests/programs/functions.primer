@@ -1,0 +1,46 @@
+// Passing functions as values.
+module functions
+
+import primer.console
+
+record Person
+    name: Text
+    age: Integer
+end
+
+function is_adult(person: Person) returns Boolean
+    return person.age >= 18
+end
+
+function name_of(person: Person) returns Text
+    return person.name.copy()
+end
+
+function age_of(person: Person) returns Integer
+    return person.age
+end
+
+function double(n: Integer) returns Integer
+    return n * 2
+end
+
+function apply_twice(step: function(Integer) returns Integer, to: Integer) returns Integer
+    return step(step(to))
+end
+
+function shout(word: Text) returns Text
+    return word.to_upper() + "!"
+end
+
+function main()
+    uses console
+
+    const people = [Person(name: "Cy", age: 40), Person(name: "Ann", age: 12),
+        Person(name: "Bo", age: 40), Person(name: "Di", age: 7)]
+    console.print("{people.filter(is_adult).map(name_of)} {people.map(age_of)}")
+    console.print("{people.sort_by(age_of).map(name_of)} {people.sort_by(name_of).map(name_of)}")
+    console.print("{[5, 3, 9, 1, 3].sort()} {["pear", "fig", "apple"].sort()} {[3, 1, 2].map(double)}")
+    console.print("{apply_twice(double, to: 5)} {["a", "b"].map(shout)}")
+    const pick = double
+    console.print("{pick(21)}")
+end

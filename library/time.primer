@@ -1,0 +1,510 @@
+// Dates and times of day: a moment as a calendar and a clock show it, and as text.
+//
+//     import primer.clock
+//     import primer.time
+//
+//     const now = time.from_seconds(clock.now())
+//     console.print(now.to_text())                 // 2026-12-03T21:30:00Z
+//
+// Nothing here touches the outside world. The time itself comes from `clock.now()`.
+module time
+
+// A moment as a calendar and a clock show it, somewhere in the world.
+public record Moment
+    year: Integer
+    month: Integer   // 1 for January, to 12
+    day: Integer     // 1 to 31
+    hour: Integer    // 0 to 23
+    minute: Integer  // 0 to 59
+    second: Integer  // 0 to 59
+    offset: Integer  // how many minutes this clock is ahead of UTC: 0 for UTC, 120 for +02:00, -300 for -05:00
+end
+
+public record TimeError
+    message: Text
+end
+
+// ----- whole-number division that rounds down, also below zero -----
+
+function floor_divide(number: Integer, by: Integer) returns Integer
+    example floor_divide(7, by: 2) == 3
+    example floor_divide(-7, by: 2) == -4
+    example floor_divide(-8, by: 2) == -4
+
+    const quotient = number.divided_by(by)
+    if number % by != 0 and number < 0
+        return quotient - 1
+    end
+    return quotient
+end
+
+function floor_rest(number: Integer, by: Integer) returns Integer
+    example floor_rest(7, by: 3) == 1
+    example floor_rest(-7, by: 3) == 2
+
+    return number - floor_divide(number, by: by) * by
+end
+
+// ----- the calendar -----
+
+public function is_leap_year(year: Integer) returns Boolean
+    example is_leap_year(2024)
+    example not is_leap_year(2023)
+    example not is_leap_year(1900)
+    example is_leap_year(2000)
+
+    return (year % 4 == 0 and year % 100 != 0) or year % 400 == 0
+end
+
+// How many days a month has. 0 for a month that is not 1 to 12.
+public function days_in_month(year: Integer, month: Integer) returns Integer
+    example days_in_month(2024, month: 2) == 29
+    example days_in_month(2023, month: 2) == 28
+    example days_in_month(2023, month: 12) == 31
+    example days_in_month(2023, month: 13) == 0
+
+    if month < 1 or month > 12
+        return 0
+    else if month == 2
+        if is_leap_year(year)
+            return 29
+        end
+        return 28
+    else if month == 4 or month == 6 or month == 9 or month == 11
+        return 30
+    end
+    return 31
+end
+
+// The number of days from 1 January 1970 to a date. Days before it are counted below zero.
+function days_to(year: Integer, month: Integer, day: Integer) returns Integer
+    example days_to(1970, month: 1, day: 1) == 0
+    example days_to(1970, month: 1, day: 2) == 1
+    example days_to(1969, month: 12, day: 31) == -1
+    example days_to(2000, month: 3, day: 1) == 11017
+    example days_to(2026, month: 12, day: 3) == 20790
+
+    // Years are counted from March, so that the day a leap year adds comes last.
+    var counted = year
+    if month <= 2
+        counted = year - 1
+    end
+    const era = floor_divide(counted, by: 400)
+    const year_of_era = counted - era * 400
+    var month_from_march = month - 3
+    if month <= 2
+        month_from_march = month + 9
+    end
+    const day_of_year = (153 * month_from_march + 2).divided_by(5) + day - 1
+    const day_of_era = year_of_era * 365 + year_of_era.divided_by(4) - year_of_era.divided_by(100) + day_of_year
+    return era * 146097 + day_of_era - 719468
+end
+
+// The moment that is this many seconds after the start of 1970, which is what `clock.now()` gives,
+// as a clock set to UTC shows it. Parts of a second are dropped.
+public function from_seconds(seconds: Float) returns Moment
+    example from_seconds(0.0).to_text() == "1970-01-01T00:00:00Z"
+    example from_seconds(1796333400.9).to_text() == "2026-12-03T21:30:00Z"
+    example from_seconds(-1.0).to_text() == "1969-12-31T23:59:59Z"
+    example from_seconds(951782400.0).to_text() == "2000-02-29T00:00:00Z"
+    example from_seconds(253402300799.0).to_text() == "9999-12-31T23:59:59Z"
+
+    return from_whole_seconds(seconds.floor().to_integer(), offset: 0)
+end
+
+// The moment a whole number of seconds after the start of 1970, on a clock that is `offset` minutes
+// ahead of UTC.
+function from_whole_seconds(seconds: Integer, offset: Integer) returns Moment
+    const shown = seconds + offset * 60
+    const days = floor_divide(shown, by: 86400)
+    const rest = floor_rest(shown, by: 86400)
+    const shifted = days + 719468
+    const era = floor_divide(shifted, by: 146097)
+    const day_of_era = shifted - era * 146097
+    const year_of_era = (day_of_era - day_of_era.divided_by(1460) + day_of_era.divided_by(36524) - day_of_era.divided_by(146096)).divided_by(365)
+    const day_of_year = day_of_era - (365 * year_of_era + year_of_era.divided_by(4) - year_of_era.divided_by(100))
+    const month_from_march = (5 * day_of_year + 2).divided_by(153)
+    const day = day_of_year - (153 * month_from_march + 2).divided_by(5) + 1
+    var month = month_from_march + 3
+    var year = year_of_era + era * 400
+    if month > 12
+        month = month - 12
+        year = year + 1
+    end
+    return Moment(year: year, month: month, day: day, hour: rest.divided_by(3600), minute: (rest % 3600).divided_by(60), second: rest % 60, offset: offset)
+end
+
+// How many whole seconds after the start of 1970 a moment is. A moment that no calendar has is
+// counted on from the last one that it has: 31 November is 1 December, and hour 24 is the next day.
+public function whole_seconds(self: Moment) returns Integer
+    example Moment(year: 2026, month: 12, day: 3, hour: 21, minute: 30, second: 0, offset: 0).whole_seconds() == 1796333400
+    example Moment(year: 2026, month: 12, day: 3, hour: 23, minute: 30, second: 0, offset: 120).whole_seconds() == 1796333400
+    example Moment(year: 1969, month: 12, day: 31, hour: 23, minute: 59, second: 59, offset: 0).whole_seconds() == -1
+
+    // Months outside 1 to 12 are counted into the year first.
+    const months = self.year * 12 + self.month - 1
+    const year = floor_divide(months, by: 12)
+    const month = floor_rest(months, by: 12) + 1
+    const days = days_to(year, month: month, day: 1) + self.day - 1
+    return days * 86400 + self.hour * 3600 + self.minute * 60 + self.second - self.offset * 60
+end
+
+// The same as a Float, to compare with `clock.now()`.
+public function to_seconds(self: Moment) returns Float
+    example Moment(year: 1970, month: 1, day: 2, hour: 0, minute: 0, second: 0, offset: 0).to_seconds() == 86400.0
+
+    return self.whole_seconds().to_float()
+end
+
+// True if a calendar and a clock can show this moment.
+public function is_real(self: Moment) returns Boolean
+    example Moment(year: 2024, month: 2, day: 29, hour: 0, minute: 0, second: 0, offset: 0).is_real()
+    example not Moment(year: 2023, month: 2, day: 29, hour: 0, minute: 0, second: 0, offset: 0).is_real()
+    example not Moment(year: 2023, month: 1, day: 1, hour: 24, minute: 0, second: 0, offset: 0).is_real()
+
+    return (self.day >= 1 and self.day <= days_in_month(self.year, month: self.month) and self.hour >= 0 and self.hour <= 23
+        and self.minute >= 0 and self.minute <= 59 and self.second >= 0 and self.second <= 59
+        and self.offset > -1440 and self.offset < 1440)
+end
+
+// The same moment a number of seconds later, or earlier for a number below zero, on the same clock.
+public function plus_seconds(self: Moment, seconds: Integer) returns Moment
+    example Moment(year: 2023, month: 12, day: 31, hour: 23, minute: 59, second: 30, offset: 0).plus_seconds(45).to_text() == "2024-01-01T00:00:15Z"
+    example Moment(year: 2024, month: 3, day: 1, hour: 0, minute: 0, second: 0, offset: 60).plus_seconds(-86400).to_text() == "2024-02-29T00:00:00+01:00"
+
+    return from_whole_seconds(self.whole_seconds() + seconds, offset: self.offset)
+end
+
+// The same moment on a clock that is `minutes` ahead of UTC.
+public function at_offset(self: Moment, minutes: Integer) returns Moment
+    example Moment(year: 2026, month: 12, day: 3, hour: 21, minute: 30, second: 0, offset: 0).at_offset(120).to_text() == "2026-12-03T23:30:00+02:00"
+    example Moment(year: 2026, month: 1, day: 1, hour: 2, minute: 0, second: 0, offset: 0).at_offset(-300).to_text() == "2025-12-31T21:00:00-05:00"
+
+    return from_whole_seconds(self.whole_seconds(), offset: minutes)
+end
+
+// How many seconds after `earlier` this moment is. Below zero if it is before it.
+public function seconds_since(self: Moment, earlier: Moment) returns Integer
+    example Moment(year: 2024, month: 3, day: 1, hour: 0, minute: 0, second: 0, offset: 0).seconds_since(Moment(year: 2024, month: 2, day: 28, hour: 0, minute: 0, second: 0, offset: 0)) == 172800
+
+    return self.whole_seconds() - earlier.whole_seconds()
+end
+
+// The day of the week: 1 for Monday, to 7 for Sunday.
+public function weekday(self: Moment) returns Integer
+    example Moment(year: 1970, month: 1, day: 1, hour: 0, minute: 0, second: 0, offset: 0).weekday() == 4
+    example Moment(year: 2026, month: 12, day: 3, hour: 0, minute: 0, second: 0, offset: 0).weekday() == 4
+    example Moment(year: 2024, month: 2, day: 29, hour: 0, minute: 0, second: 0, offset: 0).weekday() == 4
+    example Moment(year: 2026, month: 12, day: 6, hour: 0, minute: 0, second: 0, offset: 0).weekday() == 7
+    example Moment(year: 1969, month: 12, day: 29, hour: 0, minute: 0, second: 0, offset: 0).weekday() == 1
+
+    const days = days_to(self.year, month: self.month, day: self.day)
+    return floor_rest(days + 3, by: 7) + 1  // 1 January 1970 was a Thursday
+end
+
+public function weekday_name(self: Moment) returns Text
+    example Moment(year: 2026, month: 12, day: 3, hour: 0, minute: 0, second: 0, offset: 0).weekday_name() == "Thursday"
+
+    const names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    return names[self.weekday() - 1].copy()
+end
+
+// The name of the month, or "" for a month that is not 1 to 12.
+public function month_name(self: Moment) returns Text
+    example Moment(year: 2026, month: 12, day: 3, hour: 0, minute: 0, second: 0, offset: 0).month_name() == "December"
+
+    const names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    return (names.at(self.month - 1) else "").copy()
+end
+
+// ----- as text -----
+
+// A number with zeros before it, so that it has at least `width` digits.
+function digits(number: Integer, width: Integer) returns Text
+    example digits(7, width: 2) == "07"
+    example digits(2026, width: 4) == "2026"
+    example digits(0, width: 2) == "00"
+
+    var text = "{number.absolute()}"
+    while text.length() < width
+        text = "0" + text
+    end
+    if number < 0
+        return "-" + text
+    end
+    return text
+end
+
+// The offset of a clock as it is written after a time: Z, +02:00, -05:30.
+function offset_text(minutes: Integer) returns Text
+    example offset_text(0) == "Z"
+    example offset_text(120) == "+02:00"
+    example offset_text(-330) == "-05:30"
+
+    if minutes == 0
+        return "Z"
+    end
+    var sign = "+"
+    if minutes < 0
+        sign = "-"
+    end
+    const size = minutes.absolute()
+    return "{sign}{digits(size.divided_by(60), width: 2)}:{digits(size % 60, width: 2)}"
+end
+
+// The moment as RFC 3339 and ISO 8601 write it: 2026-12-03T21:30:00Z, or with +02:00 at the end
+// for a clock that is ahead of UTC.
+public function to_text(self: Moment) returns Text
+    example Moment(year: 2026, month: 12, day: 3, hour: 21, minute: 30, second: 5, offset: 0).to_text() == "2026-12-03T21:30:05Z"
+    example Moment(year: 987, month: 1, day: 2, hour: 3, minute: 4, second: 5, offset: -330).to_text() == "0987-01-02T03:04:05-05:30"
+
+    return "{digits(self.year, width: 4)}-{digits(self.month, width: 2)}-{digits(self.day, width: 2)}T{digits(self.hour, width: 2)}:{digits(self.minute, width: 2)}:{digits(self.second, width: 2)}{offset_text(self.offset)}"
+end
+
+// Only the date: 2026-12-03.
+public function date_text(self: Moment) returns Text
+    example Moment(year: 2026, month: 12, day: 3, hour: 21, minute: 30, second: 5, offset: 0).date_text() == "2026-12-03"
+
+    return "{digits(self.year, width: 4)}-{digits(self.month, width: 2)}-{digits(self.day, width: 2)}"
+end
+
+// The moment as HTTP writes it in a `date` header: Thu, 03 Dec 2026 21:30:00 GMT. Always in UTC.
+public function to_http_text(self: Moment) returns Text
+    example Moment(year: 2026, month: 12, day: 3, hour: 21, minute: 30, second: 0, offset: 0).to_http_text() == "Thu, 03 Dec 2026 21:30:00 GMT"
+    example Moment(year: 2026, month: 12, day: 4, hour: 0, minute: 30, second: 0, offset: 180).to_http_text() == "Thu, 03 Dec 2026 21:30:00 GMT"
+
+    const utc = self.at_offset(0)
+    return "{utc.weekday_name().slice(0, length: 3)}, {digits(utc.day, width: 2)} {utc.month_name().slice(0, length: 3)} {digits(utc.year, width: 4)} {digits(utc.hour, width: 2)}:{digits(utc.minute, width: 2)}:{digits(utc.second, width: 2)} GMT"
+end
+
+function compact_offset(minutes: Integer) returns Text
+    var sign = "+"
+    if minutes < 0
+        sign = "-"
+    end
+    const size = minutes.absolute()
+    return "{sign}{digits(size.divided_by(60), width: 2)}{digits(size % 60, width: 2)}"
+end
+
+// Writes the moment using a format string with `%` tokens:
+// `%Y` (2026), `%y` (26), `%m` (01-12), `%B` (December), `%b` (Dec), `%d` (01-31), `%e` (1-31),
+// `%A` (Thursday), `%a` (Thu), `%H` (00-23), `%I` (01-12), `%p` (AM/PM), `%M` (00-59),
+// `%S` (00-59), `%Z` (Z/+02:00), `%z` (+0000/+0200), `%%` (%).
+public function format(self: Moment, pattern: Text) returns Text
+    example Moment(year: 2026, month: 12, day: 3, hour: 21, minute: 5, second: 9, offset: 0).format("%Y-%m-%d %H:%M:%S") == "2026-12-03 21:05:09"
+    example Moment(year: 2026, month: 12, day: 3, hour: 21, minute: 5, second: 9, offset: 120).format("%a, %e %b %Y %I:%M %p %Z") == "Thu, 3 Dec 2026 09:05 PM +02:00"
+    example Moment(year: 2026, month: 1, day: 5, hour: 0, minute: 30, second: 0, offset: -300).format("%A, %B %d, %y (%I:%M %p %z) 100%%") == "Monday, January 05, 26 (12:30 AM -0500) 100%"
+
+    const chars = pattern.characters()
+    const n = chars.length()
+    var out: List<Text> = []
+    var i = 0
+    while i < n
+        if chars[i] == "%" and i + 1 < n
+            const code = chars[i + 1]
+            i = i + 2
+            if code == "Y"
+                out.add(digits(self.year, width: 4))
+            else if code == "y"
+                out.add(digits(floor_rest(self.year, by: 100), width: 2))
+            else if code == "m"
+                out.add(digits(self.month, width: 2))
+            else if code == "B"
+                out.add(self.month_name())
+            else if code == "b"
+                const mname = self.month_name()
+                if mname.length() >= 3
+                    out.add(mname.slice(0, length: 3))
+                else
+                    out.add(move mname)
+                end
+            else if code == "d"
+                out.add(digits(self.day, width: 2))
+            else if code == "e"
+                out.add("{self.day}")
+            else if code == "A"
+                out.add(self.weekday_name())
+            else if code == "a"
+                out.add(self.weekday_name().slice(0, length: 3))
+            else if code == "H"
+                out.add(digits(self.hour, width: 2))
+            else if code == "I"
+                var h12 = self.hour % 12
+                if h12 == 0
+                    h12 = 12
+                end
+                out.add(digits(h12, width: 2))
+            else if code == "p"
+                if self.hour < 12
+                    out.add("AM")
+                else
+                    out.add("PM")
+                end
+            else if code == "M"
+                out.add(digits(self.minute, width: 2))
+            else if code == "S"
+                out.add(digits(self.second, width: 2))
+            else if code == "Z"
+                out.add(offset_text(self.offset))
+            else if code == "z"
+                out.add(compact_offset(self.offset))
+            else if code == "%"
+                out.add("%")
+            else
+                out.add("%{code}")
+            end
+        else
+            out.add(chars[i].copy())
+            i = i + 1
+        end
+    end
+    return out.join("")
+end
+
+// The number written with exactly `count` digits at `start` in `text`, or -1 if something else is there.
+function number_at(text: Bytes, start: Integer, count: Integer) returns Integer
+    if start + count > text.length()
+        return -1
+    end
+    var number = 0
+    for place in range(start, to: start + count - 1)
+        const code = text[place].to_integer()
+        if code < 48 or code > 57
+            return -1
+        end
+        number = number * 10 + code - 48
+    end
+    return number
+end
+
+// Reads a moment written as RFC 3339 writes it: 2026-12-03T21:30:00Z, 2026-12-03T23:30:00+02:00,
+// or with parts of a second, which are dropped: 2026-12-03T21:30:00.25Z. A space may stand where
+// the T is. A date alone, 2026-12-03, is the start of that day in UTC.
+public function parse(text: Text) returns Moment fails TimeError
+    example (parse("2026-12-03T21:30:00Z") else from_seconds(0.0)).whole_seconds() == 1796333400
+    example (parse("2026-12-03T23:30:00+02:00") else from_seconds(0.0)).whole_seconds() == 1796333400
+    example (parse("2026-12-03 21:30:00.987654z") else from_seconds(0.0)).to_text() == "2026-12-03T21:30:00Z"
+    example (parse("2026-12-03") else from_seconds(0.0)).to_text() == "2026-12-03T00:00:00Z"
+    example (parse("2024-02-29T12:00:00-05:30") else from_seconds(0.0)).to_text() == "2024-02-29T12:00:00-05:30"
+    example trouble("2023-02-29T12:00:00Z") == "\"2023-02-29T12:00:00Z\" is not a moment: February 2023 has no day 29"
+    example trouble("2026-12-03T24:00:00Z") == "\"2026-12-03T24:00:00Z\" is not a moment: there is no time 24:00:00"
+    example trouble("2026-12-03T21:30:00") == "\"2026-12-03T21:30:00\" is not a moment: it must end with Z or with an offset such as +02:00"
+    example trouble("3 December 2026") == "\"3 December 2026\" is not a moment: it must begin with a date such as 2026-12-03"
+    example trouble("2026-12-03T21:30") == "\"2026-12-03T21:30\" is not a moment: after the date comes a time such as T21:30:00"
+    example trouble("2026-12-03T21:30:00+2") == "\"2026-12-03T21:30:00+2\" is not a moment: it must end with Z or with an offset such as +02:00"
+    example trouble("2026-12-03T21:30:00Zulu") == "\"2026-12-03T21:30:00Zulu\" is not a moment: it must end with Z or with an offset such as +02:00"
+    example trouble("2026-13-03") == "\"2026-13-03\" is not a moment: there is no month 13"
+
+    const data = text.to_bytes()
+    const year = number_at(data, start: 0, count: 4)
+    const month = number_at(data, start: 5, count: 2)
+    const day = number_at(data, start: 8, count: 2)
+    if year < 0 or month < 0 or day < 0 or data[4] != 45 or data[7] != 45
+        fail not_a_moment(text, why: "it must begin with a date such as 2026-12-03")
+    end
+    if month < 1 or month > 12
+        fail not_a_moment(text, why: "there is no month {month}")
+    end
+    var moment = Moment(year: year, month: month, day: day, hour: 0, minute: 0, second: 0, offset: 0)
+    if day < 1 or day > days_in_month(year, month: month)
+        fail not_a_moment(text, why: "{moment.month_name()} {year} has no day {day}")
+    end
+    if data.length() == 10
+        return moment
+    end
+    const hour = number_at(data, start: 11, count: 2)
+    const minute = number_at(data, start: 14, count: 2)
+    const second = number_at(data, start: 17, count: 2)
+    if (data[10] != 84 and data[10] != 116 and data[10] != 32) or hour < 0 or minute < 0 or second < 0 or data[13] != 58 or data[16] != 58
+        fail not_a_moment(text, why: "after the date comes a time such as T21:30:00")
+    end
+    if hour > 23 or minute > 59 or second > 59
+        fail not_a_moment(text, why: "there is no time {digits(hour, width: 2)}:{digits(minute, width: 2)}:{digits(second, width: 2)}")
+    end
+    moment.hour = hour
+    moment.minute = minute
+    moment.second = second
+    var place = 19
+    if place < data.length() and data[place] == 46  // parts of a second
+        place = place + 1
+        const first = place
+        while place < data.length() and data[place] >= 48 and data[place] <= 57
+            place = place + 1
+        end
+        if place == first
+            fail not_a_moment(text, why: "after the point come the parts of a second")
+        end
+    end
+    const ending = "it must end with Z or with an offset such as +02:00"
+    if place >= data.length()
+        fail not_a_moment(text, why: ending)
+    end
+    const mark = data[place]
+    if mark == 90 or mark == 122
+        if place + 1 != data.length()
+            fail not_a_moment(text, why: ending)
+        end
+        return moment
+    end
+    const ahead = number_at(data, start: place + 1, count: 2)
+    const ahead_minutes = number_at(data, start: place + 4, count: 2)
+    if (mark != 43 and mark != 45) or ahead < 0 or ahead_minutes < 0 or data[place + 3] != 58 or place + 6 != data.length() or ahead > 23 or ahead_minutes > 59
+        fail not_a_moment(text, why: ending)
+    end
+    moment.offset = ahead * 60 + ahead_minutes
+    if mark == 45
+        moment.offset = 0 - moment.offset
+    end
+    return moment
+end
+
+function not_a_moment(text: Text, why: Text) returns TimeError
+    return TimeError(message: "\"{text}\" is not a moment: {why}")
+end
+
+// The message of the failure that reading a text gives, or "" if it can be read. For examples.
+function trouble(text: Text) returns Text
+    const moment = parse(text) else return error.message.copy()
+    return ""
+end
+
+// How long a number of seconds is, as a person says it: 0.25 s, 42 s, 3 min 20 s, 2 h 5 min, 3 d 4 h.
+public function duration_text(seconds: Float) returns Text
+    example duration_text(0.25) == "0.25 s"
+    example duration_text(42.0) == "42 s"
+    example duration_text(200.0) == "3 min 20 s"
+    example duration_text(7500.0) == "2 h 5 min"
+    example duration_text(273600.0) == "3 d 4 h"
+    example duration_text(3600.0) == "1 h"
+    example duration_text(-90.0) == "-1 min 30 s"
+
+    if seconds < 0.0
+        return "-" + duration_text(0.0 - seconds)
+    end
+    if seconds < 10.0
+        const short = seconds.round(2)
+        if short == short.floor()
+            return "{short.to_integer()} s"
+        end
+        return "{short} s"
+    end
+    const whole = seconds.round(0).to_integer()
+    var large = whole.divided_by(86400)
+    var small = (whole % 86400).divided_by(3600)
+    var units = ["d", "h"]
+    if whole < 60
+        return "{whole} s"
+    else if whole < 3600
+        large = whole.divided_by(60)
+        small = whole % 60
+        units = ["min", "s"]
+    else if whole < 86400
+        large = whole.divided_by(3600)
+        small = (whole % 3600).divided_by(60)
+        units = ["h", "min"]
+    end
+    if small == 0
+        return "{large} {units[0]}"
+    end
+    return "{large} {units[0]} {small} {units[1]}"
+end

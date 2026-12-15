@@ -1,0 +1,146 @@
+// `primer.store`: keys and values in a file that survives a crash.
+// tests/cases/store.cases runs this program with the path of a file and then one command in each argument,
+// looks at the file it leaves, damages the file in every way a crash could, and runs it again.
+module store_program
+
+import primer.console
+import primer.environment
+import primer.files
+import primer.store
+
+function shown(move value: Text?) returns Text
+    const text = move value else return "nothing"
+    return "\"{text}\""
+end
+
+// The changes of `together:a=1,b=2,-c`: two keys are set and one is removed, in one step.
+function planned(written: Text) returns store.Changes
+    var changes = store.changes()
+    for one in written.split(",")
+        if one.starts_with("-")
+            changes.remove(one.slice(1, length: one.length() - 1))
+        else
+            const sign = one.index_of("=") else one.length()
+            changes.put(one.slice(0, length: sign), value: one.slice(sign + 1, length: one.length() - sign - 1))
+        end
+    end
+    return changes
+end
+
+function bytes_of(written: Text) returns Bytes
+    var data: Bytes = []
+    for number in written.split(",")
+        data.add((number.to_integer() else 0).to_byte() else 0)
+    end
+    return data
+end
+
+function run(change notes: store.Store, command: Text) fails store.StoreError
+    uses console, files
+    const parts = command.split(":")
+    const what = parts[0]
+    if what == "put"
+        try notes.put(parts[1], value: parts[2])
+    else if what == "raw"
+        try notes.put_bytes(parts[1], value: bytes_of(parts[2]))
+    else if what == "get"
+        console.print("{parts[1]}: {shown(try notes.get(parts[1]))}")
+    else if what == "bytes"
+        const value = (try notes.get_bytes(parts[1])) else
+            console.print("{parts[1]}: nothing")
+            return
+        end
+        console.print("{parts[1]}: {value}")
+    else if what == "remove"
+        try notes.remove(parts[1])
+    else if what == "together"
+        try notes.apply(planned(parts[1]))
+    else if what == "compact"
+        try notes.compact()
+    else if what == "keys"
+        console.print("{notes.count()} keys: {notes.keys().join(", ")}")
+    else if what == "has"
+        console.print("{parts[1]}: {notes.has(parts[1])}")
+    else if what == "info"
+        console.print("{notes.count()} keys, {notes.file_size()} bytes, {notes.wasted()} wasted")
+    else if what == "lose"
+        files.remove(notes.path) else console.print(error.message)
+    else if what == "open"
+        notes = try store.open(notes.path)
+    else
+        console.print("no such command: {command}")
+    end
+end
+
+// Sets one key after another until the program is stopped from outside.
+function fill(path: Text, count: Integer) fails store.StoreError
+    uses console, files
+    var notes = try store.open(path)
+    console.print("opened with {notes.count()} keys")
+    var number = notes.count()
+    while number < count
+        try notes.put("key {number}", value: "value {number} {"abcdefghij".slice(0, length: number % 10)}")
+        if number % 7 == 6
+            try notes.remove("key {number - 3}")
+        end
+        number = number + 1
+    end
+    console.print("filled")
+end
+
+function look(notes: store.Store, key: Text)
+    uses console, files
+    const found = notes.get(key) else
+        console.print("get {key}: {error.message}")
+        return
+    end
+    console.print("get {key}: {shown(move found)}")
+end
+
+// Two stores that are open for one file: the one that changes it second is told so.
+function two(path: Text) fails store.StoreError
+    uses console, files
+    var first = try store.open(path)
+    var second = try store.open(path)
+    try first.put("a", value: "from the first")
+    second.put("b", value: "from the second") else console.print("second: {error.message}")
+    second.put("b", value: "again") else console.print("second: {error.message}")
+    look(second, key: "a")
+    try first.put("c", value: "still the first")
+    console.print("first has {first.keys().join(", ")}")
+    var third = try store.open(path)
+    console.print("the file has {third.keys().join(", ")}")
+end
+
+// A function that may only touch one folder. The store it opens is held to that, all the way down.
+function kept_inside(path: Text) fails store.StoreError
+    uses console
+    uses files under "inside/"
+    var notes = try store.open(path)
+    try notes.put("a", value: "1")
+    console.print("{path}: {shown(try notes.get("a"))}")
+    try notes.compact()
+    console.print("{path}: compacted to {notes.file_size()} bytes")
+end
+
+function main()
+    uses console, environment, files
+    const arguments = environment.arguments()
+    if arguments[0] == "fill"
+        fill(arguments[1], count: arguments[2].to_integer() else 0) else console.print("failed: {error.message}")
+        return
+    else if arguments[0] == "two"
+        two(arguments[1]) else console.print("failed: {error.message}")
+        return
+    else if arguments[0] == "inside"
+        kept_inside(arguments[1]) else console.print("failed: {error.message}")
+        return
+    end
+    var notes = store.open(arguments[0]) else
+        console.print("failed: {error.message}")
+        return
+    end
+    for command in arguments.slice(1, length: arguments.length() - 1)
+        run(change notes, command: command) else console.print("failed: {error.message}")
+    end
+end

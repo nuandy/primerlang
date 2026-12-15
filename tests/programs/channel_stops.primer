@@ -1,0 +1,64 @@
+// The ways a channel stops a program. The argument says which one to try.
+module channel_stops
+
+import primer.console
+import primer.environment
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function put(numbers: Channel<Integer>) returns Integer
+    numbers.send(7)
+    return 7
+end
+
+function main()
+    uses console, environment
+    const which = environment.arguments().at(0) else "none"
+    const numbers = Channel<Integer>(capacity: 0)
+    var got: List<Integer> = []
+    if which == "alone"
+        console.print("waiting")
+        const never = numbers.receive() else -1
+        console.print("{never}")
+    end
+    if which == "receivers"
+        together
+            start take(numbers)
+            start take(numbers)
+            start take(numbers)
+            numbers.send(1)
+        end into got
+    end
+    if which == "both"
+        const other = Channel<Integer>(capacity: 1)
+        other.send(0)
+        together
+            start take(numbers)
+            start put(other)
+            start put(other)
+        end into got
+    end
+    if which == "closed"
+        numbers.close()
+        numbers.send(1)
+    end
+    if which == "twice"
+        numbers.close()
+        numbers.close()
+    end
+    if which == "waiting"
+        together
+            start put(numbers)
+            numbers.close()
+        end into got
+    end
+    if which == "negative"
+        const size = 0 - 3
+        const bad = Channel<Text>(capacity: size)
+        bad.close()
+    end
+    numbers.close()
+    console.print("{which}: {got} {numbers.receive() else -1}")
+end

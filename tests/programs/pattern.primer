@@ -1,0 +1,91 @@
+// `primer.pattern`: reading patterns and finding what fits them.
+// tests/cases/pattern.cases has files of patterns and texts and compares what this prints about each
+// pair with what a well-tried engine outside Primer said, which the cases keep. The arguments say what to print, and name the file.
+module pattern_program
+
+import primer.console
+import primer.environment
+import primer.files
+import primer.json
+import primer.pattern
+
+function as_list(texts: List<Text>) returns json.Value
+    var items: List<json.Value> = []
+    for text in texts
+        items.add(json.Value.text(value: text.copy()))
+    end
+    return json.Value.list(items: move items)
+end
+
+// One match: where it begins, what it took, and what each group took.
+function shown(found: pattern.Match) returns json.Value
+    var groups: List<json.Value> = []
+    for group in found.groups
+        if const part = group
+            groups.add(json.Value.text(value: part.copy()))
+        else
+            groups.add(json.Value.null)
+        end
+    end
+    var names: Map<Text, json.Value> = [:]
+    for name in found.named.keys()
+        names.set(name.copy(), value: json.Value.text(value: (found.named.get(name) else "").copy()))
+    end
+    return json.Value.list(items: [json.Value.integer(value: found.start), json.Value.text(value: found.text.copy()), json.Value.list(items: move groups), json.Value.object(fields: move names)])
+end
+
+// Everything the library says about one pattern and one text.
+function described(written: Text, text: Text) returns json.Value
+    var fields: Map<Text, json.Value> = [:]
+    const shape = pattern.read(written) else
+        fields.set("refused", value: json.Value.text(value: error.message.copy()))
+        return json.Value.object(fields: move fields)
+    end
+    fields.set("whole", value: json.Value.boolean(value: shape.matches(text)))
+    fields.set("some", value: json.Value.boolean(value: shape.is_in(text)))
+    if const first = shape.first_in(text)
+        fields.set("first", value: shown(first))
+    else
+        fields.set("first", value: json.Value.null)
+    end
+    var found: List<json.Value> = []
+    for one in shape.all_in(text)
+        found.add(shown(one))
+    end
+    fields.set("all", value: json.Value.list(items: move found))
+    fields.set("replaced", value: json.Value.text(value: shape.replace_in(text, with: "<>")))
+    fields.set("each", value: json.Value.text(value: shape.replace_each(text, using: function(part) "[{part.start}:{part.text}]")))
+    fields.set("pieces", value: as_list(shape.split(text)))
+    return json.Value.object(fields: move fields)
+end
+
+// Only how many parts fit, and whether the whole text does: for texts that are long.
+function counted(written: Text, text: Text) returns Text
+    const shape = pattern.read(written) else return error.message.copy()
+    return "{shape.all_in(text).length()} {shape.matches(text)} {shape.is_in(text)}"
+end
+
+function main()
+    uses console, environment, files
+    const arguments = environment.arguments()
+    const what = arguments.at(0) else "cases"
+    const name = arguments.at(1) else "cases.json"
+    const text = files.read(name) else
+        console.print(error.message)
+        return
+    end
+    // The file is a list of pairs: a pattern and a text.
+    const cases = json.parse(text) else
+        console.print(error.message)
+        return
+    end
+    for one in cases.items()
+        const written = one.item(0).as_text() else ""
+        const given = one.item(1).as_text() else ""
+        if what == "counts"
+            console.print(counted(written, text: given))
+        else
+            console.print(json.write(described(written, text: given)))
+        end
+    end
+end

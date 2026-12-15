@@ -1,0 +1,64 @@
+// Prints the tokens of a Primer file, one per line. tests/cases/syntax.cases
+// compares what it prints with the tokens that the cases keep.
+module show_tokens
+
+import primer.console
+import primer.environment
+import primer.files
+import lexer
+
+function kind_name(kind: lexer.Kind) returns Text
+    match kind
+        case name
+            return "name"
+        case keyword
+            return "keyword"
+        case operator
+            return "op"
+        case integer
+            return "integer"
+        case decimal
+            return "decimal"
+        case text
+            return "string"
+        case newline
+            return "newline"
+        case end_of_file
+            return "eof"
+        case comment
+            return "comment"
+    end
+end
+
+function quoted(text: Text) returns Text
+    return "{[text.copy()]}"
+end
+
+function main()
+    uses console, environment, files
+
+    const arguments = environment.arguments()
+    const path = arguments.first() else
+        console.print("Usage: show_tokens FILE")
+        return
+    end
+    const source = files.read(path) else
+        console.print(error.message)
+        return
+    end
+    const tokens = lexer.tokenize(source) else
+        console.print("error {error.line}:{error.column} {error.message}")
+        return
+    end
+    for token in tokens
+        var shown = "{token.line}:{token.column} {kind_name(token.kind)} {quoted(token.content)}"
+        for part in token.parts
+            if part.is_code
+                shown = shown + " code@{part.line}:{part.column}{quoted(part.content)}"
+            else
+                shown = shown + " text{quoted(part.content)}"
+            end
+        end
+        console.print(shown)
+    end
+end

@@ -1,0 +1,282 @@
+// A web server that does not depend on what it serves. `run` takes callers, each in a task of its own,
+// reads what each asks within a time limit, and gives it what an app's `answer` says, saying so on the
+// console. An app keeps something, such as notes: each caller's task is given a copy of it as it was
+// when the caller connected, and a change the answer makes comes back to `run` through a channel, so no
+// two tasks ever have the same value and nothing needs a lock. `notes.primer` is such an app.
+//
+// Run on its own, it serves a page that says it works:
+//
+//     ./primer run examples/web_server/server.primer 8080
+//
+// and open http://localhost:8080/ in a browser. A second argument says after how many callers to stop,
+// and a third how many seconds to wait for a caller's request.
+module server
+
+import primer.clock
+import primer.console
+import primer.environment
+import primer.http
+import primer.network
+import primer.pattern
+
+// ----- pages -----
+
+// What kind of content a file has, going by the end of its name.
+public function kind_of(name: Text) returns Text
+    example kind_of("/index.html") == "text/html; charset=utf-8"
+    example kind_of("/notes.tar.gz") == "application/octet-stream"
+
+    if name.ends_with(".html")
+        return "text/html; charset=utf-8"
+    else if name.ends_with(".css")
+        return "text/css; charset=utf-8"
+    else if name.ends_with(".js")
+        return "text/javascript; charset=utf-8"
+    else if name.ends_with(".txt")
+        return "text/plain; charset=utf-8"
+    else if name.ends_with(".png")
+        return "image/png"
+    end
+    return "application/octet-stream"
+end
+
+// True for a path that names a page: letters, digits, `-` and `_`, with single dots between them,
+// in folders of the same kind. A file whose name begins with a dot is not a page.
+public function names_a_page(path: Text) returns Boolean
+    example names_a_page("/index.html")
+    example names_a_page("/pictures/cat-1.png")
+    example not names_a_page("/.settings")
+    example not names_a_page("/a//b")
+    example not names_a_page("/../notes.primer")
+
+    const page_name = pattern.read('(?:/[\w-]+(?:\.[\w-]+)*)+') else return false
+    return page_name.matches(path)
+end
+
+// ----- one caller -----
+
+// What came from a caller.
+variant Asked
+    request(value: http.Request)
+    silence              // the caller closed the connection without asking
+    nonsense(why: Text)  // what the caller sent is not a request
+end
+
+function request_from(connection: network.Connection) returns Asked
+    const read = http.read_request(connection, limit: 100000) else return Asked.nonsense(why: error.message.copy())
+    const request = move read else return Asked.silence
+    return Asked.request(value: move request)
+end
+
+// What the caller asks, if it asks within `patience` seconds. A caller that sends nothing in that time is
+// told 408, and one that sends what is not a request is told 400. For those, and for a caller that left,
+// there is nothing for the app to answer.
+function request_of(connection: network.Connection, patience: Float) returns http.Request?
+    uses clock, console
+    var read: List<Asked> = []
+    together within patience
+        start request_from(connection)
+    end into read timeout
+        http.write_response(connection, response: http.reply(408, text: "No request came in {patience} seconds.")) else
+            console.print("gave up on a caller that sent nothing, and it had gone: {error.message}")
+            return nothing
+        end
+        console.print("gave up on a caller that sent nothing")
+        return nothing
+    end
+    match read[0]
+        case request(request)
+            return request.copy()
+        case silence
+            console.print("a caller left without asking")
+        case nonsense(why)
+            http.write_response(connection, response: http.reply(400, text: why)) else
+                console.print("not a request, and the caller had gone: {why}")
+                return nothing
+            end
+            console.print("not a request: {why}")
+    end
+    return nothing
+end
+
+// Writes the answer to a request, and says on the console what was asked and how it was answered.
+function respond(connection: network.Connection, request: http.Request, response: http.Response)
+    uses console
+    http.write_response(connection, response: response) else
+        console.print("{request.method} {request.target}: the caller left before the answer: {error.message}")
+        return
+    end
+    console.print("{request.method} {request.target}: {response.status}")
+end
+
+// For a request the program made a mistake with, as a `stopped` clause finds: the caller is given
+// `response`, which says so, and the console says where.
+function mistaken(connection: network.Connection, request: http.Request, response: http.Response, message: Text, line: Integer)
+    uses console
+    console.print("{request.method} {request.target}: 500, stopped: {message} (line {line})")
+    http.write_response(connection, response: response) else return
+end
+
+// ----- taking callers -----
+
+// No caller can be taken just now.
+record Busy
+    message: Text
+end
+
+// The next caller. Most often `accept` fails because the program has as many connections open as it may
+// have. That passes when some callers have been answered, so the console says so once (`full`
+// remembers), a moment goes by, and this fails with `Busy`: the loop that asks goes on.
+function next_caller(listener: network.Listener, change full: Boolean) returns network.Connection fails Busy
+    uses clock, console
+    const connection = listener.accept() else
+        if not full
+            console.print("{error.message}. The server goes on, and takes callers again when it can.")
+            full = true
+        end
+        clock.sleep(0.1)
+        fail Busy(message: error.message.copy())
+    end
+    full = false
+    return connection
+end
+
+// ----- an app on the server -----
+
+// What an app answers to one request, and a change to what it keeps, if the request made one.
+public record Reply<M>
+    response: http.Response
+    change: M?
+end
+
+// What the server did, when it stops taking callers: how many it served, and what the app keeps then.
+public record Served<S>
+    callers: Integer
+    state: S
+end
+
+function answered<S, M>(answer: function(http.Request, S) returns Reply<M>, request: http.Request, state: S) returns Reply<M>
+    uses what answer uses
+    return answer(request, state)
+end
+
+// One caller, from its first byte to the closing of the connection, which happens when this function
+// ends. It never fails: whatever goes wrong here is this caller's trouble and nobody else's. A mistake
+// the app makes with the request ends this caller's answer, and nobody else's: the answer is worked out
+// in a `together` block with a `stopped` clause, and the caller is given `mistake`.
+function serve<S, M>(move connection: network.Connection, state: S, answer: function(http.Request, S) returns Reply<M>, changes: Channel<M>, mistake: http.Response, patience: Float)
+    uses clock, console
+    uses what answer uses
+    const request = request_of(connection, patience: patience) else return
+    var replies: List<Reply<M>> = []
+    together
+        start answered(answer, request: request, state: state)
+    end into replies stopped
+        mistaken(connection, request: request, response: mistake, message: error.message, line: error.line)
+        return
+    end
+    // The change is sent before the answer, so that a caller sees it the next time it asks.
+    if const made = replies[0].change
+        changes.send(made.copy())
+    end
+    respond(connection, request: request, response: replies[0].response)
+end
+
+// Applies the changes that tasks have sent since the last time. It does not wait for more.
+function take_new<S, M>(changes: Channel<M>, change state: S, apply: function(S, M) returns S)
+    uses clock
+    var more = true
+    while more
+        select
+            case sent from changes
+                state = apply(state, sent)
+            case timeout after 0.0
+                more = false
+            else
+                more = false
+        end
+    end
+end
+
+// Takes callers until `callers` have been served (0: until the program is interrupted), each in a task of
+// its own, at most 200 at the same moment. What the app keeps belongs to this loop.
+function take_callers<S, M>(listener: network.Listener, callers: Integer, patience: Float, state: S, answer: function(http.Request, S) returns Reply<M>, apply: function(S, M) returns S, mistake: http.Response) returns Served<S>
+    uses clock, console
+    uses what answer uses
+    var now = state.copy()
+    // Room for the changes of a hundred callers at once. A task that finds it full waits for the next caller.
+    const changes = Channel<M>(capacity: 100)
+    var served = 0
+    var full = false  // true while callers cannot be taken
+    together at most 200
+        while callers == 0 or served < callers
+            const connection = next_caller(listener, full: change full) else
+                continue
+            end
+            take_new(changes, state: change now, apply: apply)
+            start serve(move connection, state: now.copy(), answer: answer, changes: changes, mistake: mistake, patience: patience)
+            served = served + 1
+        end
+    end
+    take_new(changes, state: change now, apply: apply)
+    return Served<S>(callers: served, state: move now)
+end
+
+// Serves an app on the port that the program's first argument says (8080 if none), until as many
+// callers as the second says have been served (until it is interrupted if none), waiting as many seconds
+// for each caller's request as the third says (5 if none). `state` is what the app keeps at first;
+// `answer` says what a request is answered with, `apply` puts a change into what the app keeps, and
+// `mistake` is what a caller is told when the app makes a mistake with its request. Gives back what the
+// server did, or nothing when it could not listen or was interrupted, which it says on the console.
+//
+// `run` uses whatever `answer` uses, which whoever calls `run` declares, with its own scope: the notes
+// app's `answer_to` reads files under `public/`, so its `main` says so, and nothing in the server can
+// read anything else for it.
+public function run<S, M>(state: S, answer: function(http.Request, S) returns Reply<M>, apply: function(S, M) returns S, mistake: http.Response) returns Served<S>?
+    uses clock, console, environment, network
+    uses what answer uses
+    const arguments = environment.arguments()
+    const port = (arguments.at(0) else "8080").to_integer() else 8080
+    const callers = (arguments.at(1) else "0").to_integer() else 0  // 0: until the program is interrupted
+    const patience = (arguments.at(2) else "5").to_float() else 5.0
+    const listener = network.listen("localhost", port: port) else
+        console.print(error.message)
+        return nothing
+    end
+    console.print("Serving http://localhost:{listener.port()}/")
+
+    // Ctrl-C, or a signal to end from whoever runs the server, stops the loop and the callers' tasks, and
+    // the server says so instead of being cut off.
+    var results: List<Served<S>> = []
+    together
+        start take_callers(listener, callers: callers, patience: patience, state: state, answer: answer, apply: apply, mistake: mistake)
+    end into results interrupted
+        console.print("Interrupted: the server stopped taking callers.")
+        return nothing
+    end
+    return results.take_at(0)
+end
+
+// ----- on its own -----
+
+// The page that says the server works, and nothing else. It keeps nothing and changes nothing.
+function welcome(request: http.Request, kept: Integer) returns Reply<Integer>
+    if request.method != "GET"
+        return Reply<Integer>(response: http.reply(405, text: "Pages can only be read."), change: nothing)
+    else if request.path() != "/"
+        return Reply<Integer>(response: http.reply(404, text: "There is no page at {request.path()}."), change: nothing)
+    end
+    const page = "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Primer</title></head>\n<body>\n  <h1>It works</h1>\n  <p>This is a web server written in Primer. An app such as <code>notes.primer</code> puts its own pages here.</p>\n</body>\n</html>\n"
+    return Reply<Integer>(response: http.Response(status: 200, headers: ["content-type": kind_of("/index.html")], body: page.to_bytes()), change: nothing)
+end
+
+function unchanged(kept: Integer, change_made: Integer) returns Integer
+    return kept
+end
+
+function main()
+    uses clock, console, environment
+    uses network to "localhost"
+    const served = run(0, answer: welcome, apply: unchanged, mistake: http.reply(500, text: "The server made a mistake with this request.")) else return
+    console.print("Served {served.callers} callers.")
+end

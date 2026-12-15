@@ -1,0 +1,24 @@
+
+// ----- for the hooks of the tests (tests/hooks/build.sh), which add this to a copy of the platform -----
+
+function hook_rename(from: Text, to: Text) returns Integer
+    return memory.system_call(465, first: -2, second: path_bytes(from), third: -2, fourth: path_bytes(to), fifth: 0, sixth: 0)  // renameat
+end
+
+function hook_symlink(target: Text, at: Text) returns Integer
+    return memory.system_call(474, first: path_bytes(target), second: -2, third: path_bytes(at), fourth: 0, fifth: 0, sixth: 0)  // symlinkat
+end
+
+function hook_unlink(path: Text) returns Integer
+    return call(472, first: -2, second: path_bytes(path), third: 0)  // unlinkat
+end
+
+function hook_say(text: Text)
+    uses hardware
+    console_print_error(text)
+end
+
+function hook_variable(name: Text) returns Text
+    uses hardware
+    return variable(name) else ""
+end

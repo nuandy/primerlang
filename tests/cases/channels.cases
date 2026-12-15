@@ -1,0 +1,2568 @@
+=== channel: a channel cannot be copied compared or shown
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const numbers = Channel<Integer>(capacity: 1)
+ const other = numbers.copy()
+end
+--- check
+--- problems
+main.primer:53:24 A channel cannot be copied. Every task that uses it uses the same channel: lend it to them, or give it away with `move`.
+=== channel: a channel cannot be copied compared or shown (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const numbers = Channel<Integer>(capacity: 1)
+ if numbers == numbers
+   numbers.close()
+ end
+end
+--- check
+--- problems
+main.primer:53:13 Channels cannot be compared with `==`.
+=== channel: a channel cannot be copied compared or shown (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ uses console
+ const numbers = Channel<Integer>(capacity: 1)
+ console.print("{numbers}")
+end
+--- check
+--- problems
+main.primer:54:18 A channel cannot be placed in text. Receive a value from it, and show that.
+=== channel: a channel declared with const can be used
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ uses console
+ const numbers = Channel<Integer>(capacity: 2)
+ numbers.send(1)
+ numbers.close()
+ console.print("{numbers.receive() else 0}")
+end
+--- run
+--- prints
+1
+=== channel: a channel given to a task belongs to it
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ uses console
+ const numbers = Channel<Integer>(capacity: 1)
+ var got: List<Integer> = []
+ together
+   start keep(move numbers)
+ end into got
+ console.print("{got}")
+end
+--- run
+--- prints
+[5]
+=== channel: a channel is held by a variable or a parameter
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Holder
+ inside: Channel<Integer>
+end
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ return
+end
+--- check
+=== channel: a channel is held by a variable or a parameter (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ var all: List<Channel<Integer>> = []
+end
+--- check
+=== channel: a channel is held by a variable or a parameter (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const numbers = Channel<Integer>(capacity: 1)
+ const all = [move numbers]
+end
+--- check
+=== channel: a channel is held by a variable or a parameter (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const maybe: Channel<Integer>? = nothing
+end
+--- check
+=== channel: a channel is held by a variable or a parameter (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const again = same(Channel<Text>(capacity: 1))
+end
+--- check
+--- problems
+main.primer:52:16 `same` is written for any type `T`, and a function like that may copy its values. A channel cannot be copied, so `T` cannot be Channel<Text>.
+=== channel: a failure stops tasks that wait for a channel
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ uses console
+ const never = Channel<Integer>(capacity: 0)
+ var got: List<Integer> = []
+ together
+   start wait_for(never)
+   start wait_for(never)
+   start give_up(3)
+ end into got else
+   console.print("failed at {error.at}, got {got}")
+   return
+ end
+end
+--- run
+--- prints
+failed at 3, got []
+=== channel: a lent channel is not changed by using it
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const numbers = Channel<Integer>(capacity: 0)
+ var sums: List<Integer> = []
+ together
+   start total(numbers)
+   numbers.send(1)
+   numbers.close()
+ end into sums
+end
+--- check
+=== channel: a lent channel is not changed by using it (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const numbers = Channel<Integer>(capacity: 0)
+ var sums: List<Integer> = []
+ together
+   start total(numbers)
+   start keep(move numbers)
+ end into sums
+end
+--- check
+--- problems
+main.primer:56:15 `numbers` is lent to a task started on line 55, so it cannot be given away until the `together` block ends.
+=== channel: a new channel says what it carries and how many
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const jobs = Channel<Job>(capacity: 10)
+ jobs.close()
+end
+--- check
+=== channel: a new channel says what it carries and how many (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const jobs = Channel(capacity: 10)
+end
+--- check
+--- problems
+main.primer:52:15 A new channel names what it carries, as in `Channel<Text>(capacity: 0)`.
+=== channel: a new channel says what it carries and how many (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const jobs = Channel<Job>(10)
+end
+--- check
+--- problems
+main.primer:52:15 A new channel says how many values can wait in it, as in `Channel<Text>(capacity: 10)`. With `capacity: 0`, `send` waits until the value is received.
+=== channel: a new channel says what it carries and how many (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const jobs = Channel<Job>()
+end
+--- check
+--- problems
+main.primer:52:15 A new channel says how many values can wait in it, as in `Channel<Text>(capacity: 10)`. With `capacity: 0`, `send` waits until the value is received.
+=== channel: a new channel says what it carries and how many (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const jobs = Channel<Job>(capacity: "ten")
+end
+--- check
+--- problems
+main.primer:52:38 `capacity` is an Integer, but this is Text.
+=== channel: a new channel says what it carries and how many (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const jobs: Channel = Channel<Job>(capacity: 1)
+end
+--- check
+--- problems
+main.primer:52:14 A channel type names what it carries, for example `Channel<Text>`.
+=== channel: a program in which every task waits is stopped
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const numbers = Channel<Integer>(capacity: 0)
+ const n = numbers.receive() else 0
+end
+--- run
+--- stops 53
+Every task is waiting, so the program cannot go on.\n    line 53 is waiting to receive from a channel
+=== channel: a program in which every task waits is stopped (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const numbers = Channel<Integer>(capacity: 1)
+ numbers.send(1)
+ var got: List<Integer> = []
+ together
+   start take(numbers)
+   numbers.send(2)
+   numbers.send(3)
+   numbers.send(4)
+ end into got
+end
+--- run
+--- stops 58
+Every task is waiting, so the program cannot go on.\n    line 58 is waiting to send to a channel
+=== channel: a program in which every task waits is stopped (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const numbers = Channel<Integer>(capacity: 0)
+ var got: List<Integer> = []
+ together
+   start take(numbers)
+   start take(numbers)
+   start take(numbers)
+   numbers.send(2)
+ end into got
+end
+--- run
+--- stops 36
+Every task is waiting, so the program cannot go on.\n    line 36 is waiting to receive from a channel (2 tasks)
+=== channel: a task sends and another receives
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ uses console
+ const numbers = Channel<Integer>(capacity: 0)
+ var sums: List<Integer> = []
+ together
+   start total(numbers)
+   start total(numbers)
+   produce(100, numbers: numbers)
+ end into sums
+ console.print("{sums[0] + sums[1]}")
+end
+--- run
+--- prints
+5050
+=== channel: a task sends and another receives (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ uses console
+ const numbers = Channel<Integer>(capacity: 1)
+ var sums: List<Integer> = []
+ together
+   start total(numbers)
+   start total(numbers)
+   produce(100, numbers: numbers)
+ end into sums
+ console.print("{sums[0] + sums[1]}")
+end
+--- run
+--- prints
+5050
+=== channel: a task sends and another receives (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ uses console
+ const numbers = Channel<Integer>(capacity: 100)
+ var sums: List<Integer> = []
+ together
+   start total(numbers)
+   start total(numbers)
+   produce(100, numbers: numbers)
+ end into sums
+ console.print("{sums[0] + sums[1]}")
+end
+--- run
+--- prints
+5050
+=== channel: each received value belongs to the loop
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ uses console
+ const jobs = Channel<Job>(capacity: 2)
+ jobs.send(Job(id: 1, words: ["a"]))
+ jobs.send(Job(id: 2, words: []))
+ jobs.close()
+ var kept: List<Job> = []
+ for job in jobs
+   kept.add(move job)
+ end
+ console.print("{kept.length()} {kept[0].words}")
+end
+--- run
+--- prints
+2 ["a"]
+=== channel: receive may give nothing
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ uses console
+ const numbers = Channel<Integer>(capacity: 1)
+ console.print("{numbers.receive() + 1}")
+end
+--- check
+--- problems
+main.primer:54:36 `+` needs both sides to be the same type, but these are Integer? and Integer.
+=== channel: receive may give nothing (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ uses console
+ const numbers = Channel<Integer>(capacity: 1)
+ if const n = numbers.receive()
+   console.print("{n}")
+ end
+end
+--- check
+=== channel: send takes ownership
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const jobs = Channel<Job>(capacity: 1)
+ const job = Job(id: 1, words: [])
+ jobs.send(job)
+end
+--- check
+--- problems
+main.primer:54:12 This would give `job` away. Write `move job` to hand it over, or `job.copy()` to keep it.
+=== channel: send takes ownership (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ uses console
+ const jobs = Channel<Job>(capacity: 1)
+ const job = Job(id: 1, words: [])
+ jobs.send(move job)
+ console.print("{job.id}")
+end
+--- check
+--- problems
+main.primer:56:22 `job` was given away on line 55, so it can no longer be used here.
+=== channel: send takes ownership (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const jobs = Channel<Job>(capacity: 1)
+ jobs.send("text")
+end
+--- check
+--- problems
+main.primer:53:12 `send` expects Job for `value`, but this is Text.
+=== channel: sending to a closed channel stops the program
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const numbers = Channel<Integer>(capacity: 1)
+ numbers.close()
+ numbers.send(1)
+end
+--- run
+--- stops 54
+Cannot send to a channel that is closed.
+=== channel: sending to a closed channel stops the program (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const numbers = Channel<Integer>(capacity: 1)
+ numbers.close()
+ numbers.close()
+end
+--- run
+--- stops 54
+This channel is already closed.
+=== channel: sending to a closed channel stops the program (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const size = 0 - 1
+ const numbers = Channel<Integer>(capacity: size)
+end
+--- run
+--- stops 53
+A channel cannot have a capacity of -1.
+=== channel: values arrive in the order they were sent
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ uses console
+ const numbers = Channel<Integer>(capacity: 3)
+ numbers.send(3)
+ numbers.send(1)
+ numbers.send(2)
+ numbers.close()
+ var seen: List<Integer> = []
+ for n in numbers
+   seen.add(n)
+ end
+ console.print("{seen} {numbers.receive() else -1}")
+end
+--- run
+--- prints
+[3, 1, 2] -1
+=== channel: what a channel can carry
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const maybe = Channel<Integer?>(capacity: 1)
+end
+--- check
+--- problems
+main.primer:52:24 A channel cannot carry Integer?, because `receive` gives `nothing` once the channel is closed and empty. Carry a record or a variant that says what is absent.
+=== channel: what a channel can carry (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const inner = Channel<Channel<Integer>>(capacity: 1)
+end
+--- check
+=== channel: what a channel can carry (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function run(calls: Channel<function(Integer) returns Integer>)
+ return
+end
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ return
+end
+--- check
+--- problems
+main.primer:4:29 A channel cannot carry a function yet.
+=== channel: what a channel can carry (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Oops
+    at: Integer
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+
+function produce(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+function take(numbers: Channel<Integer>) returns Integer
+    return numbers.receive() else -1
+end
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Oops
+    return numbers.receive() else -1
+end
+
+function give_up(at: Integer) returns Integer fails Oops
+    fail Oops(at: at)
+end
+
+function keep(move numbers: Channel<Integer>) returns Integer
+    numbers.send(5)
+    return numbers.receive() else -1
+end
+function main()
+ const lists = Channel<List<Job>>(capacity: 1)
+ lists.close()
+end
+--- check
+=== channel: every task waiting is found when tasks run at the same time, as a program that is built runs them
+--- file main.primer
+module main
+
+import primer.console
+
+function ping(inbox: Channel<Integer>, outbox: Channel<Integer>) returns Integer
+    const got = inbox.receive() else 0
+    outbox.send(got)
+    return got
+end
+
+function main()
+    uses console
+    const a = Channel<Integer>(capacity: 0)
+    const b = Channel<Integer>(capacity: 0)
+    var done: List<Integer> = []
+    together
+        start ping(a, outbox: b)
+        start ping(b, outbox: a)
+    end into done
+    console.print("not reached")
+end
+--- file go.sh
+# Built natively where the compiler can make a program for this machine, and by way of C elsewhere.
+case "$(uname -s) $(uname -m)" in
+    "Darwin arm64") target="--target macos-arm64" ;;
+    "Linux aarch64") target="--target linux-arm64" ;;
+    *) target="" ;;
+esac
+"$1" build main.primer $target -o made > /dev/null || exit 1
+./made
+echo "status $?"
+--- start /bin/sh go.sh $PRIMER/primer
+--- prints
+status 2
+--- says
+The program stopped at line 6: Every task is waiting, so the program cannot go on.
+    line 6 is waiting to receive from a channel (2 tasks)
+=== channel: every task waiting, when tasks run at the same time, is taken by a `stopped` clause
+--- file main.primer
+module main
+
+import primer.console
+
+function ping(inbox: Channel<Integer>, outbox: Channel<Integer>) returns Integer
+    const got = inbox.receive() else 0
+    outbox.send(got)
+    return got
+end
+
+function main()
+    uses console
+    const a = Channel<Integer>(capacity: 0)
+    const b = Channel<Integer>(capacity: 0)
+    together
+        start ping(a, outbox: b)
+        start ping(b, outbox: a)
+        start ping(b, outbox: a)
+    end stopped
+        console.print("taken: {error.message}")
+    end
+    console.print("goes on")
+end
+--- file go.sh
+case "$(uname -s) $(uname -m)" in
+    "Darwin arm64") target="--target macos-arm64" ;;
+    "Linux aarch64") target="--target linux-arm64" ;;
+    *) target="" ;;
+esac
+"$1" build main.primer $target -o made > /dev/null || exit 1
+./made
+--- start /bin/sh go.sh $PRIMER/primer
+--- prints
+taken: Every task is waiting, so the program cannot go on.
+    line 6 is waiting to receive from a channel (3 tasks)
+goes on
+=== channel: record holding a channel carried between tasks
+--- file main.primer
+module main
+
+import primer.console
+
+record Envelope
+    text: Text
+    box: Channel<Text>
+end
+
+function worker(inbox: Channel<Envelope>, done: Channel<Channel<Text>>)
+    for env in inbox
+        env.box.send("echo:" + env.text)
+        done.send(move env.box)
+    end
+    done.close()
+end
+
+function main()
+    uses console
+    const inbox = Channel<Envelope>(capacity: 2)
+    const done = Channel<Channel<Text>>(capacity: 2)
+    together
+        start worker(inbox, done: done)
+        inbox.send(Envelope(text: "hello", box: Channel<Text>(capacity: 1)))
+        inbox.send(Envelope(text: "world", box: Channel<Text>(capacity: 1)))
+        inbox.close()
+        for reply in done
+            console.print(reply.receive() else "none")
+        end
+    end
+end
+--- run
+--- prints
+echo:hello
+echo:world
+=== channel: channels inside lists, maps, queues and optionals
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    var list: List<Channel<Integer>> = []
+    list.add(Channel<Integer>(capacity: 2))
+    list.add(Channel<Integer>(capacity: 2))
+    list[0].send(10)
+    list[1].send(20)
+    for ch in list
+        console.print("{ch.receive() else 0}")
+    end
+    if const ch = list.pop()
+        ch.send(30)
+        console.print("{ch.receive() else 0}")
+    end
+
+    var by_name: Map<Text, Channel<Integer>> = [:]
+    by_name.set("a", value: Channel<Integer>(capacity: 1))
+    by_name.set("b", value: Channel<Integer>(capacity: 1))
+    by_name["a"].send(100)
+    by_name["b"].send(200)
+    for k, ch in by_name
+        console.print("{k}={ch.receive() else 0}")
+    end
+
+    var q: Queue<Channel<Integer>> = []
+    q.add(Channel<Integer>(capacity: 1))
+    if const ch = q.take()
+        ch.send(42)
+        console.print("{ch.receive() else 0}")
+    end
+end
+--- run
+--- prints
+10
+20
+30
+a=100
+b=200
+42
+=== channel: records and collections holding channels cannot be copied, compared or shown
+--- file main.primer
+module main
+
+record Holder
+    ch: Channel<Integer>
+end
+
+interface Named
+    function label(self) returns Text
+end
+
+record Bad implements Named
+    ch: Channel<Integer>
+end
+
+function label(self: Bad) returns Text
+    return "bad"
+end
+
+function fail_with() fails Holder
+    return
+end
+
+function main()
+    const h = Holder(ch: Channel<Integer>(capacity: 1))
+    const h2 = h.copy()
+    var list: List<Channel<Integer>> = []
+    const s = list.slice(0, length: 0)
+    var m: Map<Text, Channel<Integer>> = [:]
+    const g = m.get("a")
+    var q: Queue<Channel<Integer>> = []
+    const f = q.first()
+end
+--- check
+--- problems
+main.primer:11:23 `Bad` holds a channel, so it cannot implement an interface: a value behind an interface can be copied. Take `implements` away.
+main.primer:19:28 `Holder` holds a channel, so a function cannot fail with it: a failure that nothing handles is shown when the program ends.
+main.primer:25:18 `Holder` holds a channel, so it cannot be copied. Lend it to the functions that use it, or give it away with `move`.
+main.primer:27:20 `List<Channel<Integer>>` holds a channel, and `slice` would copy or compare its items. Read an item where it is, as in `for item in items` or `items[0]`, or take it out with `take_at` or `pop`.
+main.primer:29:17 `Map<Text, Channel<Integer>>` holds a channel, and `get` would copy its values. Read an entry where it is with `entries[key]` or `for key, value in entries`.
+main.primer:31:17 `Queue<Channel<Integer>>` holds a channel, and `first` would copy its items. Use `take()` or `for item in queue`.

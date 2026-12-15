@@ -1,0 +1,253 @@
+// Arithmetic with large whole numbers modulo an odd number: what checking RSA and ECDSA signatures needs.
+//
+//     import primer.modular
+//
+//     const n = try modular.modulus_of(big_endian_bytes)          // fails unless odd and above 1
+//     const m = modular.power(signature, exponent: e, modulus: n)    // signature^e modulo n
+//
+// A number is a `List<UInt64>` of limbs of 32 bits, the lowest first, as many as the modulus has, so
+// that a product of two limbs and a carry fit in 64 bits. Products modulo n are made with Montgomery's
+// method.
+//
+// Not constant time. This is for checking signatures, where every number is public. Code that handles
+// a secret uses the arithmetic of its own algorithm (SECURITY.md).
+module modular
+
+public record ModularError
+    message: Text
+end
+
+// An odd modulus, with what Montgomery's method needs: -1/n modulo 2^32, and R^2 modulo n, where R is
+// 2^(32 times the number of limbs).
+public record Modulus
+    limbs: List<UInt64>
+    inverse: UInt64
+    r_squared: List<UInt64>
+    bytes: Integer
+end
+
+// The number in big-endian bytes, in `count` limbs. Bytes that do not fit are left out: the caller checks
+// the length first.
+public function from_bytes(data: Bytes, count: Integer) returns List<UInt64>
+    var limbs: List<UInt64> = []
+    for index in range(1, to: count)
+        limbs.add(0)
+    end
+    var place = 0
+    var index = data.length() - 1
+    while index >= 0 and place < count * 4
+        const limb = place.divided_by(4)
+        limbs[limb] = limbs[limb].bit_or(data[index].to_uint64().wrapping_shifted_left((place % 4) * 8))
+        place = place + 1
+        index = index - 1
+    end
+    return limbs
+end
+
+// The number as `length` big-endian bytes, the highest that do not fit left out.
+public function to_bytes(value: List<UInt64>, length: Integer) returns Bytes
+    var out: Bytes = []
+    var place = length - 1
+    while place >= 0
+        const limb = place.divided_by(4)
+        if limb < value.length()
+            out.add(value[limb].shifted_right((place % 4) * 8).wrapping_to_byte())
+        else
+            out.add(0)
+        end
+        place = place - 1
+    end
+    return out
+end
+
+// -1 when a < b, 0 when they are the same, 1 when a > b. Both have the same number of limbs.
+public function compare(a: List<UInt64>, b: List<UInt64>) returns Integer
+    var index = a.length() - 1
+    while index >= 0
+        if a[index] < b[index]
+            return -1
+        else if a[index] > b[index]
+            return 1
+        end
+        index = index - 1
+    end
+    return 0
+end
+
+public function is_zero(a: List<UInt64>) returns Boolean
+    for limb in a
+        if limb != 0
+            return false
+        end
+    end
+    return true
+end
+
+// a - b, for a at least b.
+public function minus(a: List<UInt64>, b: List<UInt64>) returns List<UInt64>
+    var out: List<UInt64> = []
+    var borrow: UInt64 = 0
+    for index in range(0, to: a.length() - 1)
+        const difference = a[index].wrapping_add(0x100000000).wrapping_subtract(b[index]).wrapping_subtract(borrow)
+        out.add(difference.bit_and(0xFFFFFFFF))
+        borrow = difference.shifted_right(32).bit_xor(1)
+    end
+    return out
+end
+
+// a + b modulo n, for a and b below n.
+public function plus(a: List<UInt64>, b: List<UInt64>, modulus: Modulus) returns List<UInt64>
+    var out: List<UInt64> = []
+    var carry: UInt64 = 0
+    for index in range(0, to: a.length() - 1)
+        const sum = a[index].wrapping_add(b[index]).wrapping_add(carry)
+        out.add(sum.bit_and(0xFFFFFFFF))
+        carry = sum.shifted_right(32)
+    end
+    if carry == 1 or compare(out, b: modulus.limbs) >= 0
+        return minus_carried(out, b: modulus.limbs)
+    end
+    return out
+end
+
+// a - b modulo n, for a and b below n.
+public function subtract(a: List<UInt64>, b: List<UInt64>, modulus: Modulus) returns List<UInt64>
+    if compare(a, b: b) >= 0
+        return minus(a, b: b)
+    end
+    var out: List<UInt64> = []
+    var carry: UInt64 = 0
+    const difference = minus(modulus.limbs, b: b)
+    for index in range(0, to: a.length() - 1)
+        const sum = a[index].wrapping_add(difference[index]).wrapping_add(carry)
+        out.add(sum.bit_and(0xFFFFFFFF))
+        carry = sum.shifted_right(32)
+    end
+    return out
+end
+
+// a - b where a had a carry out of its top limb: the borrow goes into that carry.
+function minus_carried(a: List<UInt64>, b: List<UInt64>) returns List<UInt64>
+    return minus(a, b: b)  // the carry is the borrow that `minus` drops at the top
+end
+
+// The modulus of big-endian bytes. Fails unless it is odd and above 1.
+public function modulus_of(data: Bytes) returns Modulus fails ModularError
+    var start = 0
+    while start < data.length() and data[start] == 0
+        start = start + 1
+    end
+    const trimmed = data.slice(start, length: data.length() - start)
+    if trimmed.is_empty() or trimmed[trimmed.length() - 1].bit_and(1) == 0 or (trimmed.length() == 1 and trimmed[0] == 1)
+        fail ModularError(message: "A modulus has to be odd and above 1")
+    end
+    const count = (trimmed.length() + 3).divided_by(4)
+    const limbs = from_bytes(trimmed, count: count)
+    // -1 / n modulo 2^32, by Newton's method: each step doubles the bits that are right.
+    var inverse: UInt64 = 1
+    const two: UInt64 = 2
+    for round in range(1, to: 5)
+        inverse = inverse.wrapping_multiply(two.wrapping_subtract(limbs[0].wrapping_multiply(inverse))).bit_and(0xFFFFFFFF)
+    end
+    const zero: UInt64 = 0
+    const negative = zero.wrapping_subtract(inverse).bit_and(0xFFFFFFFF)
+    // R^2 modulo n: 1 doubled 64 times for each limb, less n whenever it reaches n.
+    var value: List<UInt64> = []
+    for index in range(1, to: count)
+        value.add(0)
+    end
+    value[0] = 1
+    const partial = Modulus(limbs: limbs.copy(), inverse: negative, r_squared: [], bytes: trimmed.length())
+    for round in range(1, to: 64 * count)
+        value = plus(value, b: value, modulus: partial)
+    end
+    return Modulus(limbs: limbs.copy(), inverse: negative, r_squared: move value, bytes: trimmed.length())
+end
+
+// a b / R modulo n (Montgomery's product, in the CIOS form), for a and b below n.
+public function montgomery(a: List<UInt64>, b: List<UInt64>, modulus: Modulus) returns List<UInt64>
+    const count = modulus.limbs.length()
+    var t: List<UInt64> = []
+    for index in range(0, to: count + 1)
+        t.add(0)
+    end
+    for i in range(0, to: count - 1)
+        var carry: UInt64 = 0
+        for j in range(0, to: count - 1)
+            const sum = t[j].wrapping_add(a[j].wrapping_multiply(b[i])).wrapping_add(carry)
+            t[j] = sum.bit_and(0xFFFFFFFF)
+            carry = sum.shifted_right(32)
+        end
+        var sum = t[count].wrapping_add(carry)
+        t[count] = sum.bit_and(0xFFFFFFFF)
+        t[count + 1] = sum.shifted_right(32)
+        const m = t[0].wrapping_multiply(modulus.inverse).bit_and(0xFFFFFFFF)
+        sum = t[0].wrapping_add(m.wrapping_multiply(modulus.limbs[0]))
+        carry = sum.shifted_right(32)
+        for j in range(1, to: count - 1)
+            sum = t[j].wrapping_add(m.wrapping_multiply(modulus.limbs[j])).wrapping_add(carry)
+            t[j - 1] = sum.bit_and(0xFFFFFFFF)
+            carry = sum.shifted_right(32)
+        end
+        sum = t[count].wrapping_add(carry)
+        t[count - 1] = sum.bit_and(0xFFFFFFFF)
+        carry = sum.shifted_right(32)
+        t[count] = t[count + 1].wrapping_add(carry)
+    end
+    var out = t.slice(0, length: count)
+    if t[count] != 0 or compare(out, b: modulus.limbs) >= 0
+        out = minus(out, b: modulus.limbs)
+    end
+    return out
+end
+
+// a b modulo n, for a and b below n.
+public function times(a: List<UInt64>, b: List<UInt64>, modulus: Modulus) returns List<UInt64>
+    return montgomery(montgomery(a, b: b, modulus: modulus), b: modulus.r_squared, modulus: modulus)
+end
+
+// a in Montgomery's form, a R modulo n, and back.
+public function into(a: List<UInt64>, modulus: Modulus) returns List<UInt64>
+    return montgomery(a, b: modulus.r_squared, modulus: modulus)
+end
+
+public function out_of(a: List<UInt64>, modulus: Modulus) returns List<UInt64>
+    var one: List<UInt64> = []
+    for index in range(1, to: modulus.limbs.length())
+        one.add(0)
+    end
+    one[0] = 1
+    return montgomery(a, b: one, modulus: modulus)
+end
+
+// base^exponent modulo n, the exponent in big-endian bytes, for a base below n.
+public function power(base: List<UInt64>, exponent: Bytes, modulus: Modulus) returns List<UInt64>
+    var one: List<UInt64> = []
+    for index in range(1, to: modulus.limbs.length())
+        one.add(0)
+    end
+    one[0] = 1
+    var result = into(one, modulus: modulus)
+    const factor = into(base, modulus: modulus)
+    for byte in exponent
+        var bit = 7
+        while bit >= 0
+            result = montgomery(result, b: result, modulus: modulus)
+            if byte.shifted_right(bit).bit_and(1) == 1
+                result = montgomery(result, b: factor, modulus: modulus)
+            end
+            bit = bit - 1
+        end
+    end
+    return out_of(result, modulus: modulus)
+end
+
+// 1 / a modulo a prime n, as a^(n - 2). For a that is not 0 modulo n.
+public function inverse_modulo_prime(a: List<UInt64>, modulus: Modulus) returns List<UInt64>
+    var two: List<UInt64> = []
+    for index in range(1, to: modulus.limbs.length())
+        two.add(0)
+    end
+    two[0] = 2
+    return power(a, exponent: to_bytes(minus(modulus.limbs, b: two), length: modulus.limbs.length() * 4), modulus: modulus)
+end

@@ -1,0 +1,80 @@
+// Records, variants, match, and the three ways to hand a value to a function.
+module shapes
+
+import primer.console
+
+variant Shape
+    circle(radius: Integer)
+    box(width: Integer, height: Integer)
+    group(members: List<Shape>, label: Text)
+    empty
+end
+
+record Canvas
+    name: Text
+    shapes: List<Shape>
+    edits: Integer
+end
+
+function area(self: Shape) returns Integer
+    match self
+        case circle(radius)
+            return 3 * radius * radius
+        case box(width, height)
+            return width * height
+        case group(members, label)
+            var total = 0
+            for member in members
+                total = total + member.area()
+            end
+            return total
+        case empty
+            return 0
+    end
+end
+
+function place(change self: Canvas, shape: Shape)
+    self.shapes.add(shape.copy())
+    self.edits = self.edits + 1
+end
+
+function clear(change canvas: Canvas)
+    canvas = Canvas(name: "blank", shapes: [], edits: 0)
+end
+
+function finish(move canvas: Canvas) returns List<Shape>
+    return canvas.shapes
+end
+
+function is_round(shape: Shape) returns Boolean
+    match shape
+        case circle(radius)
+            return true
+        else
+            return false
+    end
+end
+
+function main()
+    uses console
+
+    var canvas = Canvas(name: "sketch", shapes: [], edits: 0)
+    const ring = Shape.circle(radius: 2)
+    canvas.place(ring)
+    canvas.place(Shape.box(width: 3, height: 4))
+    canvas.place(Shape.group(members: [ring.copy(), Shape.empty], label: "pair"))
+    canvas.name = "drawing"
+    console.print("{canvas}")
+    console.print("{canvas.shapes[0].area()} {canvas.shapes[2].area()} {is_round(ring)} {is_round(Shape.empty)}")
+    console.print("{ring == canvas.shapes[0]} {ring == Shape.empty} {Shape.empty == Shape.empty}")
+    const snapshot = canvas.copy()
+    const shapes = finish(move canvas)
+    console.print("{shapes.length()} {snapshot.edits} {snapshot.name}")
+    var other = snapshot.copy()
+    clear(change other)
+    console.print("{other} {snapshot.shapes.length()}")
+    var mine = move other.shapes
+    mine.add(Shape.empty)
+    other = Canvas(name: "again", shapes: move mine, edits: 1)
+    console.print("{other}")
+end

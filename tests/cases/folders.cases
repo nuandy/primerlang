@@ -1,0 +1,552 @@
+=== folders: making, listing and removing
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+    files.make_folder("notes/2026/may") else console.print(error.message)
+    files.make_folder("notes/2026/may") else console.print(error.message)
+    files.make_folder("notes/2025/") else console.print(error.message)
+    files.write("notes/zeta.txt", contents: "z") else return
+    files.write("notes/Alpha.txt", contents: "a") else return
+    files.write("notes/.hidden", contents: "h") else return
+    files.write("notes/2026/one.txt", contents: "1\n") else return
+    console.print("{files.list("notes") else []}")
+    console.print("{files.list("notes/") else []}")
+    console.print("{files.list("notes/2026") else []}")
+    console.print("{files.list("notes/2026/may") else ["?"]}")
+    console.print("{files.list(".") else []}")
+    files.remove_folder("notes/2026/may") else console.print(error.message)
+    files.remove_folder("notes/2025") else console.print(error.message)
+    console.print("{files.list("notes/2026") else []}")
+    console.print("{files.exists("notes/2025")} {files.exists("notes/2026")}")
+end
+--- run
+--- prints
+[".hidden", "2025", "2026", "Alpha.txt", "zeta.txt"]
+[".hidden", "2025", "2026", "Alpha.txt", "zeta.txt"]
+["may", "one.txt"]
+[]
+["main.primer", "notes"]
+["one.txt"]
+false true
+--- leaves notes/2026/one.txt
+1
+--- gone notes/2025
+=== folders: whether a path is a file or a folder
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+function said(path: Text) returns Text
+    uses files
+    return "{path}: exists {files.exists(path)}, file {files.is_file(path)}, folder {files.is_folder(path)}"
+end
+
+function main()
+    uses console, files
+    console.print(said("main.primer"))
+    console.print(said("made"))
+    console.print(said("made/"))
+    console.print(said("."))
+    console.print(said("missing"))
+    console.print(said("main.primer/more"))
+    console.print(said(""))
+    console.print(said("to_folder"))
+    console.print(said("to_file"))
+    console.print(said("to_nothing"))
+    console.print("{files.list("to_folder") else ["?"]}")
+end
+--- folder made
+--- link to_folder made
+--- link to_file main.primer
+--- link to_nothing missing
+--- run
+--- prints
+main.primer: exists true, file true, folder false
+made: exists true, file false, folder true
+made/: exists true, file false, folder true
+.: exists true, file false, folder true
+missing: exists false, file false, folder false
+main.primer/more: exists false, file false, folder false
+: exists false, file false, folder false
+to_folder: exists true, file false, folder true
+to_file: exists true, file true, folder false
+to_nothing: exists false, file false, folder false
+[]
+=== folders: what can go wrong
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+    files.write("file.txt", contents: "f") else return
+    files.make_folder("full/inner") else return
+    console.print("{files.list("missing") else [error.message.copy()]}")
+    console.print("{files.list("file.txt") else [error.message.copy()]}")
+    console.print("{files.list("") else [error.message.copy()]}")
+    files.make_folder("file.txt") else console.print(error.message)
+    files.make_folder("file.txt/under") else console.print(error.message)
+    files.make_folder("") else console.print(error.message)
+    files.remove_folder("full") else console.print(error.message)
+    files.remove_folder("missing") else console.print(error.message)
+    files.remove_folder("file.txt") else console.print(error.message)
+    files.remove("full") else console.print(error.message)
+    const size = files.size("full") else -1
+    console.print("{size}")
+end
+--- run
+--- prints
+["Cannot list missing: No such file or directory"]
+["Cannot list file.txt: Not a directory"]
+["Cannot list : No such file or directory"]
+Cannot make file.txt: File exists
+Cannot make file.txt/under: File exists
+Cannot make : No such file or directory
+Cannot remove full: Directory not empty
+Cannot remove missing: No such file or directory
+Cannot remove file.txt: Not a directory
+Cannot remove full: Is a directory
+-1
+=== folders: a folder that may not be read
+--- not as root
+--- file main.primer
+module main
+import primer.console
+import primer.files
+import primer.process
+
+function main()
+    uses console, files, process
+    files.make_folder("closed") else return
+    const done = process.run("chmod", arguments: ["000", "closed"]) else return
+    console.print("{files.list("closed") else [error.message.copy()]}")
+    files.make_folder("closed/inner") else console.print(error.message)
+    console.print("{files.is_folder("closed")} {files.is_folder("closed/inner")}")
+end
+--- run
+--- prints
+["Cannot list closed: Permission denied"]
+Cannot make closed/inner: Permission denied
+true false
+=== folders: the path from the top folder
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+    console.print(files.absolute("notes/may.txt") else "?")
+    console.print(files.absolute("./notes//2026/../may.txt/") else "?")
+    console.print(files.absolute("") else "?")
+    console.print(files.absolute("..") else "?")
+    console.print(files.absolute("/tmp/../etc/./hosts") else "?")
+    console.print(files.absolute("/../..") else "?")
+    console.print(files.absolute("/") else "?")
+end
+--- run
+--- prints
+${here}/notes/may.txt
+${here}/notes/may.txt
+${here}
+${above}
+/etc/hosts
+/
+/
+=== folders: inside the folders a function may use
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+function inside() fails FileError
+    uses console
+    uses files under "work/"
+    try files.make_folder("work/a/b")
+    try files.make_folder("work")
+    console.print("{try files.list("work")}")
+    console.print("{try files.list("work/a/../a")}")
+    console.print("{files.is_folder("work/a")} {files.is_folder(".")} {files.is_file("main.primer")}")
+    console.print("{(try files.absolute("work/a")).ends_with("/work/a")}")
+    try files.remove_folder("work/a/b")
+end
+
+function lists() fails FileError
+    uses files under "work/"
+    const names = try files.list(".")
+end
+
+function makes() fails FileError
+    uses files under "work/"
+    try files.make_folder("work/../other")
+end
+
+function removes() fails FileError
+    uses files under "work/"
+    try files.remove_folder("made")
+end
+
+function finds() fails FileError
+    uses files under "work/"
+    const found = try files.absolute("made")
+end
+
+function main()
+    uses console, files
+    files.make_folder("made") else return
+    inside() else console.print(error.message)
+    lists() else console.print(error.message)
+    makes() else console.print(error.message)
+    removes() else console.print(error.message)
+    finds() else console.print(error.message)
+    console.print("{files.list(".") else []}")
+end
+--- run
+--- prints
+["a"]
+["b"]
+true false false
+true
+Cannot list .: it is outside `files under "work/"`, which is all this function may use
+Cannot make work/../other: it is outside `files under "work/"`, which is all this function may use
+Cannot remove made: it is outside `files under "work/"`, which is all this function may use
+Cannot read made: it is outside `files under "work/"`, which is all this function may use
+["made", "main.primer", "work"]
+=== folders: a scope that comes with a call
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+function helper() returns Text
+    uses files
+    files.make_folder("other/made") else return error.message.copy()
+    const names = files.list(".") else return error.message.copy()
+    return "{files.is_folder("other")} {files.is_file("main.primer")} {files.is_folder("work")}"
+end
+
+function narrow() returns Text
+    uses files under "work/"
+    return helper()
+end
+
+function main()
+    uses console, files
+    files.make_folder("work") else return
+    files.make_folder("other") else return
+    console.print(narrow())
+    console.print(helper())
+end
+--- run
+--- prints
+Cannot make other/made: it is outside `files under "work/"`, which is all that `narrow` and the functions it calls may use
+true true true
+=== folders: the effect is needed
+--- file main.primer
+module main
+import primer.files
+
+function first() returns Boolean
+    return files.is_folder("notes") or files.is_file("notes")
+end
+
+function second() fails FileError
+    try files.make_folder("notes")
+    try files.remove_folder("notes")
+    const names = try files.list("notes")
+    const whole = try files.absolute("notes")
+end
+--- check
+--- problems
+main.primer:5:18 `files.is_folder` uses `files`, but function `first` does not declare it. Add `uses files` under its signature.
+main.primer:9:15 `files.make_folder` uses `files`, but function `second` does not declare it. Add `uses files` under its signature.
+=== folders: calls that are not right
+--- file main.primer
+module main
+import primer.files
+
+function main()
+    uses files
+    files.make_folder("notes")
+    files.list("notes") else return
+    const names: List<Integer> = files.list("notes") else return
+    const made = files.make_folder("notes") else return
+    const kind: Text = files.is_folder("notes")
+    files.remove_folder("notes", all: true) else return
+    files.delete_tree("notes") else return
+end
+--- check
+--- problems
+main.primer:6:11 `files.make_folder` can fail with FileError. Handle it with `else`, or pass it on with `try`.
+main.primer:7:5 The result of this call (List<Text>) is not used. Store it with `const`, or remove the call.
+main.primer:8:54 `names` is declared as List<Integer>, but this value is List<Text>.
+main.primer:9:45 This call gives back no value, so there is nothing to store.
+main.primer:10:30 `kind` is declared as Text, but this value is Boolean.
+main.primer:11:11 `files.remove_folder` takes 1 argument(s), but 2 given.
+main.primer:12:11 Module `files` has no function `delete_tree`. It has: absolute, append, append_bytes, copy, create, exists, is_file, is_folder, is_link, list, lock, lock_shared, make_folder, make_folder_all, modified_time, open, open_append, open_read_write, permissions, read, read_bytes, read_part, remove, remove_all, remove_folder, rename, replace, set_permissions, shorten, size, sync, temporary_file, temporary_folder, unlock, write, write_bytes, write_part.
+=== folders: not inside atomically
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+function helper() fails FileError
+    uses files
+    try files.make_folder("made")
+end
+
+function body() fails FileError
+    uses console, files
+    try atomically
+        try files.write("notes.txt", contents: "n")
+        const names = try files.list(".")
+        try files.make_folder("made")
+        try files.remove_folder("made")
+        try helper()
+        console.print("{files.is_file("notes.txt")} {files.is_folder("notes.txt")} {files.is_folder(".")}")
+    end
+end
+--- check
+--- problems
+main.primer:14:33 `files.list` cannot be used inside `atomically`: what the block has written is held back, so the list would not show it. Do it before the block.
+main.primer:15:19 `files.make_folder` cannot be used inside `atomically`: a block holds back what is written to a file, and not this. Do it before the block.
+main.primer:16:19 `files.remove_folder` cannot be used inside `atomically`: a block holds back what is written to a file, and not this. Do it before the block.
+main.primer:17:13 Function `helper` cannot be called inside `atomically`: it uses `files.make_folder` (line 7), and a block holds back what is written to a file, and not this.
+=== folders: a file that a block has written is a file
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+    atomically
+        files.write("notes.txt", contents: "n") else return
+        console.print("{files.is_file("notes.txt")} {files.is_folder("notes.txt")} {files.is_folder(".")}")
+    end
+    console.print("{files.list(".") else []}")
+end
+--- run
+--- prints
+true false true
+["main.primer", "notes.txt"]
+=== folders: a recording holds what a folder had in it
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+    files.make_folder("made/inner") else console.print(error.message)
+    console.print("{files.list("made") else []}")
+    console.print("{files.is_folder("made")} {files.is_file("made")}")
+    files.remove_folder("made/inner") else console.print(error.message)
+    files.remove_folder("made") else console.print(error.message)
+    files.remove_folder("made") else console.print(error.message)
+    console.print("{(files.absolute("made") else "?").ends_with("/made")}")
+end
+--- primer run --record made.trace main.primer
+--- prints
+["inner"]
+true false
+Cannot remove made: No such file or directory
+true
+--- says
+Recording to made.trace. It will hold everything the program reads, which may include secrets.
+--- has made.trace
+{"call": "files.make_folder", "module": "main", "line": 7, "args": ["made/inner"]}
+{"call": "files.list", "module": "main", "line": 8, "args": ["made"], "result": ["inner"]}
+{"call": "files.is_folder", "module": "main", "line": 9, "args": ["made"], "result": true}
+--- primer replay made.trace
+--- prints
+["inner"]
+true false
+Cannot remove made: No such file or directory
+true
+--- says
+The replay did what was recorded.
+--- gone made
+=== paths: the examples of the module
+--- primer test $PRIMER/library/paths.primer
+--- prints
+64 example(s) passed, 0 failed.
+=== paths: used by a program, which needs no effect for it
+--- file main.primer
+module main
+import primer.console
+import primer.files
+import primer.paths
+
+// Every file under a folder, with the folders it is in.
+function every(folder: Text, change found: List<Text>) fails FileError
+    uses files
+    for name in try files.list(folder)
+        const path = paths.join(folder, with: name)
+        if files.is_folder(path)
+            try every(path, found: change found)
+        else
+            found.add(move path)
+        end
+    end
+end
+
+function renamed(path: Text) returns Text
+    example renamed("notes/may.txt") == "notes/may.md"
+    return "{paths.without_extension(path)}.md"
+end
+
+function main()
+    uses console, files
+    files.make_folder("notes/2026") else return
+    files.write("notes/2026/may.txt", contents: "m") else return
+    files.write("notes/index.txt", contents: "i") else return
+    var found: List<Text> = []
+    every("notes", found: change found) else return
+    for path in found
+        console.print("{path}: {paths.name(path)} in {paths.folder(path)}, a {paths.extension(path)} file, to be {renamed(path)}")
+    end
+    console.print(paths.clean("notes/2026/../index.txt"))
+    console.print("{paths.is_absolute(files.absolute("notes") else "")}")
+end
+--- run
+--- prints
+notes/2026/may.txt: may.txt in notes/2026, a txt file, to be notes/2026/may.md
+notes/index.txt: index.txt in notes, a txt file, to be notes/index.md
+notes/index.txt
+true
+--- check --effects
+--- prints
+console
+files
+=== paths: calls that are not right
+--- file main.primer
+module main
+import primer.paths
+
+function main()
+    const joined = paths.join("notes", "may.txt")
+    const parts = paths.join(["notes", "may.txt"])
+    const name: Integer = paths.name("notes")
+    const made = paths.absolute("notes")
+end
+--- check
+--- problems
+main.primer:5:40 Arguments after the first are named. Write `with: ...` here.
+main.primer:6:25 `paths.join` takes 2 argument(s), but 1 given.
+main.primer:7:33 `name` is declared as Integer, but this value is Text.
+main.primer:8:24 Module `paths` has no function or record named `absolute`.
+=== folders: the example program
+--- file notes/2026/may.txt
+may
+--- file notes/2026/june.txt
+june, a longer month
+--- file notes/README
+read me
+--- folder notes/empty
+--- primer run $PRIMER/examples/tree.primer notes
+--- prints
+${here}/notes/
+    2026/
+        june.txt  21
+        may.txt  4
+    README  8
+    empty/
+
+   2 file(s),       25 bytes: .txt
+   1 file(s),        8 bytes: README
+--- primer run $PRIMER/examples/tree.primer notes/README
+--- prints
+notes/README is not a folder.
+--- primer test $PRIMER/examples/tree.primer
+--- prints
+3 example(s) passed, 0 failed.
+=== folders: permissions
+--- not as root
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+    files.write("note.txt", contents: "hello") else return
+    files.set_permissions("note.txt", to: "000") else console.print(error.message)
+    console.print(files.read("note.txt") else error.message)
+    files.set_permissions("note.txt", to: "644") else console.print(error.message)
+    console.print(files.read("note.txt") else error.message)
+    files.make_folder("closed") else return
+    files.set_permissions("closed", to: "0300") else console.print(error.message)
+    console.print("{files.list("closed") else [error.message.copy()]}")
+    files.set_permissions("closed", to: "755") else console.print(error.message)
+    console.print("{files.list("closed") else [error.message.copy()]}")
+    files.set_permissions("missing", to: "755") else console.print(error.message)
+end
+--- run
+--- prints
+Cannot read note.txt: Permission denied
+hello
+["Cannot list closed: Permission denied"]
+[]
+Cannot change the permissions of missing: No such file or directory
+=== folders: permissions are three or four digits from 0 to 7
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+    files.write("note.txt", contents: "hello") else return
+    files.set_permissions("note.txt", to: "644") else console.print(error.message)
+    files.set_permissions("note.txt", to: "rw-") else console.print(error.message)
+    console.print("never")
+end
+--- run
+--- stops 9
+files.set_permissions needs `to` ("rw-") to be three or four digits from 0 to 7, as in "755".
+=== folders: permissions under a scope
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+function restrict(path: Text)
+    uses console
+    uses files under "notes/"
+    files.set_permissions(path, to: "600") else console.print(error.message)
+end
+
+function main()
+    uses console, files
+    files.make_folder("notes") else return
+    files.write("notes/a.txt", contents: "a") else return
+    files.write("b.txt", contents: "b") else return
+    restrict("notes/a.txt")
+    restrict("b.txt")
+    restrict("notes/../b.txt")
+end
+--- run
+--- prints
+Cannot change the permissions of b.txt: it is outside `files under "notes/"`, which is all this function may use
+Cannot change the permissions of notes/../b.txt: it is outside `files under "notes/"`, which is all this function may use
+=== folders: permissions cannot be changed inside atomically
+--- file main.primer
+module main
+import primer.files
+
+function main() fails FileError
+    uses files
+    try atomically
+        try files.set_permissions("a.txt", to: "600")
+    end
+end
+--- check
+--- problems
+main.primer:7:19 `files.set_permissions` cannot be used inside `atomically`: a block holds back what is written to a file, and not this. Do it before the block.

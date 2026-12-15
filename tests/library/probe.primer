@@ -1,0 +1,70 @@
+// A standard module for the tests only. tests/cases/library.cases loads it from this folder as
+// `primer.probe`, to try everything that can cross from a library module into a program.
+module probe
+
+import primer.console
+import primer.inner
+
+public record Point
+    x: Integer
+    y: Integer
+end
+
+public variant Shape
+    circle(radius: Integer)
+    square(side: Integer)
+    nothing_at_all
+end
+
+public record Pair<A, B>
+    first: A
+    second: B
+end
+
+public record Trouble
+    reason: Text
+end
+
+public interface Named
+    function name(self) returns Text
+end
+
+public record Dog implements Named
+    called: Text
+end
+
+public function name(self: Dog) returns Text
+    return "dog {self.called}"
+end
+
+public function area(self: Shape) returns Integer
+    match self
+        case circle(radius)
+            return 3 * radius * radius
+        case square(side)
+            return side * side
+        case nothing_at_all
+            return 0
+    end
+end
+
+public function swap<A, B>(pair: Pair<A, B>) returns Pair<B, A>
+    return Pair(first: pair.second.copy(), second: pair.first.copy())
+end
+
+public function greet(who: Named)
+    uses console
+    console.print("hello, {who.name()}")
+end
+
+public function halve(number: Integer) returns Integer fails Trouble
+    if number % 2 != 0
+        fail Trouble(reason: "{number} is odd")
+    end
+    return number.divided_by(2)
+end
+
+// Uses another module of the library, which the program itself does not import.
+public function far(point: Point) returns inner.Distance
+    return inner.Distance(steps: inner.size(point.x) + inner.size(point.y))
+end

@@ -1,0 +1,240 @@
+// Scoped effects: a function says what its effects may touch, and calls outside that are refused.
+// The test makes the folders `reports` and `config`, the file `secret.txt` next to them, and
+// `reports/way_out.txt`, a link to that file.
+module scopes
+
+import primer.console
+import primer.files
+import primer.environment
+
+interface Store
+    function keep(self, name: Text, text: Text) fails FileError
+        uses files under "reports/"
+end
+
+record Archive implements Store
+    folder: Text
+end
+
+function keep(self: Archive, name: Text, text: Text) fails FileError
+    uses files under "reports/old/"
+    try files.write("{self.folder}/{name}.txt", contents: text)
+end
+
+function save(name: Text, text: Text) fails FileError
+    uses files under "reports/"
+    try files.write("reports/{name}.txt", contents: text)
+end
+
+function save_bytes(path: Text, data: Bytes) returns Text
+    uses files under "./reports/"
+    files.write_bytes(path, contents: data) else return error.message.copy()
+    return "saved {data.length()} bytes"
+end
+
+function count_bytes(path: Text) returns Text
+    uses files under "reports"
+    const data = files.read_bytes(path) else return error.message.copy()
+    return "{data.length()} bytes"
+end
+
+// May read in two folders: what it calls may be narrower, never wider.
+function peek(path: Text) returns Text
+    uses files under "reports/", "config/"
+    const text = files.read(path) else return error.message.copy()
+    return text.trim()
+end
+
+function write_to(path: Text) returns Text
+    uses files under "config/"
+    files.write(path, contents: "changed") else return error.message.copy()
+    return "written"
+end
+
+function there(path: Text) returns Boolean
+    uses files under "config/"
+    return files.exists(path)
+end
+
+// An anonymous function has the scope of the function it is written in.
+function which_exist(names: List<Text>) returns List<Text>
+    uses files under "reports/"
+    return names.filter(function(name)
+        return files.exists(name)
+    end)
+end
+
+function anywhere(path: Text) returns Boolean
+    uses files
+    return files.exists(path)
+end
+
+function settings() returns Text
+    uses environment only "PRIMER_TEST_SHOWN"
+    const shown = environment.variable("PRIMER_TEST_SHOWN") else "not set"
+    const hidden = environment.variable("PRIMER_TEST_HIDDEN") else "not allowed"
+    return "{shown}, {hidden}, {environment.arguments().length()} arguments"
+end
+
+function use(store: Store, name: Text) returns Text
+    uses files under "reports/"
+    store.keep(name, text: "kept") else return error.message.copy()
+    return "kept {name}"
+end
+
+// ----- a scope goes with a call -----
+
+// These have no scope of their own. Called from a function that has one, they are held to that scope.
+function write_anywhere(path: Text, text: Text) returns Text
+    uses files
+    files.write(path, contents: text) else return error.message.copy()
+    return "written"
+end
+
+function read_anywhere(path: Text) returns Text
+    uses files
+    const text = files.read(path) else return error.message.copy()
+    return text.trim()
+end
+
+function bytes_anywhere(path: Text) returns Text
+    uses files
+    files.write_bytes(path, contents: "four".to_bytes()) else return error.message.copy()
+    const data = files.read_bytes(path) else return error.message.copy()
+    return "{data.length()} bytes"
+end
+
+function any_variable(name: Text) returns Text
+    uses environment
+    return environment.variable(name) else "not set"
+end
+
+function keep_anywhere(path: Text) fails FileError
+    uses files
+    try files.write(path, contents: "kept")
+end
+
+// Has a scope, and is reached through a function that has none: both scopes hold.
+function old_only(path: Text) returns Text
+    uses files under "reports/old/"
+    return write_anywhere(path, text: "old")
+end
+
+function through(path: Text) returns Text
+    uses files
+    return old_only(path)
+end
+
+function wide(path: Text) returns Text
+    uses files under "reports/"
+    files.write(path, contents: "wide") else return error.message.copy()
+    return "written"
+end
+
+function between(path: Text) returns Text
+    uses files
+    return wide(path)
+end
+
+function narrow_first(path: Text) returns Text
+    uses files under "reports/old/"
+    return between(path)
+end
+
+interface Shelf
+    function put(self, path: Text) returns Text
+        uses files
+end
+
+record Open implements Shelf
+    number: Integer
+end
+
+function put(self: Open, path: Text) returns Text
+    uses files
+    return write_anywhere(path, text: "shelf {self.number}")
+end
+
+function task_in(path: Text) returns Text
+    uses files under "reports/"
+    together
+        start keep_anywhere(path)
+    end else
+        return error.message.copy()
+    end
+    return "kept by a task"
+end
+
+function in_reports(shelf: Shelf)
+    uses console
+    uses files under "reports/"
+    uses environment only "PRIMER_TEST_SHOWN"
+    console.print(write_anywhere("reports/c.txt", text: "carried"))
+    console.print(write_anywhere("secret.txt", text: "carried"))
+    console.print(read_anywhere("reports/c.txt"))
+    console.print(read_anywhere("config/app.txt"))
+    console.print(read_anywhere("reports/way_out.txt"))
+    console.print("{anywhere("reports/c.txt")} {anywhere("secret.txt")}")
+    console.print(bytes_anywhere("reports/d.bin"))
+    console.print(bytes_anywhere("d.bin"))
+    console.print("{any_variable("PRIMER_TEST_SHOWN")}, {any_variable("PRIMER_TEST_HIDDEN")}")
+    console.print(through("reports/old/e.txt"))
+    console.print(through("reports/e.txt"))
+    console.print(shelf.put("reports/f.txt"))
+    console.print(shelf.put("config/f.txt"))
+    const found = ["reports/c.txt", "secret.txt"].filter(function(name)
+        return anywhere(name)
+    end)
+    console.print("{found}")
+    keep_anywhere("reports/h.txt") else console.print(error.message)
+    keep_anywhere("config/h.txt") else console.print(error.message)
+end
+
+function main()
+    uses console
+    uses files
+    uses environment only "PRIMER_TEST_SHOWN"
+    save("a", text: "first") else console.print(error.message)
+    console.print(peek("reports/a.txt"))
+    console.print(peek("./reports/../reports/a.txt"))
+    console.print(peek("config/app.txt"))
+    console.print("-- outside")
+    console.print(peek("secret.txt"))
+    console.print(peek("reports/../secret.txt"))
+    console.print(peek("reports/way_out.txt"))
+    console.print(peek("/etc/hostname"))
+    console.print(write_to("reports/a.txt"))
+    console.print(write_to("config/../secret.txt"))
+    console.print(peek("reports/a.txt"))
+    console.print(peek("reports/nowhere/../a.txt"))
+    console.print("-- exists")
+    console.print("{there("config/app.txt")} {there("secret.txt")} {there("config/../secret.txt")} {anywhere("secret.txt")}")
+    console.print("{which_exist(["reports/a.txt", "secret.txt", "reports/none.txt", "reports/way_out.txt"])}")
+    console.print("-- bytes")
+    console.print(save_bytes("reports/b.bin", data: "four".to_bytes()))
+    console.print(save_bytes("b.bin", data: "four".to_bytes()))
+    console.print(count_bytes("reports/b.bin"))
+    console.print(count_bytes("config/app.txt"))
+    console.print("-- tasks and interfaces")
+    together
+        start save("t1", text: "one")
+        start save("t2", text: "two")
+    end else
+        console.print(error.message)
+        return
+    end
+    console.print("{peek("reports/t1.txt")} {peek("reports/t2.txt")}")
+    console.print(use(Archive(folder: "reports/old"), name: "x"))
+    console.print(use(Archive(folder: "config"), name: "x"))
+    console.print("-- environment")
+    console.print(settings())
+    console.print("-- a scope goes with a call")
+    in_reports(Open(number: 1))
+    console.print(narrow_first("reports/old/i.txt"))
+    console.print(narrow_first("reports/i.txt"))
+    console.print(task_in("reports/g.txt"))
+    console.print(task_in("config/g.txt"))
+    console.print("-- and is gone when the call is over")
+    console.print(write_anywhere("config/j.txt", text: "free"))
+    console.print("{anywhere("secret.txt")} {any_variable("PRIMER_TEST_SHOWN")}")
+end

@@ -1,0 +1,1044 @@
+=== generic checker: a generic type needs its type arguments
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function f(pair: Pair)
+end
+--- check
+--- problems
+main.primer:12:18 `Pair` takes 2 type argument(s). Write a type for each: `Pair<A, B>`.
+=== generic checker: a generic type needs its type arguments (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function f(pair: Pair<Integer>)
+end
+--- check
+--- problems
+main.primer:12:18 `Pair` takes 2 type argument(s). Write a type for each: `Pair<A, B>`.
+=== generic checker: a generic type needs its type arguments (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function f(tree: Tree<Integer, Text>)
+end
+--- check
+--- problems
+main.primer:12:18 `Tree` takes 1 type argument(s). Write a type for each: `Tree<T>`.
+=== generic checker: a problem in an argument is reported once
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const pair = Pair(first: [], second: [1])
+end
+--- check
+--- problems
+main.primer:25:27 The type of this empty list is not known. Declare it, for example `var names: List<Text> = []`.
+=== generic checker: a problem in an argument is reported once (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const n = identity(missing)
+end
+--- check
+--- problems
+main.primer:25:21 Unknown name `missing`.
+=== generic checker: a problem in an argument is reported once (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const n = identity(1, b: 2)
+end
+--- check
+--- problems
+main.primer:25:12 `identity` takes 1 argument(s), but 2 given.
+=== generic checker: a problem in an argument is reported once (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f() returns List<Integer>
+ return [1].map(identity)
+end
+--- check
+=== generic checker: a type parameter cannot be listed twice
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, A>
+ first: A
+end
+--- check
+--- problems
+main.primer:4:16 The type parameter `A` is listed twice.
+=== generic checker: a type parameter cannot reuse a name
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Point
+ x: Integer
+end
+record Box<Point>
+ item: Point
+end
+--- check
+--- problems
+main.primer:7:12 The name `Point` is already used by a record.
+=== generic checker: a type parameter cannot reuse a name (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<Text>(item: Text)
+end
+--- check
+--- problems
+main.primer:4:12 The name `Text` is already used by a built-in type.
+=== generic checker: a type parameter is only known inside its declaration
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Box<T>
+ item: T
+end
+function f(item: T)
+end
+--- check
+--- problems
+main.primer:7:18 Unknown type `T`.
+=== generic checker: a type parameter takes no type arguments
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(item: T<Integer>)
+end
+--- check
+--- problems
+main.primer:4:21 `T` is a type parameter, so it does not take type arguments.
+=== generic checker: comparisons are not read as type arguments
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Integer, b: Integer, c: Integer) returns Boolean
+ return a < b and c > (a)
+end
+--- check
+=== generic checker: each declaration has its own type parameters
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Box<T>
+ item: T
+end
+variant Maybe<T>
+ some(item: T)
+ none
+end
+function f<T>(item: T)
+end
+function g<T>(item: T)
+end
+--- check
+=== generic checker: generic code is checked once for every type
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(item: T) returns Integer
+ return item + 1
+end
+--- check
+--- problems
+main.primer:5:14 `+` needs both sides to be the same type, but these are T and Integer.
+=== generic checker: generic code is checked once for every type (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(item: T) returns Integer
+ return item.length()
+end
+--- check
+--- problems
+main.primer:5:14 T has no function `length`.
+=== generic checker: generic types with different arguments are different types
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f(tree: Tree<Integer>) returns Tree<Text>
+ return tree.copy()
+end
+--- check
+--- problems
+main.primer:25:14 Function `f` returns Tree<Text>, but this value is Tree<Integer>.
+=== generic checker: main cannot be generic
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main<T>()
+end
+--- check
+--- problems
+main.primer:4:10 `main` cannot have type parameters.
+=== generic checker: one type parameter is one type
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const n = same(1, b: "one")
+end
+--- check
+--- problems
+main.primer:25:23 `same` expects Integer for `b`, but this is Text.
+=== generic checker: the number of written types is checked
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const n = identity<Integer, Text>(1)
+end
+--- check
+--- problems
+main.primer:25:12 `identity` takes 1 type argument(s), but 2 given.
+=== generic checker: the number of written types is checked (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const tree = Tree<Integer, Text>.leaf
+end
+--- check
+--- problems
+main.primer:25:15 `Tree.leaf` takes 1 type argument(s), but 2 given.
+=== generic checker: the order of the arguments does not matter
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const none: Integer? = nothing
+ const tree = Tree.node(left: Tree.leaf, value: 1, right: Tree.leaf)
+ const n = same([], b: ["a"]) + same(nothing, b: none) + same(empty(), b: [1])
+ const m = same(Tree.leaf, b: tree)
+end
+--- check
+=== generic checker: the order of the arguments does not matter (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const n = same(Tree.leaf, b: [])
+end
+--- check
+--- problems
+main.primer:25:22 Cannot tell what `T` is for `Tree`. Write the types out, as in `Tree<T>.leaf` with a type in place of each name, or give the result a type.
+main.primer:25:31 The type of this empty list is not known. Declare it, for example `var names: List<Text> = []`.
+=== generic checker: type arguments only follow generic names
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function g(n: Integer) returns Integer
+ return n
+end
+function f() returns Integer
+ return g<Integer>(1)
+end
+--- check
+--- problems
+main.primer:8:9 Type arguments can only follow the name of a generic function or type.
+=== generic checker: types are worked out from the arguments
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f() returns Pair<Text, Integer>
+ return swap(Pair(first: 1, second: "one"))
+end
+--- check
+=== generic checker: types are worked out from the result
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f() returns List<Text>
+ const items: List<Text> = empty()
+ var tree: Tree<Integer> = Tree.leaf
+ tree = Tree.leaf
+ return empty()
+end
+--- check
+=== generic checker: types can be written out
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const items = empty<Integer>()
+ const tree = Tree<Text>.leaf
+ const lists = empty<List<Integer>>()
+ const g = identity<Integer>
+ const pair = Pair<Integer, Text>(first: 1, second: "one")
+ const n = identity<Integer>(1) + g(2)
+end
+--- check
+=== generic checker: types that cannot be worked out are asked for
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const items = empty()
+end
+--- check
+--- problems
+main.primer:25:16 Cannot tell what `T` is for `empty`. Write the types out, as in `empty<T>(...)` with a type in place of each name, or give the result a type.
+=== generic checker: types that cannot be worked out are asked for (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const tree = Tree.leaf
+end
+--- check
+--- problems
+main.primer:25:20 Cannot tell what `T` is for `Tree`. Write the types out, as in `Tree<T>.leaf` with a type in place of each name, or give the result a type.
+=== generic checker: types that cannot be worked out are asked for (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const g = identity
+end
+--- check
+--- problems
+main.primer:25:12 Cannot tell what `T` is for `identity`. Write the types out, as in `identity<T>` with a type in place of each name, or give the result a type.
+=== generic checker: values of any type cannot be compared
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(a: T, b: T) returns Boolean
+ return a == b
+end
+--- check
+--- problems
+main.primer:5:11 `==` cannot be used on a T, because `T` could be any type. Add `where T is Equatable` under the first line.
+=== generic checker: values of any type cannot be compared (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(a: T, b: T) returns Boolean
+ return a < b
+end
+--- check
+--- problems
+main.primer:5:11 `<` works on Integer, Decimal and Text, not T. Add `where T is Comparable` under the first line.
+=== generic checker: values of any type cannot be compared (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(a: List<T>, b: List<T>) returns Boolean
+ return a != b
+end
+--- check
+--- problems
+main.primer:5:11 `!=` cannot be used on a List<T>, because `T` could be any type. Add `where T is Equatable` under the first line.
+=== generic checker: values of any type cannot be map keys or searched for
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(a: Map<T, Integer>)
+end
+--- check
+--- problems
+main.primer:4:18 Map keys must be Text or Integer, not T. Add `where T is Hashable` to use it as a key.
+=== generic checker: values of any type cannot be map keys or searched for (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(items: List<T>, item: T) returns Boolean
+ return items.contains(item)
+end
+--- check
+--- problems
+main.primer:5:15 `contains` cannot be used on a List<T>, because `T` could be any type. Add `where T is Equatable` under the first line.
+=== generic checker: values of any type cannot be placed in text
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(a: T) returns Text
+ return "{a}"
+end
+--- check
+--- problems
+main.primer:5:11 A T cannot be placed in text, because `T` could be any type. Add `where T is Showable` under the first line.
+=== generic checker: values of any type have one owner
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(item: T) returns T
+ return item
+end
+--- check
+--- problems
+main.primer:5:9 `item` is only being read here and still belongs to its owner. Write `item.copy()` to make a copy of your own.
+=== generic checker: values of any type have one owner (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(move item: T) returns Pair<T, T>
+ return Pair(first: move item, second: move item)
+end
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+--- check
+--- problems
+main.primer:5:45 `item` was given away on line 5, so it can no longer be used here.
+=== generic checker: written types must match the values
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const n = identity<Text>(1)
+end
+--- check
+--- problems
+main.primer:25:27 `identity` expects Text for `item`, but this is Integer.
+=== generic checker: written types must match the values (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function f()
+ const p = Pair<Integer, Text>(first: 1, second: 2)
+end
+--- check
+--- problems
+main.primer:25:50 Field `second` is Text, but this value is Integer.
+=== generic interpreter: change parameters
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function replace<T>(change slot: T, move value: T) returns T
+ const old = slot.copy()
+ slot = move value
+ return old
+end
+function main()
+ uses console
+ var word = "old"
+ var items = [1]
+ console.print("{replace(change word, value: "new")} {replace(change items, value: [2, 3])}")
+ console.print("{word} {items}")
+end
+--- run
+--- prints
+old [1]
+new [2, 3]
+=== generic interpreter: generic functions
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function main()
+ uses console
+ var items = empty<Integer>()
+ items.add(identity(3))
+ const double = identity<Integer>
+ console.print("{items} {identity("x")} {double(4)} {[1, 2].map(identity<Integer>)}")
+end
+--- run
+--- prints
+[3] x 4 [1, 2]
+=== generic interpreter: generic records
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function main()
+ uses console
+ const pair = Pair(first: 1, second: "one")
+ console.print("{pair} {swap(pair.copy())} {pair.first + 1}")
+end
+--- run
+--- prints
+Pair(first: 1, second: "one") Pair(first: "one", second: 1) 2
+=== generic interpreter: generic variants
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Pair<A, B>
+ first: A
+ second: B
+end
+variant Tree<T>
+ leaf
+ node(left: Tree<T>, value: T, right: Tree<T>)
+end
+function identity<T>(item: T) returns T
+ return item.copy()
+end
+function empty<T>() returns List<T>
+ return []
+end
+function same<T>(a: T, b: T) returns Integer
+ return 1
+end
+function swap<A, B>(move pair: Pair<A, B>) returns Pair<B, A>
+ return Pair(first: move pair.second, second: move pair.first)
+end
+function size<T>(self: Tree<T>) returns Integer
+ match self
+  case leaf
+   return 0
+  case node(left, value, right)
+   return left.size() + 1 + right.size()
+ end
+end
+function main()
+ uses console
+ const one = Tree.node(left: Tree.leaf, value: "a", right: Tree.leaf)
+ const two = Tree.node(left: one.copy(), value: "b", right: Tree.leaf)
+ console.print("{one.size()} {two.size()} {Tree<Integer>.leaf.size()}")
+end
+--- run
+--- prints
+1 2 0
+=== generic interpreter: optional results and failures
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Missing
+ what: Text
+end
+function last<T>(items: List<T>) returns T?
+ if items.is_empty()
+  return nothing
+ end
+ return items[items.length() - 1].copy()
+end
+function need<T>(item: T?) returns T fails Missing
+ if const found = item
+  return found.copy()
+ end
+ fail Missing(what: "nothing there")
+end
+function main()
+ uses console
+ const none: List<Integer> = []
+ console.print("{last([1, 2]) else 0} {last(none) else 0} {need(last(["a"])) else "?"} {need(last(none)) else -1}")
+end
+--- run
+--- prints
+2 0 a -1
+=== generic module: generic types and functions from another module
+--- file main.primer
+module main
+import primer.console
+import boxes
+function main()
+ uses console
+ const box = boxes.wrap("text")
+ const other: boxes.Box<Integer> = boxes.Box(item: 1)
+ const third = boxes.Box<List<Integer>>(item: [])
+ console.print("{box} {other.item} {third} {boxes.wrap<Integer>(2).unwrap()}")
+end
+--- file boxes.primer
+module boxes
+public record Box<T>
+ item: T
+end
+public function wrap<T>(move item: T) returns Box<T>
+ return Box(item: move item)
+end
+public function unwrap<T>(move self: Box<T>) returns T
+ return self.item
+end
+--- run
+--- prints
+Box(item: "text") 1 Box(item: []) 2
+=== generic module: generic types from another module need their type arguments
+--- file main.primer
+module main
+import boxes
+function f(box: boxes.Box)
+end
+--- file boxes.primer
+module boxes
+public record Box<T>
+ item: T
+end
+function wrap<T>(move item: T) returns Box<T>
+ return Box(item: move item)
+end
+function unwrap<T>(move self: Box<T>) returns T
+ return self.item
+end
+--- check
+--- problems
+main.primer:3:17 `boxes.Box` takes 1 type argument(s). Write a type for each: `boxes.Box<T>`.

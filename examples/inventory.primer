@@ -1,0 +1,66 @@
+// Reads a stock file and reports the total value of the items in it.
+module inventory
+
+import primer.console
+import primer.files
+
+record Item
+    name: Text
+    quantity: Integer
+    unit_price: Decimal
+end
+
+record ParseError
+    message: Text
+end
+
+function total(self: Item) returns Decimal
+    return self.quantity.to_decimal() * self.unit_price
+end
+
+function is_in_stock(item: Item) returns Boolean
+    return item.quantity > 0
+end
+
+function parse_item(line: Text) returns Item fails ParseError
+    example (parse_item("nut,2,0.50") else Item(name: "", quantity: 0, unit_price: 0.0)).quantity == 2
+
+    const parts = line.split(",")
+    if parts.length() != 3
+        fail ParseError(message: "Expected 3 fields in: {line}")
+    end
+    const quantity = parts[1].to_integer() else fail ParseError(message: "Bad quantity in: {line}")
+    const unit_price = parts[2].to_decimal() else fail ParseError(message: "Bad price in: {line}")
+    return Item(name: parts[0].copy(), quantity: quantity, unit_price: unit_price)
+end
+
+function total_value(items: List<Item>) returns Decimal
+    example total_value([]) == 0.0
+    example total_value([Item(name: "nut", quantity: 4, unit_price: 0.25)]) == 1.0
+
+    var sum = 0.0
+    for item in items
+        sum = sum + item.total()
+    end
+    return sum
+end
+
+function main()
+    uses console, files
+
+    const text = files.read("examples/stock.csv") else
+        console.print("Cannot read the stock file: {error.message}")
+        return
+    end
+    var items: List<Item> = []
+    for line in text.lines()
+        const item = parse_item(line) else
+            console.print("Skipping a line: {error.message}")
+            continue
+        end
+        items.add(move item)
+    end
+    const in_stock = items.filter(is_in_stock)
+    console.print("{items.length()} items, {in_stock.length()} in stock")
+    console.print("Total value: {total_value(items)}")
+end

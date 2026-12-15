@@ -1,0 +1,201 @@
+// Checking RSA signatures (RFC 8017): what most certificates on the web are still signed with. Only
+// checking: Primer does not sign with RSA, which a quantum computer would break.
+//
+//     import primer.rsa
+//
+//     const good = rsa.verify_pkcs1(key, hash: "sha256", message: data, signature: signature)
+//     const also = rsa.verify_pss(key, hash: "sha256", message: data, signature: signature)
+//
+// `key` is a public key: its modulus and its exponent, as big-endian bytes. Every number here is
+// public, so nothing needs to be in constant time.
+module rsa
+
+import primer.crypto
+import primer.modular
+
+public record PublicKey
+    modulus: Bytes
+    exponent: Bytes
+end
+
+// The hash `name` of `data`: "sha256", "sha384" or "sha512". Empty for any other name.
+function hashed(name: Text, data: Bytes) returns Bytes
+    if name == "sha256"
+        return crypto.sha256(data)
+    else if name == "sha384"
+        return crypto.sha384(data)
+    else if name == "sha512"
+        return crypto.sha512(data)
+    end
+    return []
+end
+
+// m = s^e modulo n as `length` big-endian bytes, or empty when the signature is not a number below n,
+// or the key is no key: a modulus of 2048 bits or more (smaller ones are refused, as browsers do), and
+// an odd exponent above 1.
+function opened(key: PublicKey, signature: Bytes, length: Integer) returns Bytes
+    // The sizes are looked at before anything is worked out with the key: getting a modulus ready costs
+    // time with the square of its length, and the key may come from someone who wants that time spent.
+    var lead = 0
+    while lead < key.modulus.length() and key.modulus[lead] == 0
+        lead = lead + 1
+    end
+    const size = key.modulus.length() - lead
+    if size < 256 or size > 1024 or signature.length() != size
+        return []
+    end
+    if size == 256 and key.modulus[lead] < 0x80
+        return []  // 256 bytes, and fewer than 2048 bits
+    end
+    var first = 0
+    while first < key.exponent.length() and key.exponent[first] == 0
+        first = first + 1
+    end
+    const digits = key.exponent.length() - first
+    if digits == 0 or digits > 8 or key.exponent[key.exponent.length() - 1].bit_and(1) == 0
+        return []
+    end
+    if digits == 1 and key.exponent[first] == 1
+        return []  // with the exponent 1 a signature is the block itself, which anyone can write
+    end
+    const n = modular.modulus_of(key.modulus) else return []
+    if n.bytes != size
+        return []
+    end
+    const count = n.limbs.length()
+    const s = modular.from_bytes(signature, count: count)
+    if modular.compare(s, b: n.limbs) >= 0
+        return []
+    end
+    return modular.to_bytes(modular.power(s, exponent: key.exponent, modulus: n), length: length)
+end
+
+// The DER that comes before the hash in a PKCS #1 v1.5 signature, for each hash.
+function digest_prefix(name: Text) returns Bytes
+    if name == "sha256"
+        return [0x30, 0x31, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01, 0x05, 0x00, 0x04, 0x20]
+    else if name == "sha384"
+        return [0x30, 0x41, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x02, 0x05, 0x00, 0x04, 0x30]
+    else if name == "sha512"
+        return [0x30, 0x51, 0x30, 0x0d, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03, 0x05, 0x00, 0x04, 0x40]
+    end
+    return []
+end
+
+// True if `signature` is an RSASSA-PKCS1-v1_5 signature of `message` with `key` and the hash `hash`.
+// The whole block is built as it should be and compared, rather than taken apart, so that nothing in it
+// is read loosely.
+public function verify_pkcs1(key: PublicKey, hash: Text, message: Bytes, signature: Bytes) returns Boolean
+    const prefix = digest_prefix(hash)
+    if prefix.is_empty()
+        return false
+    end
+    const length = signature.length()
+    const block = opened(key, signature: signature, length: length)
+    if block.is_empty()
+        return false
+    end
+    var expected: Bytes = [0, 1]
+    const digest = hashed(hash, data: message)
+    while expected.length() < length - prefix.length() - digest.length() - 1
+        expected.add(0xFF)
+    end
+    expected.add(0)
+    expected.add_all(prefix)
+    expected.add_all(digest)
+    return block == expected
+end
+
+// MGF1 (RFC 8017, B.2.1): `length` bytes of mask from `seed`.
+function mask_of(hash: Text, seed: Bytes, length: Integer) returns Bytes
+    var out: Bytes = []
+    var counter = 0
+    while out.length() < length
+        var input = seed.copy()
+        for shift in [24, 16, 8, 0]
+            input.add(counter.shifted_right(shift).bit_and(0xFF).to_byte() else 0)
+        end
+        out.add_all(hashed(hash, data: input))
+        counter = counter + 1
+    end
+    return out.slice(0, length: length)
+end
+
+// The number of bits of the modulus.
+function bits_of(modulus: Bytes) returns Integer
+    var start = 0
+    while start < modulus.length() and modulus[start] == 0
+        start = start + 1
+    end
+    if start == modulus.length()
+        return 0
+    end
+    var bits = (modulus.length() - start) * 8
+    var top = modulus[start]
+    while top.bit_and(0x80) == 0
+        top = top.wrapping_shifted_left(1)
+        bits = bits - 1
+    end
+    return bits
+end
+
+// True if `signature` is an RSASSA-PSS signature of `message` with `key`, the hash `hash` for the
+// message and for MGF1, and a salt as long as the hash, which TLS 1.3 requires and certificates use.
+public function verify_pss(key: PublicKey, hash: Text, message: Bytes, signature: Bytes) returns Boolean
+    const digest = hashed(hash, data: message)
+    if digest.is_empty()
+        return false
+    end
+    const hash_length = digest.length()
+    const salt_length = hash_length
+    const em_bits = bits_of(key.modulus) - 1
+    const em_length = (em_bits + 7).divided_by(8)
+    if em_length < hash_length + salt_length + 2
+        return false
+    end
+    // The number is written in as many bytes as the modulus, and the first must be zero when the
+    // encoded message has one byte less.
+    const whole = opened(key, signature: signature, length: signature.length())
+    if whole.is_empty()
+        return false
+    end
+    const lead = whole.length() - em_length
+    for index in range(0, to: lead - 1)
+        if whole[index] != 0
+            return false
+        end
+    end
+    const em = whole.slice(lead, length: em_length)
+    if em[em_length - 1] != 0xBC
+        return false
+    end
+    const db_length = em_length - hash_length - 1
+    const masked = em.slice(0, length: db_length)
+    const h = em.slice(db_length, length: hash_length)
+    const unused = 8 * em_length - em_bits  // the bits at the top of the first byte that must be zero
+    const one: Byte = 1
+    const top_mask = (0xFF).to_byte() else 0
+    const kept = top_mask.shifted_right(unused)
+    if masked[0].bit_and(kept.bit_not()) != 0
+        return false
+    end
+    const mask = mask_of(hash, seed: h, length: db_length)
+    var db: Bytes = []
+    for index in range(0, to: db_length - 1)
+        db.add(masked[index].bit_xor(mask[index]))
+    end
+    db[0] = db[0].bit_and(kept)
+    const zeros = db_length - salt_length - 1
+    for index in range(0, to: zeros - 1)
+        if db[index] != 0
+            return false
+        end
+    end
+    if db[zeros] != one
+        return false
+    end
+    var check: Bytes = [0, 0, 0, 0, 0, 0, 0, 0]
+    check.add_all(digest)
+    check.add_all(db.slice(db_length - salt_length, length: salt_length))
+    return hashed(hash, data: check) == h
+end

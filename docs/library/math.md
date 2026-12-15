@@ -1,0 +1,289 @@
+# Module `math`
+
+Constants, and functions of two numbers. What is done to one number is that number's own function:
+`2.power(10)`, `x.log()`, `angle.sin()`, `price.power(2)`.
+
+Its functions use no effects.
+
+Functions: `pi`, `e`, `angle`, `distance`, `tau`, `clamp`, `clamp_integer`, `lerp`, `to_radians`, `to_degrees`, `sign`, `sign_integer`, `sinh`, `cosh`, `tanh`, `is_nan`, `is_infinite`, `is_finite`
+
+## Functions
+
+### `pi`
+
+```
+function pi() returns Float
+```
+
+π, the ratio of a circle's circumference to its diameter.
+
+Examples:
+
+```
+pi() > 3.14159 and pi() < 3.1416
+```
+
+### `e`
+
+```
+function e() returns Float
+```
+
+e, the base of natural logarithms: `x.exp()` is e to the power x, and `x.log()` undoes it.
+
+Examples:
+
+```
+e() > 2.71828 and e() < 2.7183
+```
+
+### `angle`
+
+```
+function angle(y: Float, x: Float) returns Float
+```
+
+The angle of the point (x, y) seen from (0, 0), from the x axis, in radians from -π to π. Other
+languages call it atan2. It is right in every quarter of the plane, where `(y / x).atan()` is not.
+
+Examples:
+
+```
+angle(1.0, x: 1.0) > 0.785 and angle(1.0, x: 1.0) < 0.786
+angle(1.0, x: -1.0) > 2.356 and angle(1.0, x: -1.0) < 2.357
+angle(0.0, x: -1.0) == pi()
+angle(-1.0, x: 0.0) == 0.0 - pi() / 2.0
+```
+
+### `distance`
+
+```
+function distance(x: Float, y: Float) returns Float
+```
+
+How far the point (x, y) is from (0, 0): the square root of x² + y², worked out so that large numbers
+do not go past what a Float holds on the way. Other languages call it hypot.
+
+Examples:
+
+```
+distance(3.0, y: 4.0) == 5.0
+distance(0.0, y: 0.0) == 0.0
+distance(1.0, y: 1.0) > 1.4142 and distance(1.0, y: 1.0) < 1.4143
+```
+
+### `tau`
+
+```
+function tau() returns Float
+```
+
+τ (2π), the ratio of a circle's circumference to its radius.
+
+Examples:
+
+```
+tau() > 6.28318 and tau() < 6.28319
+```
+
+### `clamp`
+
+```
+function clamp(value: Float, low: Float, high: Float) returns Float
+```
+
+Restricts `value` to the closed interval `[low, high]`.
+
+Examples:
+
+```
+clamp(5.0, low: 0.0, high: 10.0) == 5.0
+clamp(-2.0, low: 0.0, high: 10.0) == 0.0
+clamp(15.0, low: 0.0, high: 10.0) == 10.0
+```
+
+### `clamp_integer`
+
+```
+function clamp_integer(value: Integer, low: Integer, high: Integer) returns Integer
+```
+
+Restricts an integer `value` to the closed interval `[low, high]`.
+
+Examples:
+
+```
+clamp_integer(5, low: 0, high: 10) == 5
+clamp_integer(-3, low: 0, high: 10) == 0
+clamp_integer(99, low: 0, high: 10) == 10
+```
+
+### `lerp`
+
+```
+function lerp(from: Float, to: Float, by: Float) returns Float
+```
+
+Linear interpolation from `from` to `to` by factor `by` (`0.0` gives `from`, `1.0` gives `to`).
+
+Examples:
+
+```
+lerp(10.0, to: 20.0, by: 0.0) == 10.0
+lerp(10.0, to: 20.0, by: 0.5) == 15.0
+lerp(10.0, to: 20.0, by: 1.0) == 20.0
+```
+
+### `to_radians`
+
+```
+function to_radians(degrees: Float) returns Float
+```
+
+Converts an angle in degrees to radians.
+
+Examples:
+
+```
+to_radians(180.0) == pi()
+to_radians(90.0) == pi() / 2.0
+```
+
+### `to_degrees`
+
+```
+function to_degrees(radians: Float) returns Float
+```
+
+Converts an angle in radians to degrees.
+
+Examples:
+
+```
+to_degrees(pi()) == 180.0
+to_degrees(0.0) == 0.0
+```
+
+### `sign`
+
+```
+function sign(x: Float) returns Float
+```
+
+The sign of a Float: -1.0, 0.0, or 1.0.
+
+Examples:
+
+```
+sign(-3.5) == -1.0
+sign(0.0) == 0.0
+sign(2.5) == 1.0
+```
+
+### `sign_integer`
+
+```
+function sign_integer(x: Integer) returns Integer
+```
+
+The sign of an Integer: -1, 0, or 1.
+
+Examples:
+
+```
+sign_integer(-42) == -1
+sign_integer(0) == 0
+sign_integer(7) == 1
+```
+
+### `sinh`
+
+```
+function sinh(x: Float) returns Float
+```
+
+Hyperbolic sine of `x`.
+
+Examples:
+
+```
+sinh(0.0) == 0.0
+sinh(1.0) > 1.1752 and sinh(1.0) < 1.1753
+```
+
+### `cosh`
+
+```
+function cosh(x: Float) returns Float
+```
+
+Hyperbolic cosine of `x`.
+
+Examples:
+
+```
+cosh(0.0) == 1.0
+cosh(1.0) > 1.5430 and cosh(1.0) < 1.5431
+```
+
+### `tanh`
+
+```
+function tanh(x: Float) returns Float
+```
+
+Hyperbolic tangent of `x`, avoiding overflow for large magnitudes.
+
+Examples:
+
+```
+tanh(0.0) == 0.0
+tanh(1.0) > 0.7615 and tanh(1.0) < 0.7616
+tanh(100.0) == 1.0
+tanh(-100.0) == -1.0
+```
+
+### `is_nan`
+
+```
+function is_nan(x: Float) returns Boolean
+```
+
+True if `x` is IEEE 754 NaN (not a number).
+
+Examples:
+
+```
+not is_nan(1.0)
+not is_nan(0.0)
+```
+
+### `is_infinite`
+
+```
+function is_infinite(x: Float) returns Boolean
+```
+
+True if `x` is positive or negative infinity.
+
+Examples:
+
+```
+not is_infinite(1.0)
+not is_infinite(0.0)
+```
+
+### `is_finite`
+
+```
+function is_finite(x: Float) returns Boolean
+```
+
+True if `x` is a normal/subnormal finite Float (neither NaN nor infinite).
+
+Examples:
+
+```
+is_finite(1.0)
+is_finite(-42.5)
+```

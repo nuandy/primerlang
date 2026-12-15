@@ -1,0 +1,731 @@
+// ECDSA on the curves P-256 and P-384 (FIPS 186-5), what many certificates and TLS servers sign with,
+// and the key exchange ECDH on the same curves. A quantum computer would break both: TLS uses them
+// because certificates are still classical, and for a side that has no post-quantum key exchange.
+//
+//     import primer.ecdsa
+//
+//     const good = ecdsa.verify("P-256", key: point, hash: "sha256", message: data, signature: der)
+//     const signature = try ecdsa.sign("P-256", private: d, hash: "sha256", message: data, random: fresh)
+//     const secret = try ecdsa.shared_secret("P-256", private: d, public: their_point)
+//
+// A point is 65 or 97 bytes, 4 then x then y. A signature is in DER, as in certificates and TLS.
+// Checking uses only public numbers. Signing and ECDH handle a secret, and are in constant time (see
+// below).
+module ecdsa
+
+import primer.crypto
+import primer.encoding
+import primer.modular
+
+// A curve y^2 = x^3 - 3x + b modulo the prime p, with the generator G of prime order n.
+public record CurveError
+    message: Text
+end
+
+record Curve
+    p: modular.Modulus
+    n: modular.Modulus
+    b: List<UInt64>
+    gx: List<UInt64>
+    gy: List<UInt64>
+    size: Integer
+end
+
+// A point in Jacobian coordinates, (X / Z^2, Y / Z^3), each in Montgomery's form modulo p. Z is 0 for the
+// point at infinity.
+record Point
+    x: List<UInt64>
+    y: List<UInt64>
+    z: List<UInt64>
+end
+
+function number(hex: Text, count: Integer) returns List<UInt64>
+    return modular.from_bytes(encoding.from_hex(hex) else [], count: count)
+end
+
+// The curve named `name`, "P-256" or "P-384". Nothing for any other.
+function curve_named(name: Text) returns Curve?
+    if name == "P-256"
+        const p = modular.modulus_of(encoding.from_hex("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff") else []) else return nothing
+        const n = modular.modulus_of(encoding.from_hex("ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551") else []) else return nothing
+        return Curve(p: p.copy(), n: n.copy(), b: number("5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b", count: 8), gx: number("6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296", count: 8), gy: number("4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5", count: 8), size: 32)
+    else if name == "P-384"
+        const p = modular.modulus_of(encoding.from_hex("fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff") else []) else return nothing
+        const n = modular.modulus_of(encoding.from_hex("ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973") else []) else return nothing
+        return Curve(p: p.copy(), n: n.copy(), b: number("b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef", count: 12), gx: number("aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7", count: 12), gy: number("3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f", count: 12), size: 48)
+    end
+    return nothing
+end
+
+// ----- arithmetic modulo p, in Montgomery's form -----
+
+function mul(a: List<UInt64>, b: List<UInt64>, c: Curve) returns List<UInt64>
+    return modular.montgomery(a, b: b, modulus: c.p)
+end
+
+function add(a: List<UInt64>, b: List<UInt64>, c: Curve) returns List<UInt64>
+    return modular.plus(a, b: b, modulus: c.p)
+end
+
+function sub(a: List<UInt64>, b: List<UInt64>, c: Curve) returns List<UInt64>
+    return modular.subtract(a, b: b, modulus: c.p)
+end
+
+function zero_of(c: Curve) returns List<UInt64>
+    var out: List<UInt64> = []
+    for index in range(1, to: c.p.limbs.length())
+        out.add(0)
+    end
+    return out
+end
+
+function infinity(c: Curve) returns Point
+    return Point(x: zero_of(c), y: zero_of(c), z: zero_of(c))
+end
+
+// 2P, with the formulas for a = -3 ("dbl-2001-b").
+function doubled(point: Point, c: Curve) returns Point
+    if modular.is_zero(point.z) or modular.is_zero(point.y)
+        return infinity(c)
+    end
+    const delta = mul(point.z, b: point.z, c: c)
+    const gamma = mul(point.y, b: point.y, c: c)
+    const beta = mul(point.x, b: gamma, c: c)
+    const product = mul(sub(point.x, b: delta, c: c), b: add(point.x, b: delta, c: c), c: c)
+    const alpha = add(product, b: add(product, b: product, c: c), c: c)
+    const beta_2 = add(beta, b: beta, c: c)
+    const beta_4 = add(beta_2, b: beta_2, c: c)
+    const beta_8 = add(beta_4, b: beta_4, c: c)
+    const x3 = sub(mul(alpha, b: alpha, c: c), b: beta_8, c: c)
+    const yz = add(point.y, b: point.z, c: c)
+    const z3 = sub(sub(mul(yz, b: yz, c: c), b: gamma, c: c), b: delta, c: c)
+    const gamma_squared = mul(gamma, b: gamma, c: c)
+    const g2 = add(gamma_squared, b: gamma_squared, c: c)
+    const g4 = add(g2, b: g2, c: c)
+    const g8 = add(g4, b: g4, c: c)
+    const y3 = sub(mul(alpha, b: sub(beta_4, b: x3, c: c), c: c), b: g8, c: c)
+    return Point(x: x3.copy(), y: y3.copy(), z: z3.copy())
+end
+
+// P + Q ("add-2007-bl"), with the cases where one is infinity or both are the same.
+function added(a: Point, b: Point, c: Curve) returns Point
+    if modular.is_zero(a.z)
+        return Point(x: b.x.copy(), y: b.y.copy(), z: b.z.copy())
+    end
+    if modular.is_zero(b.z)
+        return Point(x: a.x.copy(), y: a.y.copy(), z: a.z.copy())
+    end
+    const z1z1 = mul(a.z, b: a.z, c: c)
+    const z2z2 = mul(b.z, b: b.z, c: c)
+    const u1 = mul(a.x, b: z2z2, c: c)
+    const u2 = mul(b.x, b: z1z1, c: c)
+    const s1 = mul(mul(a.y, b: b.z, c: c), b: z2z2, c: c)
+    const s2 = mul(mul(b.y, b: a.z, c: c), b: z1z1, c: c)
+    const h = sub(u2, b: u1, c: c)
+    const r_half = sub(s2, b: s1, c: c)
+    if modular.is_zero(h)
+        if modular.is_zero(r_half)
+            return doubled(a, c: c)
+        end
+        return infinity(c)
+    end
+    const h2 = add(h, b: h, c: c)
+    const i = mul(h2, b: h2, c: c)
+    const j = mul(h, b: i, c: c)
+    const r = add(r_half, b: r_half, c: c)
+    const v = mul(u1, b: i, c: c)
+    const x3 = sub(sub(mul(r, b: r, c: c), b: j, c: c), b: add(v, b: v, c: c), c: c)
+    const s1j = mul(s1, b: j, c: c)
+    const y3 = sub(mul(r, b: sub(v, b: x3, c: c), c: c), b: add(s1j, b: s1j, c: c), c: c)
+    const zz = add(a.z, b: b.z, c: c)
+    const z3 = mul(sub(sub(mul(zz, b: zz, c: c), b: z1z1, c: c), b: z2z2, c: c), b: h, c: c)
+    return Point(x: x3.copy(), y: y3.copy(), z: z3.copy())
+end
+
+// The point of affine coordinates (x, y), each below p.
+function point_of(x: List<UInt64>, y: List<UInt64>, c: Curve) returns Point
+    var one = zero_of(c)
+    one[0] = 1
+    return Point(x: modular.into(x, modulus: c.p), y: modular.into(y, modulus: c.p), z: modular.into(one, modulus: c.p))
+end
+
+// True if (x, y), each below p, is on the curve: y^2 = x^3 - 3x + b.
+function on_curve(x: List<UInt64>, y: List<UInt64>, c: Curve) returns Boolean
+    const xm = modular.into(x, modulus: c.p)
+    const ym = modular.into(y, modulus: c.p)
+    const bm = modular.into(c.b, modulus: c.p)
+    const x3 = mul(mul(xm, b: xm, c: c), b: xm, c: c)
+    const three_x = add(xm, b: add(xm, b: xm, c: c), c: c)
+    const right = add(sub(x3, b: three_x, c: c), b: bm, c: c)
+    return modular.compare(mul(ym, b: ym, c: c), b: right) == 0
+end
+
+// u1 G + u2 Q, with both scalars at once (Shamir's method).
+function combined(u1: List<UInt64>, u2: List<UInt64>, q: Point, c: Curve) returns Point
+    const g = point_of(c.gx, y: c.gy, c: c)
+    const both = added(g, b: q, c: c)
+    var result = infinity(c)
+    var bit = c.size * 8 - 1
+    while bit >= 0
+        result = doubled(result, c: c)
+        const limb = bit.divided_by(32)
+        const first = u1[limb].shifted_right(bit % 32).bit_and(1)
+        const second = u2[limb].shifted_right(bit % 32).bit_and(1)
+        if first == 1 and second == 1
+            result = added(result, b: both, c: c)
+        else if first == 1
+            result = added(result, b: g, c: c)
+        else if second == 1
+            result = added(result, b: q, c: c)
+        end
+        bit = bit - 1
+    end
+    return result
+end
+
+// The two numbers of a DER signature, SEQUENCE { INTEGER r, INTEGER s }, as `size` bytes each, or empty
+// when it is not one in strict DER, or a number is too long.
+function signature_numbers(der: Bytes, size: Integer) returns List<Bytes>
+    if der.length() < 8 or der[0] != 0x30 or der[1].to_integer() != der.length() - 2 or der[1].bit_and(0x80) != 0
+        return []
+    end
+    var numbers: List<Bytes> = []
+    var at = 2
+    for which in [0, 1]
+        if at + 2 > der.length() or der[at] != 0x02 or der[at + 1].bit_and(0x80) != 0
+            return []
+        end
+        const length = der[at + 1].to_integer()
+        at = at + 2
+        if length == 0 or at + length > der.length()
+            return []
+        end
+        var value = der.slice(at, length: length)
+        // No sign: the first bit is 0. And no extra zero in front, unless the next bit needs it.
+        if value[0].bit_and(0x80) != 0 or (length > 1 and value[0] == 0 and value[1].bit_and(0x80) == 0)
+            return []
+        end
+        while value.length() > size and value[0] == 0
+            value = value.slice(1, length: value.length() - 1)
+        end
+        if value.length() > size
+            return []
+        end
+        var padded: Bytes = []
+        while padded.length() + value.length() < size
+            padded.add(0)
+        end
+        padded.add_all(value)
+        numbers.add(move padded)
+        at = at + length
+    end
+    if at != der.length()
+        return []
+    end
+    return numbers
+end
+
+function hashed(name: Text, data: Bytes) returns Bytes
+    if name == "sha256"
+        return crypto.sha256(data)
+    else if name == "sha384"
+        return crypto.sha384(data)
+    else if name == "sha512"
+        return crypto.sha512(data)
+    end
+    return []
+end
+
+// True if `signature`, in DER, is an ECDSA signature of `message` with the public point `key` on the
+// curve `curve`, "P-256" or "P-384", and the hash `hash`: "sha256", "sha384" or "sha512".
+public function verify(curve: Text, key: Bytes, hash: Text, message: Bytes, signature: Bytes) returns Boolean
+    const c = curve_named(curve) else return false
+    const count = c.p.limbs.length()
+    if key.length() != 1 + 2 * c.size or key[0] != 4
+        return false
+    end
+    const qx = modular.from_bytes(key.slice(1, length: c.size), count: count)
+    const qy = modular.from_bytes(key.slice(1 + c.size, length: c.size), count: count)
+    if modular.compare(qx, b: c.p.limbs) >= 0 or modular.compare(qy, b: c.p.limbs) >= 0 or not on_curve(qx, y: qy, c: c)
+        return false
+    end
+    const numbers = signature_numbers(signature, size: c.size)
+    if numbers.is_empty()
+        return false
+    end
+    const r = modular.from_bytes(numbers[0], count: count)
+    const s = modular.from_bytes(numbers[1], count: count)
+    if modular.is_zero(r) or modular.is_zero(s) or modular.compare(r, b: c.n.limbs) >= 0 or modular.compare(s, b: c.n.limbs) >= 0
+        return false
+    end
+    // e: the leftmost bits of the hash, as many as n has, and less n if that is still too large.
+    var digest = hashed(hash, data: message)
+    if digest.is_empty()
+        return false
+    end
+    if digest.length() > c.size
+        digest = digest.slice(0, length: c.size)
+    end
+    var e = modular.from_bytes(digest, count: count)
+    if modular.compare(e, b: c.n.limbs) >= 0
+        e = modular.minus(e, b: c.n.limbs)
+    end
+    const w = modular.inverse_modulo_prime(s, modulus: c.n)
+    const u1 = modular.times(e, b: w, modulus: c.n)
+    const u2 = modular.times(r, b: w, modulus: c.n)
+    const sum = combined(u1, u2: u2, q: point_of(qx, y: qy, c: c), c: c)
+    if modular.is_zero(sum.z)
+        return false
+    end
+    // x = X / Z^2, brought out of Montgomery's form, then modulo n.
+    const z = modular.out_of(sum.z, modulus: c.p)
+    const z_inverse = modular.inverse_modulo_prime(z, modulus: c.p)
+    const z2 = modular.times(z_inverse, b: z_inverse, modulus: c.p)
+    var x = modular.times(modular.out_of(sum.x, modulus: c.p), b: z2, modulus: c.p)
+    if modular.compare(x, b: c.n.limbs) >= 0
+        x = modular.minus(x, b: c.n.limbs)
+    end
+    return modular.compare(x, b: r) == 0
+end
+
+// ----- signing, in constant time -----
+//
+// Signing handles a secret, the private key, and the secret number k of each signature, so here nothing
+// branches on them or looks up memory with them (SECURITY.md): the arithmetic modulo p and n
+// takes off the modulus with masks, points are added with the complete formulas of Renes, Costello and
+// Batina (2016), which have no special cases, and the multiplication by k does the same work for every
+// bit. A TLS server signs its handshake with this.
+
+// A mask of all ones when `bit` is 1, and of zeros when it is 0.
+function mask_of(bit: UInt64) returns UInt64
+    const zero: UInt64 = 0
+    return zero.wrapping_subtract(bit)
+end
+
+// a where `mask` is all ones, b where it is zeros.
+function chosen(mask: UInt64, a: List<UInt64>, b: List<UInt64>) returns List<UInt64>
+    var out: List<UInt64> = []
+    for index in range(0, to: a.length() - 1)
+        out.add(a[index].bit_and(mask).bit_or(b[index].bit_and(mask.bit_not())))
+    end
+    return out
+end
+
+// a - b, and the borrow out of the top: 1 when a < b.
+record Difference
+    value: List<UInt64>
+    borrow: UInt64
+end
+
+function difference(a: List<UInt64>, b: List<UInt64>) returns Difference
+    var out: List<UInt64> = []
+    var borrow: UInt64 = 0
+    for index in range(0, to: a.length() - 1)
+        const d = a[index].wrapping_add(0x100000000).wrapping_subtract(b[index]).wrapping_subtract(borrow)
+        out.add(d.bit_and(0xFFFFFFFF))
+        borrow = d.shifted_right(32).bit_xor(1)
+    end
+    return Difference(value: move out, borrow: borrow)
+end
+
+// a + b modulo n, for a and b below n.
+function ct_add(a: List<UInt64>, b: List<UInt64>, modulus: modular.Modulus) returns List<UInt64>
+    var sum: List<UInt64> = []
+    var carry: UInt64 = 0
+    for index in range(0, to: a.length() - 1)
+        const s = a[index].wrapping_add(b[index]).wrapping_add(carry)
+        sum.add(s.bit_and(0xFFFFFFFF))
+        carry = s.shifted_right(32)
+    end
+    const less = difference(sum, b: modulus.limbs)
+    // Take n off when there was a carry, or when the sum was not below n.
+    const take = mask_of(carry.bit_or(less.borrow.bit_xor(1)))
+    return chosen(take, a: less.value, b: sum)
+end
+
+// a - b modulo n, for a and b below n.
+function ct_sub(a: List<UInt64>, b: List<UInt64>, modulus: modular.Modulus) returns List<UInt64>
+    const less = difference(a, b: b)
+    const add_back = mask_of(less.borrow)
+    var out: List<UInt64> = []
+    var carry: UInt64 = 0
+    for index in range(0, to: a.length() - 1)
+        const s = less.value[index].wrapping_add(modulus.limbs[index].bit_and(add_back)).wrapping_add(carry)
+        out.add(s.bit_and(0xFFFFFFFF))
+        carry = s.shifted_right(32)
+    end
+    return out
+end
+
+// a b / R modulo n (Montgomery's product), for a and b below n, with n taken off by a mask.
+function ct_mul(a: List<UInt64>, b: List<UInt64>, modulus: modular.Modulus) returns List<UInt64>
+    const count = modulus.limbs.length()
+    var t: List<UInt64> = []
+    for index in range(0, to: count + 1)
+        t.add(0)
+    end
+    for i in range(0, to: count - 1)
+        var carry: UInt64 = 0
+        for j in range(0, to: count - 1)
+            const sum = t[j].wrapping_add(a[j].wrapping_multiply(b[i])).wrapping_add(carry)
+            t[j] = sum.bit_and(0xFFFFFFFF)
+            carry = sum.shifted_right(32)
+        end
+        var sum = t[count].wrapping_add(carry)
+        t[count] = sum.bit_and(0xFFFFFFFF)
+        t[count + 1] = sum.shifted_right(32)
+        const m = t[0].wrapping_multiply(modulus.inverse).bit_and(0xFFFFFFFF)
+        sum = t[0].wrapping_add(m.wrapping_multiply(modulus.limbs[0]))
+        carry = sum.shifted_right(32)
+        for j in range(1, to: count - 1)
+            sum = t[j].wrapping_add(m.wrapping_multiply(modulus.limbs[j])).wrapping_add(carry)
+            t[j - 1] = sum.bit_and(0xFFFFFFFF)
+            carry = sum.shifted_right(32)
+        end
+        sum = t[count].wrapping_add(carry)
+        t[count - 1] = sum.bit_and(0xFFFFFFFF)
+        carry = sum.shifted_right(32)
+        t[count] = t[count + 1].wrapping_add(carry)
+    end
+    const low = t.slice(0, length: count)
+    const less = difference(low, b: modulus.limbs)
+    const take = mask_of(t[count].bit_or(less.borrow.bit_xor(1)))
+    return chosen(take, a: less.value, b: low)
+end
+
+// base^exponent modulo n, both in Montgomery's form, with a public exponent: the work depends on the
+// exponent, which is known to all (n - 2, or p - 2), and not on the base.
+function ct_power(base: List<UInt64>, exponent: List<UInt64>, one: List<UInt64>, modulus: modular.Modulus) returns List<UInt64>
+    var result = one.copy()
+    var bit = exponent.length() * 32 - 1
+    while bit >= 0
+        result = ct_mul(result, b: result, modulus: modulus)
+        if exponent[bit.divided_by(32)].shifted_right(bit % 32).bit_and(1) == 1
+            result = ct_mul(result, b: base, modulus: modulus)
+        end
+        bit = bit - 1
+    end
+    return result
+end
+
+// A point in projective coordinates (X : Y : Z), each in Montgomery's form modulo p: (X/Z, Y/Z), and
+// (0 : 1 : 0) for the point at infinity.
+record Projective
+    x: List<UInt64>
+    y: List<UInt64>
+    z: List<UInt64>
+end
+
+// P + Q for any P and Q, the same one or infinity too (Renes, Costello and Batina, Algorithm 4, a = -3).
+// `b` is the constant of the curve in Montgomery's form.
+function complete_add(p1: Projective, p2: Projective, b: List<UInt64>, m: modular.Modulus) returns Projective
+    var t0 = ct_mul(p1.x, b: p2.x, modulus: m)
+    var t1 = ct_mul(p1.y, b: p2.y, modulus: m)
+    var t2 = ct_mul(p1.z, b: p2.z, modulus: m)
+    var t3 = ct_add(p1.x, b: p1.y, modulus: m)
+    var t4 = ct_add(p2.x, b: p2.y, modulus: m)
+    t3 = ct_mul(t3, b: t4, modulus: m)
+    t4 = ct_add(t0, b: t1, modulus: m)
+    t3 = ct_sub(t3, b: t4, modulus: m)
+    t4 = ct_add(p1.y, b: p1.z, modulus: m)
+    var x3 = ct_add(p2.y, b: p2.z, modulus: m)
+    t4 = ct_mul(t4, b: x3, modulus: m)
+    x3 = ct_add(t1, b: t2, modulus: m)
+    t4 = ct_sub(t4, b: x3, modulus: m)
+    x3 = ct_add(p1.x, b: p1.z, modulus: m)
+    var y3 = ct_add(p2.x, b: p2.z, modulus: m)
+    x3 = ct_mul(x3, b: y3, modulus: m)
+    y3 = ct_add(t0, b: t2, modulus: m)
+    y3 = ct_sub(x3, b: y3, modulus: m)
+    var z3 = ct_mul(b, b: t2, modulus: m)
+    x3 = ct_sub(y3, b: z3, modulus: m)
+    z3 = ct_add(x3, b: x3, modulus: m)
+    x3 = ct_add(x3, b: z3, modulus: m)
+    z3 = ct_sub(t1, b: x3, modulus: m)
+    x3 = ct_add(t1, b: x3, modulus: m)
+    y3 = ct_mul(b, b: y3, modulus: m)
+    t1 = ct_add(t2, b: t2, modulus: m)
+    t2 = ct_add(t1, b: t2, modulus: m)
+    y3 = ct_sub(y3, b: t2, modulus: m)
+    y3 = ct_sub(y3, b: t0, modulus: m)
+    t1 = ct_add(y3, b: y3, modulus: m)
+    y3 = ct_add(t1, b: y3, modulus: m)
+    t1 = ct_add(t0, b: t0, modulus: m)
+    t0 = ct_add(t1, b: t0, modulus: m)
+    t0 = ct_sub(t0, b: t2, modulus: m)
+    t1 = ct_mul(t4, b: y3, modulus: m)
+    t2 = ct_mul(t0, b: y3, modulus: m)
+    y3 = ct_mul(x3, b: z3, modulus: m)
+    y3 = ct_add(y3, b: t2, modulus: m)
+    x3 = ct_mul(t3, b: x3, modulus: m)
+    x3 = ct_sub(x3, b: t1, modulus: m)
+    z3 = ct_mul(t4, b: z3, modulus: m)
+    t1 = ct_mul(t3, b: t0, modulus: m)
+    z3 = ct_add(z3, b: t1, modulus: m)
+    return Projective(x: move x3, y: move y3, z: move z3)
+end
+
+function one_limbs(count: Integer) returns List<UInt64>
+    var out: List<UInt64> = []
+    for index in range(1, to: count)
+        out.add(0)
+    end
+    out[0] = 1
+    return out
+end
+
+// k P, for a secret k below n and any point P: a doubling and an addition for every bit, the result
+// chosen with a mask.
+function times(k: List<UInt64>, point: Projective, c: Curve) returns Projective
+    const m = c.p
+    const count = m.limbs.length()
+    const one = ct_into(one_limbs(count), modulus: m)
+    const b = ct_into(c.b, modulus: m)
+    var r = Projective(x: zero_of(c), y: one.copy(), z: zero_of(c))
+    var bit = count * 32 - 1
+    while bit >= 0
+        r = complete_add(r, p2: r, b: b, m: m)
+        const sum = complete_add(r, p2: point, b: b, m: m)
+        const take = mask_of(k[bit.divided_by(32)].shifted_right(bit % 32).bit_and(1))
+        r = Projective(x: chosen(take, a: sum.x, b: r.x), y: chosen(take, a: sum.y, b: r.y), z: chosen(take, a: sum.z, b: r.z))
+        bit = bit - 1
+    end
+    return r
+end
+
+// The affine x and y of a point that is not infinity, out of Montgomery's form.
+function affine_of(r: Projective, c: Curve) returns List<List<UInt64>>
+    const m = c.p
+    const count = m.limbs.length()
+    const one = ct_into(one_limbs(count), modulus: m)
+    var two = one_limbs(count)
+    two[0] = 2
+    const z_inverse = ct_power(r.z, exponent: modular.minus(m.limbs, b: two), one: one, modulus: m)
+    return [ct_out(ct_mul(r.x, b: z_inverse, modulus: m), modulus: m), ct_out(ct_mul(r.y, b: z_inverse, modulus: m), modulus: m)]
+end
+
+// The generator of the curve, in projective coordinates.
+function generator(c: Curve) returns Projective
+    const m = c.p
+    return Projective(x: ct_into(c.gx, modulus: m), y: ct_into(c.gy, modulus: m), z: ct_into(one_limbs(m.limbs.length()), modulus: m))
+end
+
+// k G, for a secret k below n. Gives the affine x, out of Montgomery's form.
+function base_times(k: List<UInt64>, c: Curve) returns List<UInt64>
+    const both = affine_of(times(k, point: generator(c), c: c), c: c)
+    return both[0].copy()
+end
+
+// The big-endian bytes of a number of limbs, `size` bytes long.
+function bytes_of(value: List<UInt64>, size: Integer) returns Bytes
+    return modular.to_bytes(value, length: size)
+end
+
+// The DER of the signature (r, s): two positive INTEGERs in a SEQUENCE.
+function der_of(r: Bytes, s: Bytes) returns Bytes
+    var body: Bytes = []
+    for part in [r.copy(), s.copy()]
+        var value = part.copy()
+        while value.length() > 1 and value[0] == 0 and value[1].bit_and(0x80) == 0
+            value = value.slice(1, length: value.length() - 1)
+        end
+        if value[0].bit_and(0x80) != 0
+            var padded: Bytes = [0]
+            padded.add_all(value)
+            value = move padded
+        end
+        body.add(2)
+        body.add(value.length().to_byte() else 0)
+        body.add_all(value)
+    end
+    var out: Bytes = [0x30, body.length().to_byte() else 0]
+    out.add_all(body)
+    return out
+end
+
+// HMAC with the hash `name`, for a name that `sign_numbers` has looked at.
+function keyed(name: Text, key: Bytes, data: Bytes) returns Bytes
+    return crypto.hmac(name, key: key, data: data) else []
+end
+
+// The secret number k: from the private key, the hash of the message and fresh random bytes, with HMAC
+// as the generator of RFC 6979 (section 3.6 allows the random bytes), then 16 bytes more than n has,
+// taken modulo n, as FIPS 186-5 (A.2.1) does. That way no candidate is passed over, and nothing branches
+// on k: what it is modulo n is found with Montgomery's product and a mask.
+function nonce_of(private: Bytes, digest: Bytes, extra: Bytes, c: Curve, hash: Text) returns List<UInt64>
+    const size = c.size
+    const count = c.p.limbs.length()
+    const n = c.n
+    var h = modular.from_bytes(digest.slice(0, length: if_shorter(digest.length(), size: size)), count: count)
+    const reduced = difference(h, b: n.limbs)
+    h = chosen(mask_of(reduced.borrow.bit_xor(1)), a: reduced.value, b: h)
+    var v: Bytes = []
+    var k: Bytes = []
+    const length = hashed(hash, data: []).length()
+    for index in range(1, to: length)
+        v.add(1)
+        k.add(0)
+    end
+    for round in [0, 1]
+        var input = v.copy()
+        input.add(round.to_byte() else 0)
+        input.add_all(private)
+        input.add_all(bytes_of(h, size: size))
+        input.add_all(extra)
+        k = keyed(hash, key: k, data: input)
+        v = keyed(hash, key: k, data: v)
+    end
+    var t: Bytes = []
+    while t.length() < size + 16
+        v = keyed(hash, key: k, data: v)
+        t.add_all(v)
+    end
+    // t is high times 2^(8 size), which is R, plus low: high R is high R^2 / R, and low is below 2n.
+    const high = modular.from_bytes(t.slice(0, length: 16), count: count)
+    var low = modular.from_bytes(t.slice(16, length: size), count: count)
+    const less = difference(low, b: n.limbs)
+    low = chosen(mask_of(less.borrow.bit_xor(1)), a: less.value, b: low)
+    return ct_add(ct_mul(high, b: n.r_squared, modulus: n), b: low, modulus: n)
+end
+
+// a in Montgomery's form, and back, with no branch on a.
+function ct_into(a: List<UInt64>, modulus: modular.Modulus) returns List<UInt64>
+    return ct_mul(a, b: modulus.r_squared, modulus: modulus)
+end
+
+function ct_out(a: List<UInt64>, modulus: modular.Modulus) returns List<UInt64>
+    return ct_mul(a, b: one_limbs(modulus.limbs.length()), modulus: modulus)
+end
+
+function if_shorter(length: Integer, size: Integer) returns Integer
+    if length < size
+        return length
+    end
+    return size
+end
+
+// An ECDSA signature in DER of `message` with the private key `private` (its number d, `size` bytes) on
+// the curve `curve` ("P-256" or "P-384"), the hash `hash` ("sha256" or "sha384"), and 32 fresh random
+// bytes, which make the signature hedged: different each time, and still safe if the random bytes are
+// not. Fails for a curve, hash or key that is not one.
+public function sign(curve: Text, private: Bytes, hash: Text, message: Bytes, random: Bytes) returns Bytes fails CurveError
+    if (curve == "P-256" or curve == "P-384") and not is_private_key(curve, private: private)
+        fail CurveError(message: "This is not a private key on {curve}: it has to be a number from 1 to n - 1, in as many bytes as the curve has")
+    end
+    const numbers = try sign_numbers(curve, private: private, hash: hash, message: message, random: random)
+    const half = numbers.length().divided_by(2)
+    return der_of(numbers.slice(0, length: half), s: numbers.slice(half, length: half))
+end
+
+// The same, as the two numbers r and s, each as many bytes as the curve's, one after the other. They
+// are the signature, and so public: putting them in DER looks at their bytes. This is the part that
+// decides nothing by the key, so it does not ask whether the key is a number from 1 to n - 1 as `sign`
+// does: with 0 it gives a signature that proves nothing.
+public function sign_numbers(curve: Text, private: Bytes, hash: Text, message: Bytes, random: Bytes) returns Bytes fails CurveError
+    const c = curve_named(curve) else fail CurveError(message: "ECDSA signs on P-256 or P-384, and not on {curve}")
+    if private.length() != c.size or (hash != "sha256" and hash != "sha384")
+        fail CurveError(message: "An ECDSA private key on {curve} is {c.size} bytes, and the hash SHA-256 or SHA-384")
+    end
+    const count = c.p.limbs.length()
+    const n = c.n
+    const d = modular.from_bytes(private, count: count)
+    const digest = hashed(hash, data: message)
+    const k = nonce_of(private, digest: digest, extra: random, c: c, hash: hash)
+    var x = base_times(k, c: c)
+    const x_less = difference(x, b: n.limbs)
+    x = chosen(mask_of(x_less.borrow.bit_xor(1)), a: x_less.value, b: x)  // r = x modulo n
+    var e = modular.from_bytes(digest.slice(0, length: if_shorter(digest.length(), size: c.size)), count: count)
+    const e_less = difference(e, b: n.limbs)
+    e = chosen(mask_of(e_less.borrow.bit_xor(1)), a: e_less.value, b: e)
+    // s = (e + r d) / k modulo n, in Montgomery's form modulo n.
+    const one = ct_into(one_limbs(count), modulus: n)
+    var two = one_limbs(count)
+    two[0] = 2
+    const k_inverse = ct_power(ct_into(k, modulus: n), exponent: modular.minus(n.limbs, b: two), one: one, modulus: n)
+    const rd = ct_mul(ct_into(x, modulus: n), b: ct_into(d, modulus: n), modulus: n)
+    const sum = ct_add(ct_into(e, modulus: n), b: rd, modulus: n)
+    const s = ct_out(ct_mul(sum, b: k_inverse, modulus: n), modulus: n)
+    // r or s is zero about once in 2^256 signatures: as likely as guessing the key, so it is not looked for.
+    var numbers = bytes_of(x, size: c.size)
+    numbers.add_all(bytes_of(s, size: c.size))
+    return numbers
+end
+
+// The public point, 4 then x then y, of a private key: for checking that a key belongs to a certificate,
+// and for the public half of a key exchange. Fails for a key that is not a number from 1 to n - 1.
+public function public_of(curve: Text, private: Bytes) returns Bytes fails CurveError
+    if (curve == "P-256" or curve == "P-384") and not is_private_key(curve, private: private)
+        fail CurveError(message: "This is not a private key on {curve}: it has to be a number from 1 to n - 1, in as many bytes as the curve has")
+    end
+    return try raw_public_of(curve, private: private)
+end
+
+// `public_of` without asking whether the key is one: the part that decides nothing by the key. With 0
+// it gives 4 and zeros, which is no point.
+public function raw_public_of(curve: Text, private: Bytes) returns Bytes fails CurveError
+    const c = curve_named(curve) else fail CurveError(message: "Not a curve: {curve}")
+    if private.length() != c.size
+        fail CurveError(message: "An ECDSA private key on {curve} is {c.size} bytes")
+    end
+    const k = modular.from_bytes(private, count: c.p.limbs.length())
+    const both = affine_of(times(k, point: generator(c), c: c), c: c)
+    var out: Bytes = [4]
+    out.add_all(bytes_of(both[0], size: c.size))
+    out.add_all(bytes_of(both[1], size: c.size))
+    return out
+end
+
+// ----- key exchange (ECDH, for TLS) -----
+
+// True if `private` can be the secret of a key exchange on `curve`: as many bytes as the curve's, and a
+// number from 1 to n - 1. Random bytes are out of range about once in 2^32 tries on P-256 and never in
+// practice on P-384, so the caller takes new ones then. Compares without branching on the bytes.
+public function is_private_key(curve: Text, private: Bytes) returns Boolean
+    const c = curve_named(curve) else return false
+    if private.length() != c.size
+        return false
+    end
+    const k = modular.from_bytes(private, count: c.p.limbs.length())
+    const below = difference(k, b: c.n.limbs).borrow
+    var any: UInt64 = 0
+    for limb in k
+        any = any.bit_or(limb)
+    end
+    const zero: UInt64 = 0
+    const nonzero = zero.wrapping_subtract(any).bit_or(any).shifted_right(63)
+    return below.bit_and(nonzero) == 1
+end
+
+// The shared secret of ECDH (SEC 1, section 3.3.1): the x of `private` times the other side's point
+// `public`, which is 4 then x then y. Fails for a point that is not on the curve, which is how a
+// key exchange on a curve is attacked, and for a private key that is not a number from 1 to n - 1. The
+// multiplication is the constant-time one of signing.
+public function shared_secret(curve: Text, private: Bytes, public: Bytes) returns Bytes fails CurveError
+    if (curve == "P-256" or curve == "P-384") and not is_private_key(curve, private: private)
+        fail CurveError(message: "This is not a private key on {curve}: it has to be a number from 1 to n - 1, in as many bytes as the curve has")
+    end
+    return try raw_shared_secret(curve, private: private, public: public)
+end
+
+// `shared_secret` without asking whether the private key is one: the part that decides nothing by it.
+// With 0 it gives zeros.
+public function raw_shared_secret(curve: Text, private: Bytes, public: Bytes) returns Bytes fails CurveError
+    const c = curve_named(curve) else fail CurveError(message: "ECDH works on P-256 or P-384, and not on {curve}")
+    if private.length() != c.size
+        fail CurveError(message: "An ECDH private key on {curve} is {c.size} bytes")
+    end
+    if public.length() != 1 + 2 * c.size or public[0] != 4
+        fail CurveError(message: "A point on {curve} is 4 and then its two coordinates, {1 + 2 * c.size} bytes")
+    end
+    const count = c.p.limbs.length()
+    const x = modular.from_bytes(public.slice(1, length: c.size), count: count)
+    const y = modular.from_bytes(public.slice(1 + c.size, length: c.size), count: count)
+    if modular.compare(x, b: c.p.limbs) >= 0 or modular.compare(y, b: c.p.limbs) >= 0 or not on_curve(x, y: y, c: c)
+        fail CurveError(message: "The point is not on {curve}")
+    end
+    const m = c.p
+    const point = Projective(x: ct_into(x, modulus: m), y: ct_into(y, modulus: m), z: ct_into(one_limbs(count), modulus: m))
+    const k = modular.from_bytes(private, count: count)
+    const both = affine_of(times(k, point: point, c: c), c: c)
+    return bytes_of(both[0], size: c.size)
+end

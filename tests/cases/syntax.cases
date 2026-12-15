@@ -1,0 +1,1472 @@
+=== the lexer: awkward cases
+--- primer build $PRIMER/compiler/show_tokens.primer -o show_tokens
+--- prints
+Built show_tokens
+--- bytes empty.primer
+
+--- start show_tokens empty.primer
+--- prints
+1:1 eof [""]
+--- file only_comment.primer
+// nothing here
+--- start show_tokens only_comment.primer
+--- prints
+2:1 eof [""]
+--- bytes no_final_newline.primer
+6d6f64756c65206d
+--- start show_tokens no_final_newline.primer
+--- prints
+1:1 keyword ["module"]
+1:8 name ["m"]
+1:9 newline ["\n"]
+1:9 eof [""]
+--- file numbers.primer
+1 22 3.5 1_000 4.x 7.to_text() 1..2 0.0
+--- start show_tokens numbers.primer
+--- prints
+1:1 integer ["1"]
+1:3 integer ["22"]
+1:6 decimal ["3.5"]
+1:10 integer ["1000"]
+1:16 integer ["4"]
+1:17 op ["."]
+1:18 name ["x"]
+1:20 integer ["7"]
+1:21 op ["."]
+1:22 name ["to_text"]
+1:29 op ["("]
+1:30 op [")"]
+1:32 integer ["1"]
+1:33 op ["."]
+1:34 op ["."]
+1:35 integer ["2"]
+1:37 decimal ["0.0"]
+1:40 newline ["\n"]
+2:1 eof [""]
+--- file other_bases.primer
+0xFF 0xff 0x0 0x7FFF_FFFF 0b1010 0b0 0b1111_0000 0xFFFFFFFFFFFFFFFFFFFF 0x1.5 0b1.x 0b12 0xg 0 0.5 0x_F
+--- start show_tokens other_bases.primer
+--- prints
+error 1:90 A number that starts with `0x` needs digits after it, as in `0xFF`.
+--- file operators.primer
+a==b!=c<=d>=e<f>g=h+i-j*k/l%m(n)[o],p:q.r?s
+--- start show_tokens operators.primer
+--- prints
+1:1 name ["a"]
+1:2 op ["=="]
+1:4 name ["b"]
+1:5 op ["!="]
+1:7 name ["c"]
+1:8 op ["<="]
+1:10 name ["d"]
+1:11 op [">="]
+1:13 name ["e"]
+1:14 op ["<"]
+1:15 name ["f"]
+1:16 op [">"]
+1:17 name ["g"]
+1:18 op ["="]
+1:19 name ["h"]
+1:20 op ["+"]
+1:21 name ["i"]
+1:22 op ["-"]
+1:23 name ["j"]
+1:24 op ["*"]
+1:25 name ["k"]
+1:26 op ["/"]
+1:27 name ["l"]
+1:28 op ["%"]
+1:29 name ["m"]
+1:30 op ["("]
+1:31 name ["n"]
+1:32 op [")"]
+1:33 op ["["]
+1:34 name ["o"]
+1:35 op ["]"]
+1:36 op [","]
+1:37 name ["p"]
+1:38 op [":"]
+1:39 name ["q"]
+1:40 op ["."]
+1:41 name ["r"]
+1:42 op ["?"]
+1:43 name ["s"]
+1:44 newline ["\n"]
+2:1 eof [""]
+--- file lines_inside_brackets.primer
+f(a,
+  b, [1,
+ 2])
+next
+--- start show_tokens lines_inside_brackets.primer
+--- prints
+1:1 name ["f"]
+1:2 op ["("]
+1:3 name ["a"]
+1:4 op [","]
+2:3 name ["b"]
+2:4 op [","]
+2:6 op ["["]
+2:7 integer ["1"]
+2:8 op [","]
+3:2 integer ["2"]
+3:3 op ["]"]
+3:4 op [")"]
+3:5 newline ["\n"]
+4:1 name ["next"]
+4:5 newline ["\n"]
+5:1 eof [""]
+--- file unbalanced_close.primer
+) ]
+word
+--- start show_tokens unbalanced_close.primer
+--- prints
+1:1 op [")"]
+1:3 op ["]"]
+1:4 newline ["\n"]
+2:1 name ["word"]
+2:5 newline ["\n"]
+3:1 eof [""]
+--- file text.primer
+x = "plain" "" "a{b}c" "{a}{b}" "tab\there \"quoted\" \\ \{braces\} \r\n"
+--- start show_tokens text.primer
+--- prints
+1:1 name ["x"]
+1:3 op ["="]
+1:5 string [""] text["plain"]
+1:13 string [""] text[""]
+1:16 string [""] text["a"] code@1:19["b"] text["c"]
+1:24 string [""] code@1:26["a"] code@1:29["b"]
+1:33 string [""] text["tab	here \"quoted\" \\ {braces} \n"]
+1:74 newline ["\n"]
+2:1 eof [""]
+--- file nested_text.primer
+x = "outer {f("inner {g("deep")} more", [1, 2])} end {  spaced  }"
+--- start show_tokens nested_text.primer
+--- prints
+1:1 name ["x"]
+1:3 op ["="]
+1:5 string [""] text["outer "] code@1:13["f(\"inner {g(\"deep\")} more\", [1, 2])"] text[" end "] code@1:55["  spaced  "]
+1:67 newline ["\n"]
+2:1 eof [""]
+--- file unicode.primer
+ключ = "héllo ✓ {naïve}" // комментарий
+--- start show_tokens unicode.primer
+--- prints
+1:1 name ["ключ"]
+1:6 op ["="]
+1:8 string [""] text["héllo ✓ "] code@1:18["naïve"]
+1:26 newline ["\n"]
+2:1 eof [""]
+--- bytes crlf.primer
+6d6f64756c65206d0d0a696d706f7274207072696d65722e636f6e736f6c650d0a
+--- start show_tokens crlf.primer
+--- prints
+1:1 keyword ["module"]
+1:8 name ["m"]
+1:10 newline ["\n"]
+2:1 keyword ["import"]
+2:8 name ["primer"]
+2:14 op ["."]
+2:15 name ["console"]
+2:23 newline ["\n"]
+3:1 eof [""]
+--- file bad_character.primer
+x = 1 $ 2
+--- start show_tokens bad_character.primer
+--- prints
+error 1:7 Unexpected character `$`.
+--- file bad_escape.primer
+x = "a\qb"
+--- start show_tokens bad_escape.primer
+--- prints
+error 1:7 Unknown escape `\q` in text.
+--- file unclosed_text.primer
+x = "abc
+y = 2
+--- start show_tokens unclosed_text.primer
+--- prints
+error 1:5 This text is missing its closing `"`.
+--- file unclosed_code.primer
+x = "abc {def"
+--- start show_tokens unclosed_code.primer
+--- prints
+error 1:14 This text is missing its closing `"`.
+--- file stray_brace.primer
+x = "abc } def"
+--- start show_tokens stray_brace.primer
+--- prints
+error 1:10 A `}` in text must be written `\}`.
+--- file plain_text.primer
+x = 'as \d{3} "is"' '' 'it''s' '''' 'é ✓' + 'a' // 'not text'
+--- start show_tokens plain_text.primer
+--- prints
+1:1 name ["x"]
+1:3 op ["="]
+1:5 string [""] text["as \\d{3} \"is\""]
+1:21 string [""] text[""]
+1:24 string [""] text["it's"]
+1:32 string [""] text["'"]
+1:37 string [""] text["é ✓"]
+1:43 op ["+"]
+1:45 string [""] text["a"]
+1:49 newline ["\n"]
+2:1 eof [""]
+--- file plain_text_in_code.primer
+x = "a {f('}', '"')} b {'it''s'}"
+--- start show_tokens plain_text_in_code.primer
+--- prints
+1:1 name ["x"]
+1:3 op ["="]
+1:5 string [""] text["a "] code@1:9["f('}', '\"')"] text[" b "] code@1:25["'it''s'"]
+1:34 newline ["\n"]
+2:1 eof [""]
+--- file unclosed_plain_text.primer
+x = 'abc
+y = 2
+--- start show_tokens unclosed_plain_text.primer
+--- prints
+error 1:5 This text is missing its closing `'`.
+--- file unclosed_plain_text_in_code.primer
+x = "a {f('b)} c"
+--- start show_tokens unclosed_plain_text_in_code.primer
+--- prints
+error 1:11 This text is missing its closing `'`.
+=== the parser: every kind of syntax
+--- primer build $PRIMER/compiler/show_syntax.primer -o show_syntax
+--- prints
+Built show_syntax
+--- file everything.primer
+module m
+import primer.console
+import other
+record R
+ a: Integer
+ b: List<Map<Text, other.T?>>
+ c: function(Integer, Text) returns Boolean
+end
+variant V
+ one
+ two(x: Integer, y: Text?)
+end
+function f(self: R, change a: Integer, move b: Text) returns Integer fails other.E
+ uses console, files
+ example f(1) == 2
+ example true
+ const x: Integer? = nothing
+ var y = [1, 2, 3]
+ const z = [:]
+ const w = [1: "a", 2: "b"]
+ y[0] = -x + 2 * (3 - 4) / 5 % 6
+ self.a = 007
+ if not a and b or c
+  return 1
+ else if x == 2
+  fail error
+ else
+  break
+ end
+ if const n = x
+  return n
+ else if const m = h()
+  return m
+ else if n == 1
+ end
+ for item in y
+  continue
+ end
+ while true
+ end
+ match v
+  case one
+  case two(p, q)
+   return p
+  else
+ end
+ const r = g(1, b: change y, c: move z) else fail other.E(m: "x{y[0]} {f("n")}")
+ const s = h() else return
+ const t = h() else return 0
+ const u = h() else 1.5
+ const v = h() else
+  console.print("no")
+  return 3
+ end
+ return v.w.x(1).y[2]
+end
+function g()
+end
+--- start show_syntax everything.primer
+--- prints
+module m @1:1
+import primer.console @2:1
+import other @3:1
+record R @4:8 (field@5:2 a (type@5:5 Integer -)) (field@6:2 b (type@6:5 List - (type@6:10 Map - (type@6:14 Text -) (type@6:20 other.T ?)))) (field@7:2 c (type@7:5 function - (type@7:14 Integer -) (type@7:23 Text -) -> (type@7:37 Boolean -)))
+variant V @9:9 (case@10:2 one) (case@11:2 two (field@11:6 x (type@11:9 Integer -)) (field@11:18 y (type@11:21 Text ?)))
+function f @13:10 (param@13:12 self - (type@13:18 R -)) (param@13:28 a change (type@13:31 Integer -)) (param@13:45 b move (type@13:48 Text -)) returns (type@13:62 Integer -) fails (type@13:76 other.E -) uses console@14:7 files@14:16
+  example (binary@15:15 == (call@15:10 (name@15:10 f) (arg@15:12 - - (integer@15:12 1))) (integer@15:18 2))
+  example (boolean@16:10 true)
+  (const@17:8 x (type@17:11 Integer ?) (nothing@17:22))
+  (var@18:6 y - (list@18:10 (integer@18:11 1) (integer@18:14 2) (integer@18:17 3)))
+  (const@19:8 z - (map@19:12))
+  (const@20:8 w - (map@20:12 ((integer@20:13 1) (text@20:16 ["a"])) ((integer@20:21 2) (text@20:24 ["b"]))))
+  (assign@21:2 (index@21:3 (name@21:2 y) (integer@21:4 0)) (binary@21:12 + (unary@21:9 - (name@21:10 x)) (binary@21:30 % (binary@21:26 / (binary@21:16 * (integer@21:14 2) (binary@21:21 - (integer@21:19 3) (integer@21:23 4))) (integer@21:28 5)) (integer@21:32 6))))
+  (assign@22:2 (field@22:7 (name@22:2 self) a) (integer@22:11 7))
+  (if@23:2 (branch (binary@23:17 or (binary@23:11 and (unary@23:5 not (name@23:9 a)) (name@23:15 b)) (name@23:20 c)) (return@24:3 (integer@24:10 1))) (branch (binary@25:12 == (name@25:10 x) (integer@25:15 2)) (fail@26:3 (error@26:8))) (else (break@28:3)))
+  (if@30:2 (branch (bind@30:11 n (name@30:15 x)) (return@31:3 (name@31:10 n))) (branch (bind@32:16 m (call@32:20 (name@32:20 h))) (return@33:3 (name@33:10 m))) (branch (binary@34:12 == (name@34:10 n) (integer@34:15 1))))
+  (for@36:6 item (name@36:14 y) (continue@37:3))
+  (while@39:2 (boolean@39:8 true))
+  (match@41:2 (name@41:8 v) (case@42:3 one :) (case@43:3 two (bind@43:12 p) (bind@43:15 q) : (return@44:4 (name@44:11 p))) (else))
+  (const@47:8 r - (else@47:41 (call@47:12 (name@47:12 g) (arg@47:14 - - (integer@47:14 1)) (arg@47:17 b change (name@47:27 y)) (arg@47:30 c - (move@47:33 (name@47:38 z)))) (fail (call@47:57 (field@47:57 (name@47:51 other) E) (arg@47:59 m - (text@47:62 ["x"] (index@47:66 (name@47:65 y) (integer@47:67 0)) [" "] (call@47:72 (name@47:72 f) (arg@47:74 - - (text@47:74 ["n"])))))))))
+  (const@48:8 s - (else@48:16 (call@48:12 (name@48:12 h)) (return)))
+  (const@49:8 t - (else@49:16 (call@49:12 (name@49:12 h)) (return (integer@49:28 0))))
+  (const@50:8 u - (else@50:16 (call@50:12 (name@50:12 h)) (value (decimal@50:21 1.5))))
+  (const@51:8 v - (else@51:16 (call@51:12 (name@51:12 h)) (block (expr@52:3 (call@52:11 (field@52:11 (name@52:3 console) print) (arg@52:17 - - (text@52:17 ["no"])))) (return@53:3 (integer@53:10 3)))))
+  (return@55:2 (index@55:19 (field@55:18 (call@55:13 (field@55:13 (field@55:11 (name@55:9 v) w) x) (arg@55:15 - - (integer@55:15 1))) y) (integer@55:20 2)))
+function g @57:10 returns - fails - uses
+--- file keyword_fields.primer
+module m
+record R
+ returns: Integer
+ fails: Text
+ if: Boolean
+end
+variant V
+ one(match: Integer, for: Text)
+end
+function f(r: R) returns R
+ const x = r.returns + r.if.else.match
+ return R(returns: 1, fails: "x", if: true)
+end
+--- start show_syntax keyword_fields.primer
+--- prints
+module m @1:1
+record R @2:8 (field@3:2 returns (type@3:11 Integer -)) (field@4:2 fails (type@4:9 Text -)) (field@5:2 if (type@5:6 Boolean -))
+variant V @7:9 (case@8:2 one (field@8:6 match (type@8:13 Integer -)) (field@8:22 for (type@8:27 Text -)))
+function f @10:10 (param@10:12 r - (type@10:15 R -)) returns (type@10:26 R -) fails - uses
+  (const@11:8 x - (binary@11:22 + (field@11:14 (name@11:12 r) returns) (field@11:34 (field@11:29 (field@11:26 (name@11:24 r) if) else) match)))
+  (return@12:2 (call@12:9 (name@12:9 R) (arg@12:11 returns - (integer@12:20 1)) (arg@12:23 fails - (text@12:30 ["x"])) (arg@12:35 if - (boolean@12:39 true))))
+--- file generics.primer
+module m
+import other
+record Pair<A, B> implements Showable, other.Shape
+ where A is Comparable and Showable
+
+ where B is other.Shape
+ first: A
+ second: List<B>
+end
+variant Tree<T> implements Showable
+ where T is Comparable
+ leaf
+ node(left: Tree<T>, value: T)
+end
+record implements
+ where: Integer
+ is: Integer
+end
+interface Shape
+ function area(self) returns Integer
+ function grow(change self, by: Integer, move with: List<Text>) returns Shape fails other.E
+  uses console, files
+  uses files under "a/"
+
+ function drop(move self)
+end
+interface Empty
+end
+function first<A, B>(pair: Pair<A, B>, interface: Integer) returns A fails E
+ where A is Comparable
+ where B is Showable and other.Shape
+ uses console
+ example first<Integer, Text>(p) == 1
+ const where = empty<Integer>()
+ const is = Tree<Text>.leaf
+ const t = other.Tree<Map<Text, Integer?>>.node(left: is, value: 1)
+ const p = Pair<Integer, List<Text>>(first: 1, second: [])
+ const q = a < b
+ const r = a < b and c > d
+ const u = f(a < b, c > (d))
+ const v = [make<Integer>, x.y<Text>(1)]
+ const w = a<b>.c
+ const x = a<b> + 1
+ const y = a < b > c
+ const z = wrap<
+  Integer,
+  Text
+ >(1)
+ interface = interface + 1
+ return pair.first
+end
+--- start show_syntax generics.primer
+--- prints
+error 43:15 Comparisons cannot be chained. Join two comparisons with `and`.
+--- file scopes.primer
+module m
+function f()
+ uses console, clock
+ uses files under "reports/", "config/"
+ uses environment only "HOME"
+
+ uses network to "api.example.com"
+ uses process running "git"
+ uses random
+ example f() == 1
+ return
+end
+function g()
+ uses files anyhow ""
+end
+--- start show_syntax scopes.primer
+--- prints
+module m @1:1
+function f @2:10 returns - fails - uses console@3:7 clock@3:16 files@4:7 environment@5:7 network@7:7 process@8:7 random@9:7 (scope@4:7 files under ["reports/"]@4:19 ["config/"]@4:31) (scope@5:7 environment only ["HOME"]@5:24) (scope@7:7 network to ["api.example.com"]@7:18) (scope@8:7 process running ["git"]@8:23)
+  example (binary@10:14 == (call@10:10 (name@10:10 f)) (integer@10:17 1))
+  (return@11:2)
+function g @13:10 returns - fails - uses files@14:7 (scope@14:7 files anyhow [""]@14:20)
+--- file anonymous.primer
+module m
+function f()
+ const a = items.filter(function(item) item.price < 10)
+ const b = items.map(function(item)
+  const double = item * 2
+  return double
+ end)
+ const c = fold(items, start: 0, with: function(total, item) total + item)
+ const d = each(items, action: function()
+  if true
+   return
+  end
+
+  g([1,
+   2], h(3,
+   4))
+ end, more: 2)
+ const e = outer(function(a)
+  return inner(function(b)
+   return a + b
+  end)
+ end)
+ const g = [function() 1, function(x) x else 2]
+ const h = call(
+  1,
+  function(x)
+   return x
+  end
+ )
+ run(function() g(1,
+  2))
+ const i = function(x) x
+ const j = function(x)
+  return x
+ end
+end
+--- start show_syntax anonymous.primer
+--- prints
+module m @1:1
+function f @2:10 returns - fails - uses
+  (const@3:8 a - (call@3:18 (field@3:18 (name@3:12 items) filter) (arg@3:25 - - (function@3:25 (param@3:34 item - -) = (binary@3:51 < (field@3:45 (name@3:40 item) price) (integer@3:53 10))))))
+  (const@4:8 b - (call@4:18 (field@4:18 (name@4:12 items) map) (arg@4:22 - - (function@4:22 (param@4:31 item - -) : (const@5:9 double - (binary@5:23 * (name@5:18 item) (integer@5:25 2))) (return@6:3 (name@6:10 double))))))
+  (const@8:8 c - (call@8:12 (name@8:12 fold) (arg@8:17 - - (name@8:17 items)) (arg@8:24 start - (integer@8:31 0)) (arg@8:34 with - (function@8:40 (param@8:49 total - -) (param@8:56 item - -) = (binary@8:68 + (name@8:62 total) (name@8:70 item))))))
+  (const@9:8 d - (call@9:12 (name@9:12 each) (arg@9:17 - - (name@9:17 items)) (arg@9:24 action - (function@9:32 : (if@10:3 (branch (boolean@10:6 true) (return@11:4))) (expr@14:3 (call@14:3 (name@14:3 g) (arg@14:5 - - (list@14:5 (integer@14:6 1) (integer@15:4 2))) (arg@15:8 - - (call@15:8 (name@15:8 h) (arg@15:10 - - (integer@15:10 3)) (arg@16:4 - - (integer@16:4 4)))))))) (arg@17:7 more - (integer@17:13 2))))
+  (const@18:8 e - (call@18:12 (name@18:12 outer) (arg@18:18 - - (function@18:18 (param@18:27 a - -) : (return@19:3 (call@19:10 (name@19:10 inner) (arg@19:16 - - (function@19:16 (param@19:25 b - -) : (return@20:4 (binary@20:13 + (name@20:11 a) (name@20:15 b)))))))))))
+  (const@23:8 g - (list@23:12 (function@23:13 = (integer@23:24 1)) (function@23:27 (param@23:36 x - -) = (else@23:41 (name@23:39 x) (value (integer@23:46 2))))))
+  (const@24:8 h - (call@24:12 (name@24:12 call) (arg@25:3 - - (integer@25:3 1)) (arg@26:3 - - (function@26:3 (param@26:12 x - -) : (return@27:4 (name@27:11 x))))))
+  (expr@30:2 (call@30:2 (name@30:2 run) (arg@30:6 - - (function@30:6 = (call@30:17 (name@30:17 g) (arg@30:19 - - (integer@30:19 1)) (arg@31:3 - - (integer@31:3 2)))))))
+  (const@32:8 i - (function@32:12 (param@32:21 x - -) = (name@32:24 x)))
+  (const@33:8 j - (function@33:12 (param@33:21 x - -) : (return@34:3 (name@34:10 x))))
+--- file tasks.primer
+module m
+function f() returns Integer fails E
+ together
+  start g(1)
+  start h.i(2, by: 3)
+ end
+ together at most 4
+  for item in items
+   start g(item)
+  end
+ end into results
+ try together within 2.5 at most n + 1
+  start g(1)
+ end into results timeout return 0
+ together at most 2 within limit
+  start g(1)
+ end else return 1 timeout fail E(m: "slow")
+ together within 1.0
+ end else return timeout return
+ together within 1.0
+ end else return timeout
+  return 3
+ end
+ together within 1.0
+ end else fail E(m: error.m) timeout
+  return 4
+ end
+ together
+  start g(1)
+ end into results else
+  console.print(error.m)
+  return 5
+ end
+ together within 1.0
+ end else
+  return 6
+ end timeout return 7
+ together within 1.0
+ end else return timeout + 1 timeout return 8
+ const together = 1
+ const start = together + 1
+ const into = start
+ const timeout = into
+ const at = 1
+ const most = 2
+ const within = 3
+ start = 2
+ together = start
+ start.go()
+ start(1)
+ together.wait()
+ return together
+end
+--- start show_syntax tasks.primer
+--- prints
+module m @1:1
+function f @2:10 returns (type@2:22 Integer -) fails (type@2:36 E -) uses
+  (together@3:2 - - - - -@0 : (start@4:3 (call@4:9 (name@4:9 g) (arg@4:11 - - (integer@4:11 1)))) (start@5:3 (call@5:11 (field@5:11 (name@5:9 h) i) (arg@5:13 - - (integer@5:13 2)) (arg@5:16 by - (integer@5:20 3)))))
+  (together@7:2 (integer@7:19 4) - (name@11:11 results) - -@0 : (for@8:7 item (name@8:15 items) (start@9:4 (call@9:10 (name@9:10 g) (arg@9:12 - - (name@9:12 item))))))
+  (together@12:2 (binary@12:36 + (name@12:34 n) (integer@12:38 1)) (decimal@12:22 2.5) (name@14:11 results) (try) (return (integer@14:34 0))@14 : (start@13:3 (call@13:9 (name@13:9 g) (arg@13:11 - - (integer@13:11 1)))))
+  (together@15:2 (integer@15:19 2) (name@15:28 limit) - (return (integer@17:18 1)) (fail (call@17:33 (name@17:33 E) (arg@17:35 m - (text@17:38 ["slow"]))))@17 : (start@16:3 (call@16:9 (name@16:9 g) (arg@16:11 - - (integer@16:11 1)))))
+  (together@18:2 - (decimal@18:18 1.0) - (return) (return)@19 :)
+  (together@20:2 - (decimal@20:18 1.0) - (return) (block (return@22:3 (integer@22:10 3)))@21 :)
+  (together@24:2 - (decimal@24:18 1.0) - (fail (call@25:16 (name@25:16 E) (arg@25:18 m - (field@25:27 (error@25:21) m)))) (block (return@26:3 (integer@26:10 4)))@25 :)
+  (together@28:2 - - (name@30:11 results) (block (expr@31:3 (call@31:11 (field@31:11 (name@31:3 console) print) (arg@31:17 - - (field@31:23 (error@31:17) m)))) (return@32:3 (integer@32:10 5))) -@0 : (start@29:3 (call@29:9 (name@29:9 g) (arg@29:11 - - (integer@29:11 1)))))
+  (together@34:2 - (decimal@34:18 1.0) - (block (return@36:3 (integer@36:10 6))) (return (integer@37:21 7))@37 :)
+  (together@38:2 - (decimal@38:18 1.0) - (return (binary@39:26 + (name@39:18 timeout) (integer@39:28 1))) (return (integer@39:45 8))@39 :)
+  (const@40:8 together - (integer@40:19 1))
+  (const@41:8 start - (binary@41:25 + (name@41:16 together) (integer@41:27 1)))
+  (const@42:8 into - (name@42:15 start))
+  (const@43:8 timeout - (name@43:18 into))
+  (const@44:8 at - (integer@44:13 1))
+  (const@45:8 most - (integer@45:15 2))
+  (const@46:8 within - (integer@46:17 3))
+  (assign@47:2 (name@47:2 start) (integer@47:10 2))
+  (assign@48:2 (name@48:2 together) (name@48:13 start))
+  (expr@49:2 (call@49:8 (field@49:8 (name@49:2 start) go)))
+  (expr@50:2 (call@50:2 (name@50:2 start) (arg@50:8 - - (integer@50:8 1))))
+  (expr@51:2 (call@51:11 (field@51:11 (name@51:2 together) wait)))
+  (return@52:2 (name@52:9 together))
+--- file select.primer
+module m
+function f() returns Integer
+ select
+  case n from odd
+   return n
+  case job from jobs.at(1) else spare
+  case timeout from clock
+   return 2
+  case timeout after patience * 2.0
+   return 3
+  else
+   return 4
+ end
+ select
+
+  case n from odd
+  else
+ end
+ const select = 1
+ const from = select
+ const after = from
+ select = 2
+ select.go()
+ return select
+end
+--- start show_syntax select.primer
+--- prints
+module m @1:1
+function f @2:10 returns (type@2:22 Integer -) fails - uses
+  (select@3:2 (case@4:3 n (name@4:15 odd) : (return@5:4 (name@5:11 n))) (case@6:3 job (else@6:28 (call@6:22 (field@6:22 (name@6:17 jobs) at) (arg@6:25 - - (integer@6:25 1))) (value (name@6:33 spare))) :) (case@7:3 timeout (name@7:21 clock) : (return@8:4 (integer@8:11 2))) (timeout (binary@9:31 * (name@9:22 patience) (decimal@9:33 2.0)) : (return@10:4 (integer@10:11 3))) (else (return@12:4 (integer@12:11 4))))
+  (select@14:2 (case@16:3 n (name@16:15 odd) :) (else))
+  (const@19:8 select - (integer@19:17 1))
+  (const@20:8 from - (name@20:15 select))
+  (const@21:8 after - (name@21:16 from))
+  (assign@22:2 (name@22:2 select) (integer@22:11 2))
+  (expr@23:2 (call@23:9 (field@23:9 (name@23:2 select) go)))
+  (return@24:2 (name@24:9 select))
+--- file atomically.primer
+module m
+function f() returns Integer fails E
+ atomically
+  g()
+ end
+ try atomically
+  try g()
+ end
+ atomically
+ end else return 1
+ atomically
+ end else return
+ atomically
+ end else fail E(m: error.m)
+ atomically
+  atomically
+   g()
+  end else
+   return 2
+  end
+ end else
+  return 3
+ end
+ const atomically = 1
+ atomically = 2
+ atomically.go()
+ try atomically.go()
+ return atomically
+end
+--- start show_syntax atomically.primer
+--- prints
+module m @1:1
+function f @2:10 returns (type@2:22 Integer -) fails (type@2:36 E -) uses
+  (atomically@3:2 - : (expr@4:3 (call@4:3 (name@4:3 g))))
+  (atomically@6:2 (try) : (expr@7:3 (else@7:3 (call@7:7 (name@7:7 g)) (try))))
+  (atomically@9:2 (return (integer@10:18 1)) :)
+  (atomically@11:2 (return) :)
+  (atomically@13:2 (fail (call@14:16 (name@14:16 E) (arg@14:18 m - (field@14:27 (error@14:21) m)))) :)
+  (atomically@15:2 (block (return@22:3 (integer@22:10 3))) : (atomically@16:3 (block (return@19:4 (integer@19:11 2))) : (expr@17:4 (call@17:4 (name@17:4 g)))))
+  (const@24:8 atomically - (integer@24:21 1))
+  (assign@25:2 (name@25:2 atomically) (integer@25:15 2))
+  (expr@26:2 (call@26:13 (field@26:13 (name@26:2 atomically) go)))
+  (expr@27:2 (else@27:2 (call@27:17 (field@27:17 (name@27:6 atomically) go)) (try)))
+  (return@28:2 (name@28:9 atomically))
+=== the parser: what is not well formed
+--- primer build $PRIMER/compiler/show_syntax.primer -o show_syntax
+--- prints
+Built show_syntax
+--- file no_module.primer
+import primer.console
+--- start show_syntax no_module.primer
+--- prints
+error 1:1 Expected `module` at the top of the file, but found `import`.
+--- file bad_top_level.primer
+module m
+const x = 1
+--- start show_syntax bad_top_level.primer
+--- prints
+error 2:1 Expected `import`, `record`, `variant` or `function`, but found `const`.
+--- file missing_end.primer
+module m
+function f()
+ if true
+  return
+--- start show_syntax missing_end.primer
+--- prints
+error 3:2 This `if` is missing its `end`.
+--- file missing_record_end.primer
+module m
+record R
+ a: Integer
+--- start show_syntax missing_record_end.primer
+--- prints
+error 2:1 Record `R` is missing its `end`.
+--- file keyword_as_name.primer
+module m
+function f()
+ const match = 1
+end
+--- start show_syntax keyword_as_name.primer
+--- prints
+error 3:8 Expected a name, but found `match` (that word is reserved by the language).
+--- file empty_case.primer
+module m
+variant V
+ a()
+end
+--- start show_syntax empty_case.primer
+--- prints
+error 3:2 A case with no fields is written without parentheses: `a`.
+--- file returns_after_fails.primer
+module m
+function f() fails E returns Integer
+end
+--- start show_syntax returns_after_fails.primer
+--- prints
+error 2:22 `returns` is written before `fails`.
+--- file chained_comparison.primer
+module m
+function f()
+ const x = 1 < 2 < 3
+end
+--- start show_syntax chained_comparison.primer
+--- prints
+error 3:18 Comparisons cannot be chained. Join two comparisons with `and`.
+--- file bad_assignment.primer
+module m
+function f()
+ f() = 2
+end
+--- start show_syntax bad_assignment.primer
+--- prints
+error 3:2 Only a variable, a field or a list item can be assigned to.
+--- file mixed_list.primer
+module m
+function f()
+ const x = [1, 2: 3]
+end
+--- start show_syntax mixed_list.primer
+--- prints
+error 3:12 A list cannot mix plain items with `key: value` pairs.
+--- file late_example.primer
+module m
+function f()
+ const x = 1
+ example true
+end
+--- start show_syntax late_example.primer
+--- prints
+error 4:2 Examples are written at the top of a function, before its other statements.
+--- file bad_match.primer
+module m
+function f()
+ match x
+  const y = 1
+ end
+end
+--- start show_syntax bad_match.primer
+--- prints
+error 4:3 Inside `match`, expected `case`, `else` or `end`, but found `const`.
+--- file empty_braces.primer
+module m
+function f()
+ const x = "a{ }b"
+end
+--- start show_syntax empty_braces.primer
+--- prints
+error 3:15 Empty `{}` in text. Write `\{` for a literal brace.
+--- file junk_in_braces.primer
+module m
+function f()
+ const x = "a{b c}d"
+end
+--- start show_syntax junk_in_braces.primer
+--- prints
+error 3:17 Unexpected `c` inside `{...}`.
+--- file bad_text_in_braces.primer
+module m
+function f()
+ const x = "a{b $ c}d"
+end
+--- start show_syntax bad_text_in_braces.primer
+--- prints
+error 3:17 Unexpected character `$`.
+--- file missing_value.primer
+module m
+function f()
+ const x = 
+end
+--- start show_syntax missing_value.primer
+--- prints
+error 3:12 Expected a value, but found the end of the line.
+--- file unclosed_call.primer
+module m
+function f()
+ g(1, 2
+end
+--- start show_syntax unclosed_call.primer
+--- prints
+error 4:1 Expected `)` to close the argument list, but found `end`.
+--- file lex_error.primer
+module m
+function f()
+ const x = 1 $ 2
+end
+--- start show_syntax lex_error.primer
+--- prints
+error 3:14 Unexpected character `$`.
+--- file end_as_field.primer
+module m
+record R
+ end: Integer
+end
+--- start show_syntax end_as_field.primer
+--- prints
+error 3:5 Expected the end of the line, but found `:`.
+--- file keyword_as_parameter.primer
+module m
+function f(fails: Integer)
+end
+--- start show_syntax keyword_as_parameter.primer
+--- prints
+error 2:12 Expected a parameter name, but found `fails` (that word is reserved by the language).
+--- file keyword_as_case.primer
+module m
+variant V
+ match
+end
+--- start show_syntax keyword_as_case.primer
+--- prints
+error 3:2 Expected a case name, but found `match` (that word is reserved by the language).
+--- file if_const_without_value.primer
+module m
+function f()
+ if const x
+ end
+end
+--- start show_syntax if_const_without_value.primer
+--- prints
+error 3:12 Expected `=` to give `x` a value, but found the end of the line.
+--- file if_const_keyword.primer
+module m
+function f()
+ if const if = 1
+ end
+end
+--- start show_syntax if_const_keyword.primer
+--- prints
+error 3:11 Expected a name, but found `if` (that word is reserved by the language).
+--- file type_params_unclosed.primer
+module m
+record Pair<A, B
+ a: A
+end
+--- start show_syntax type_params_unclosed.primer
+--- prints
+error 2:17 Expected `>` to close the type parameters, but found the end of the line.
+--- file type_params_empty.primer
+module m
+function f<>()
+end
+--- start show_syntax type_params_empty.primer
+--- prints
+error 2:12 Expected a type parameter name, but found `>`.
+--- file type_arguments_unclosed.primer
+module m
+function f()
+ const x = g<Integer, Text(1)
+end
+--- start show_syntax type_arguments_unclosed.primer
+--- prints
+error 3:21 Expected the end of the line, but found `,`.
+--- file type_argument_function.primer
+module m
+function f()
+ const x = g<function(Integer) returns Text>()
+end
+--- start show_syntax type_argument_function.primer
+--- prints
+error 3:32 An anonymous function does not say `returns`. What it gives back is worked out from its body, and it cannot fail.
+--- file interface_without_end.primer
+module m
+interface Shape
+ function area(self) returns Integer
+--- start show_syntax interface_without_end.primer
+--- prints
+error 2:1 Interface `Shape` is missing its `end`.
+--- file interface_other_line.primer
+module m
+interface Shape
+ const x = 1
+end
+--- start show_syntax interface_other_line.primer
+--- prints
+error 3:2 Expected `function` or `end` inside interface `Shape`, but found `const`.
+--- file interface_without_self.primer
+module m
+interface Shape
+ function area(shape: Shape)
+end
+--- start show_syntax interface_without_self.primer
+--- prints
+error 3:16 A function in an interface starts with `self`, which stands for a value of whichever type implements it.
+--- file interface_typed_self.primer
+module m
+interface Shape
+ function area(self: Shape)
+end
+--- start show_syntax interface_typed_self.primer
+--- prints
+error 3:20 In an interface, `self` is written without a type.
+--- file interface_bad_parameter.primer
+module m
+interface Shape
+ function grow(change self, by)
+end
+--- start show_syntax interface_bad_parameter.primer
+--- prints
+error 3:31 Expected `:` after the parameter name, but found `)`.
+--- file implements_nothing.primer
+module m
+record R implements
+ a: Integer
+end
+--- start show_syntax implements_nothing.primer
+--- prints
+error 2:20 Expected an interface name, but found the end of the line.
+--- file where_without_is.primer
+module m
+function f<T>(a: T)
+ where T Comparable
+end
+--- start show_syntax where_without_is.primer
+--- prints
+error 3:10 Expected `is` and an interface, as in `where T is Comparable`, but found `Comparable`.
+--- file where_after_uses.primer
+module m
+function f<T>(a: T)
+ uses console
+ where T is Comparable
+end
+--- start show_syntax where_after_uses.primer
+--- prints
+error 4:2 `where` is written before `uses`.
+--- file where_keyword.primer
+module m
+record R<T>
+ where T is if
+ a: T
+end
+--- start show_syntax where_keyword.primer
+--- prints
+error 3:13 Expected an interface name, but found `if` (that word is reserved by the language).
+--- file scope_without_text.primer
+module m
+function f()
+ uses files under reports
+end
+--- start show_syntax scope_without_text.primer
+--- prints
+error 3:19 `under` is followed by what `files` may touch, written as text: `uses files under "..."`.
+--- file scope_with_code.primer
+module m
+function f()
+ uses files under "a{b}"
+end
+--- start show_syntax scope_with_code.primer
+--- prints
+error 3:19 A scope is plain text with no `{...}` in it, so that it can be checked before the program runs.
+--- file scope_then_effect.primer
+module m
+function f()
+ uses files under "a/", console
+end
+--- start show_syntax scope_then_effect.primer
+--- prints
+error 3:25 An effect with a scope has a `uses` line of its own. Start a new line: `uses console`.
+--- file effect_then_scope.primer
+module m
+function f()
+ uses console, files under "a/"
+end
+--- start show_syntax effect_then_scope.primer
+--- prints
+error 3:22 An effect with a scope has a `uses` line of its own. Start a new line: `uses files under ...`.
+--- file scope_missing_entry.primer
+module m
+function f()
+ uses files under "a/",
+end
+--- start show_syntax scope_missing_entry.primer
+--- prints
+error 3:24 `under` is followed by what `files` may touch, written as text: `uses files under "..."`.
+--- file anonymous_typed.primer
+module m
+function f()
+ g(function(a: Integer) a)
+end
+--- start show_syntax anonymous_typed.primer
+--- prints
+error 3:14 The parameters of an anonymous function are written without types. They get their types from the function it is passed to.
+--- file anonymous_unclosed_parameters.primer
+module m
+function f()
+ g(function(a b) a)
+end
+--- start show_syntax anonymous_unclosed_parameters.primer
+--- prints
+error 3:15 Expected `)` to close the parameters, but found `b`.
+--- file anonymous_returns.primer
+module m
+function f()
+ g(function(a) returns Integer)
+end
+--- start show_syntax anonymous_returns.primer
+--- prints
+error 3:16 An anonymous function does not say `returns`. What it gives back is worked out from its body, and it cannot fail.
+--- file anonymous_fails.primer
+module m
+function f()
+ g(function(a) fails E)
+end
+--- start show_syntax anonymous_fails.primer
+--- prints
+error 3:16 An anonymous function does not say `fails`. What it gives back is worked out from its body, and it cannot fail.
+--- file anonymous_without_end.primer
+module m
+function f()
+ g(function(a)
+  return a
+ )
+end
+--- start show_syntax anonymous_without_end.primer
+--- prints
+error 3:4 This anonymous function is missing its `end`.
+--- file anonymous_cut_by_comma.primer
+module m
+function f()
+ g(function(a)
+  return a
+ , 2)
+end
+--- start show_syntax anonymous_cut_by_comma.primer
+--- prints
+error 3:4 This anonymous function is missing its `end`.
+--- file anonymous_never_closed.primer
+module m
+function f()
+ g(function(a)
+  return a
+--- start show_syntax anonymous_never_closed.primer
+--- prints
+error 3:4 This anonymous function is missing its `end`.
+--- file anonymous_no_parameters.primer
+module m
+function f()
+ g(function a)
+end
+--- start show_syntax anonymous_no_parameters.primer
+--- prints
+error 3:13 Expected `(` to begin the parameters of an anonymous function, but found `a`.
+--- file start_without_call.primer
+module m
+function f()
+ together
+  start g
+ end
+end
+--- start show_syntax start_without_call.primer
+--- prints
+error 4:3 `start` runs a call as a task, as in `start fetch(url)`. A failure is handled by the `together` block, not here.
+--- file together_without_end.primer
+module m
+function f()
+ together
+  start g()
+--- start show_syntax together_without_end.primer
+--- prints
+error 3:2 This `together` is missing its `end`.
+--- file at_most_nothing.primer
+module m
+function f()
+ together at most
+ end
+end
+--- start show_syntax at_most_nothing.primer
+--- prints
+error 3:18 `at most` is followed by how many tasks may run at once, as in `together at most 8`.
+--- file within_nothing.primer
+module m
+function f()
+ together within
+ end
+end
+--- start show_syntax within_nothing.primer
+--- prints
+error 3:17 `within` is followed by a number of seconds, as in `together within 5.0`.
+--- file try_together_else.primer
+module m
+function f()
+ try together
+ end else return
+end
+--- start show_syntax try_together_else.primer
+--- prints
+error 4:6 `try together` already passes a failure on to the caller, so it takes no `else`.
+--- file timeout_without_within.primer
+module m
+function f()
+ together
+ end timeout return
+end
+--- start show_syntax timeout_without_within.primer
+--- prints
+error 4:6 `timeout` says what happens when a `together within` block runs out of time, but this block has no time limit. Give it one, as in `together within 5.0`.
+--- file within_without_timeout.primer
+module m
+function f()
+ together within 1.0
+ end
+end
+--- start show_syntax within_without_timeout.primer
+--- prints
+error 4:5 A `together within` block says what happens when the time is up. After its `end`, write `timeout return`, `timeout fail ...`, or `timeout` with a block on the following lines.
+--- file within_else_without_timeout.primer
+module m
+function f()
+ together within 1.0
+ end else return
+end
+--- start show_syntax within_else_without_timeout.primer
+--- prints
+error 4:17 A `together within` block says what happens when the time is up. After its `end`, write `timeout return`, `timeout fail ...`, or `timeout` with a block on the following lines.
+--- file bad_else_after_together.primer
+module m
+function f()
+ together
+ end else 5
+end
+--- start show_syntax bad_else_after_together.primer
+--- prints
+error 4:11 After a `together` block, `else` is followed by `return`, by `fail`, or by a block on the following lines.
+--- file bad_timeout.primer
+module m
+function f()
+ together within 1.0
+ end timeout 5
+end
+--- start show_syntax bad_timeout.primer
+--- prints
+error 4:14 After a `together` block, `timeout` is followed by `return`, by `fail`, or by a block on the following lines.
+--- file into_keyword.primer
+module m
+function f()
+ together
+ end into if
+end
+--- start show_syntax into_keyword.primer
+--- prints
+error 4:11 Expected the name of the list that collects the results, but found `if` (that word is reserved by the language).
+--- file junk_after_together.primer
+module m
+function f()
+ together at most 2 loudly
+ end
+end
+--- start show_syntax junk_after_together.primer
+--- prints
+error 3:21 Expected the end of the line, but found `loudly`.
+--- file else_block_without_end.primer
+module m
+function f()
+ together
+ end else
+  return
+--- start show_syntax else_block_without_end.primer
+--- prints
+error 4:6 This `else` is missing its `end`.
+--- file select_without_end.primer
+module m
+function f()
+ select
+  case a from b
+   return
+  else
+   return
+--- start show_syntax select_without_end.primer
+--- prints
+error 3:2 This `select` is missing its `end`.
+--- file select_without_cases.primer
+module m
+function f()
+ select
+  else
+   return
+ end
+end
+--- start show_syntax select_without_cases.primer
+--- prints
+error 3:2 A `select` waits for a channel, so it needs at least one `case name from channel`.
+--- file select_without_else.primer
+module m
+function f()
+ select
+  case a from b
+   return
+ end
+end
+--- start show_syntax select_without_else.primer
+--- prints
+error 6:2 A `select` ends with an `else` branch, which runs when every channel is closed and nothing more can come. Add one before this `end`, as in:
+    else
+        return
+--- file select_without_from.primer
+module m
+function f()
+ select
+  case a in b
+   return
+  else
+   return
+ end
+end
+--- start show_syntax select_without_from.primer
+--- prints
+error 4:10 In a `select`, a case is written `case name from channel`, `case send value to channel`, or `case timeout after seconds`.
+--- file select_case_after_timeout.primer
+module m
+function f()
+ select
+  case timeout after 1.0
+   return
+  case a from b
+   return
+  else
+   return
+ end
+end
+--- start show_syntax select_case_after_timeout.primer
+--- prints
+error 6:3 `case timeout after` is the last case of a `select`: it is what happens when none of the cases before it has a value in time.
+--- file select_other_line.primer
+module m
+function f()
+ select
+  case a from b
+   return
+  else
+   return
+  case
+ end
+end
+--- start show_syntax select_other_line.primer
+--- prints
+error 8:3 Expected a value, but found `case`.
+--- file select_junk.primer
+module m
+function f()
+ select
+  const x = 1
+ end
+end
+--- start show_syntax select_junk.primer
+--- prints
+error 4:3 Inside `select`, expected `case`, `else` or `end`, but found `const`.
+--- file atomically_without_end.primer
+module m
+function f()
+ atomically
+  g()
+--- start show_syntax atomically_without_end.primer
+--- prints
+error 3:2 This `atomically` is missing its `end`.
+--- file try_atomically_else.primer
+module m
+function f()
+ try atomically
+ end else return
+end
+--- start show_syntax try_atomically_else.primer
+--- prints
+error 4:6 `try atomically` already passes a failure on to the caller, so it takes no `else`.
+--- file bad_else_after_atomically.primer
+module m
+function f()
+ atomically
+ end else 5
+end
+--- start show_syntax bad_else_after_atomically.primer
+--- prints
+error 4:11 After an `atomically` block, `else` is followed by `return`, by `fail`, or by a block on the following lines.
+=== the parser: awkward cases
+--- primer build $PRIMER/compiler/show_syntax.primer -o show_syntax
+--- prints
+Built show_syntax
+--- bytes empty.primer
+
+--- start show_syntax empty.primer
+--- prints
+error 1:1 Expected `module` at the top of the file, but found the end of the file.
+--- file only_comment.primer
+// nothing here
+--- start show_syntax only_comment.primer
+--- prints
+error 2:1 Expected `module` at the top of the file, but found the end of the file.
+--- bytes no_final_newline.primer
+6d6f64756c65206d
+--- start show_syntax no_final_newline.primer
+--- prints
+module m @1:1
+--- file numbers.primer
+1 22 3.5 1_000 4.x 7.to_text() 1..2 0.0
+--- start show_syntax numbers.primer
+--- prints
+error 1:1 Expected `module` at the top of the file, but found `1`.
+--- file other_bases.primer
+0xFF 0xff 0x0 0x7FFF_FFFF 0b1010 0b0 0b1111_0000 0xFFFFFFFFFFFFFFFFFFFF 0x1.5 0b1.x 0b12 0xg 0 0.5 0x_F
+--- start show_syntax other_bases.primer
+--- prints
+error 1:90 A number that starts with `0x` needs digits after it, as in `0xFF`.
+--- file operators.primer
+a==b!=c<=d>=e<f>g=h+i-j*k/l%m(n)[o],p:q.r?s
+--- start show_syntax operators.primer
+--- prints
+error 1:1 Expected `module` at the top of the file, but found `a`.
+--- file lines_inside_brackets.primer
+f(a,
+  b, [1,
+ 2])
+next
+--- start show_syntax lines_inside_brackets.primer
+--- prints
+error 1:1 Expected `module` at the top of the file, but found `f`.
+--- file unbalanced_close.primer
+) ]
+word
+--- start show_syntax unbalanced_close.primer
+--- prints
+error 1:1 Expected `module` at the top of the file, but found `)`.
+--- file text.primer
+x = "plain" "" "a{b}c" "{a}{b}" "tab\there \"quoted\" \\ \{braces\} \r\n"
+--- start show_syntax text.primer
+--- prints
+error 1:1 Expected `module` at the top of the file, but found `x`.
+--- file nested_text.primer
+x = "outer {f("inner {g("deep")} more", [1, 2])} end {  spaced  }"
+--- start show_syntax nested_text.primer
+--- prints
+error 1:1 Expected `module` at the top of the file, but found `x`.
+--- file unicode.primer
+ключ = "héllo ✓ {naïve}" // комментарий
+--- start show_syntax unicode.primer
+--- prints
+error 1:1 Expected `module` at the top of the file, but found `ключ`.
+--- bytes crlf.primer
+6d6f64756c65206d0d0a696d706f7274207072696d65722e636f6e736f6c650d0a
+--- start show_syntax crlf.primer
+--- prints
+module m @1:1
+import primer.console @2:1
+--- file bad_character.primer
+x = 1 $ 2
+--- start show_syntax bad_character.primer
+--- prints
+error 1:7 Unexpected character `$`.
+--- file bad_escape.primer
+x = "a\qb"
+--- start show_syntax bad_escape.primer
+--- prints
+error 1:7 Unknown escape `\q` in text.
+--- file unclosed_text.primer
+x = "abc
+y = 2
+--- start show_syntax unclosed_text.primer
+--- prints
+error 1:5 This text is missing its closing `"`.
+--- file unclosed_code.primer
+x = "abc {def"
+--- start show_syntax unclosed_code.primer
+--- prints
+error 1:14 This text is missing its closing `"`.
+--- file stray_brace.primer
+x = "abc } def"
+--- start show_syntax stray_brace.primer
+--- prints
+error 1:10 A `}` in text must be written `\}`.
+--- file plain_text.primer
+x = 'as \d{3} "is"' '' 'it''s' '''' 'é ✓' + 'a' // 'not text'
+--- start show_syntax plain_text.primer
+--- prints
+error 1:1 Expected `module` at the top of the file, but found `x`.
+--- file plain_text_in_code.primer
+x = "a {f('}', '"')} b {'it''s'}"
+--- start show_syntax plain_text_in_code.primer
+--- prints
+error 1:1 Expected `module` at the top of the file, but found `x`.
+--- file unclosed_plain_text.primer
+x = 'abc
+y = 2
+--- start show_syntax unclosed_plain_text.primer
+--- prints
+error 1:5 This text is missing its closing `'`.
+--- file unclosed_plain_text_in_code.primer
+x = "a {f('b)} c"
+--- start show_syntax unclosed_plain_text_in_code.primer
+--- prints
+error 1:11 This text is missing its closing `'`.
+=== syntax: someone who writes `enum` is told the word Primer has for it
+--- file main.primer
+module main
+
+enum Light
+    red
+    green
+end
+
+function main()
+end
+--- check
+--- problems
+main.primer:3:1 Primer has no `enum`: a type that is one of several named cases is a `variant`. Write `variant` here.
+=== syntax: `enum` is still a name like any other
+--- file main.primer
+module main
+
+import primer.console
+
+variant Light
+    red
+    green
+end
+
+function main()
+    uses console
+    const enum = Light.green
+    match enum
+        case red
+            console.print("stop")
+        case green
+            console.print("go")
+    end
+end
+--- run
+--- prints
+go
+=== text in single quotes runs over several lines, and the lines after it keep their numbers
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    const query = 'SELECT name
+FROM people   
+
+  WHERE note = ''it''s {raw}'''
+    console.print(query)
+    console.print("{query.lines().length()} lines")
+    const x: Integer = 1
+end
+--- primer run main.primer
+--- prints
+SELECT name
+FROM people   
+
+  WHERE note = 'it's {raw}'
+4 lines
+--- primer format --check main.primer
+=== text in single quotes over several lines: an error after it is at its own line
+--- file main.primer
+module main
+
+function main()
+    const t = 'one
+two
+three'
+    const x: Integer = true
+end
+--- check
+--- problems
+main.primer:7:24 `x` is declared as Integer, but this value is Boolean.
+=== text in single quotes inside the braces of a text in double quotes ends on its line
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    console.print("a {'x
+y'} b")
+end
+--- check
+--- problems
+main.primer:7:23 This text is missing its closing `'`.

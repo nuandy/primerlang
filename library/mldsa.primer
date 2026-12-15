@@ -1,0 +1,680 @@
+// ML-DSA-65 (FIPS 204): digital signatures that a quantum computer is not known to break. Packages on a
+// shelf are signed with it.
+//
+//     import primer.mldsa
+//
+//     const keys = try mldsa.keys_from_seed(seed)                   // seed: 32 secret random bytes
+//     const signature = try mldsa.sign(keys.private, message: data, random: fresh_32_bytes)
+//     const good = mldsa.verify(keys.public, message: data, signature: signature)
+//
+// A program should use `crypto.new_signing_key`, which makes the random bytes itself. These are the
+// "pure" signatures of FIPS 204 with an empty context.
+//
+// Constant time (SECURITY.md): the secret polynomials are only added, multiplied and reduced
+// with masks. Two things depend on secrets by the design of ML-DSA, as in every implementation: how
+// often signing starts again (the rejection loop of FIPS 204), and sampling the secret polynomials,
+// which leaves out some of the bytes of SHAKE.
+module mldsa
+
+import primer.crypto
+
+public record MlDsaError
+    message: Text
+end
+
+// A public key (1952 bytes) and its private key (4032 bytes).
+public secret record KeyPair
+    public: Bytes
+    private: Bytes
+end
+
+// ----- numbers modulo q = 8380417 = 2^23 - 2^13 + 1 -----
+
+// x modulo q, for any x below 2^48. Since 2^23 is 2^13 - 1 modulo q, the bits above 23 are folded
+// back three times, and q is then taken off with masks, twice.
+function reduced(x: UInt64) returns UInt64
+    var value = x
+    for round in range(1, to: 3)
+        value = value.bit_and(0x7FFFFF).wrapping_add(value.shifted_right(23).wrapping_multiply(8191))
+    end
+    for round in range(1, to: 2)
+        const less = value.wrapping_subtract(8380417)
+        const zero: UInt64 = 0
+        const keep = zero.wrapping_subtract(less.shifted_right(63))  // all ones when value was below q
+        value = value.bit_and(keep).bit_or(less.bit_and(keep.bit_not()))
+    end
+    return value
+end
+
+function product(a: UInt64, b: UInt64) returns UInt64
+    return reduced(a.wrapping_multiply(b))
+end
+
+function plus(a: UInt64, b: UInt64) returns UInt64
+    return reduced(a.wrapping_add(b))
+end
+
+function minus(a: UInt64, b: UInt64) returns UInt64
+    return reduced(a.wrapping_add(8380417).wrapping_subtract(b))
+end
+
+// 1753 to the power of the 8 bits of i turned around: the roots of the NTT.
+function zetas() returns List<UInt64>
+    return [
+        1, 4808194, 3765607, 3761513, 5178923, 5496691, 5234739, 5178987, 7778734, 3542485, 2682288, 2129892,
+        3764867, 7375178, 557458, 7159240, 5010068, 4317364, 2663378, 6705802, 4855975, 7946292, 676590, 7044481,
+        5152541, 1714295, 2453983, 1460718, 7737789, 4795319, 2815639, 2283733, 3602218, 3182878, 2740543, 4793971,
+        5269599, 2101410, 3704823, 1159875, 394148, 928749, 1095468, 4874037, 2071829, 4361428, 3241972, 2156050,
+        3415069, 1759347, 7562881, 4805951, 3756790, 6444618, 6663429, 4430364, 5483103, 3192354, 556856, 3870317,
+        2917338, 1853806, 3345963, 1858416, 3073009, 1277625, 5744944, 3852015, 4183372, 5157610, 5258977, 8106357,
+        2508980, 2028118, 1937570, 4564692, 2811291, 5396636, 7270901, 4158088, 1528066, 482649, 1148858, 5418153,
+        7814814, 169688, 2462444, 5046034, 4213992, 4892034, 1987814, 5183169, 1736313, 235407, 5130263, 3258457,
+        5801164, 1787943, 5989328, 6125690, 3482206, 4197502, 7080401, 6018354, 7062739, 2461387, 3035980, 621164,
+        3901472, 7153756, 2925816, 3374250, 1356448, 5604662, 2683270, 5601629, 4912752, 2312838, 7727142, 7921254,
+        348812, 8052569, 1011223, 6026202, 4561790, 6458164, 6143691, 1744507, 1753, 6444997, 5720892, 6924527,
+        2660408, 6600190, 8321269, 2772600, 1182243, 87208, 636927, 4415111, 4423672, 6084020, 5095502, 4663471,
+        8352605, 822541, 1009365, 5926272, 6400920, 1596822, 4423473, 4620952, 6695264, 4969849, 2678278, 4611469,
+        4829411, 635956, 8129971, 5925040, 4234153, 6607829, 2192938, 6653329, 2387513, 4768667, 8111961, 5199961,
+        3747250, 2296099, 1239911, 4541938, 3195676, 2642980, 1254190, 8368000, 2998219, 141835, 8291116, 2513018,
+        7025525, 613238, 7070156, 6161950, 7921677, 6458423, 4040196, 4908348, 2039144, 6500539, 7561656, 6201452,
+        6757063, 2105286, 6006015, 6346610, 586241, 7200804, 527981, 5637006, 6903432, 1994046, 2491325, 6987258,
+        507927, 7192532, 7655613, 6545891, 5346675, 8041997, 2647994, 3009748, 5767564, 4148469, 749577, 4357667,
+        3980599, 2569011, 6764887, 1723229, 1665318, 2028038, 1163598, 5011144, 3994671, 8368538, 7009900, 3020393,
+        3363542, 214880, 545376, 7609976, 3105558, 7277073, 508145, 7826699, 860144, 3430436, 140244, 6866265,
+        6195333, 3123762, 2358373, 6187330, 5365997, 6663603, 2926054, 7987710, 8077412, 3531229, 4405932, 4606686,
+        1900052, 7598542, 1054478, 7648983
+    ]
+end
+
+// The NTT of FIPS 204 (Algorithm 41), in place.
+function ntt(change w: List<UInt64>)
+    const roots = zetas()
+    var m = 0
+    var length = 128
+    while length >= 1
+        var start = 0
+        while start < 256
+            m = m + 1
+            const zeta = roots[m]
+            for j in range(start, to: start + length - 1)
+                const t = product(zeta, b: w[j + length])
+                w[j + length] = minus(w[j], b: t)
+                w[j] = plus(w[j], b: t)
+            end
+            start = start + 2 * length
+        end
+        length = length.divided_by(2)
+    end
+end
+
+// Its inverse (Algorithm 42), in place.
+function inverse_ntt(change w: List<UInt64>)
+    const roots = zetas()
+    var m = 256
+    var length = 1
+    while length < 256
+        var start = 0
+        while start < 256
+            m = m - 1
+            const zeta = minus(0, b: roots[m])
+            for j in range(start, to: start + length - 1)
+                const t = w[j]
+                w[j] = plus(t, b: w[j + length])
+                w[j + length] = product(zeta, b: minus(t, b: w[j + length]))
+            end
+            start = start + 2 * length
+        end
+        length = length * 2
+    end
+    for j in range(0, to: 255)
+        w[j] = product(w[j], b: 8347681)  // 1 / 256 modulo q
+    end
+end
+
+function zeros() returns List<UInt64>
+    var f: List<UInt64> = []
+    for i in range(0, to: 255)
+        f.add(0)
+    end
+    return f
+end
+
+function times(f: List<UInt64>, g: List<UInt64>) returns List<UInt64>
+    var out: List<UInt64> = []
+    for i in range(0, to: 255)
+        out.add(product(f[i], b: g[i]))
+    end
+    return out
+end
+
+function sum_of(f: List<UInt64>, g: List<UInt64>) returns List<UInt64>
+    var out: List<UInt64> = []
+    for i in range(0, to: 255)
+        out.add(plus(f[i], b: g[i]))
+    end
+    return out
+end
+
+function difference_of(f: List<UInt64>, g: List<UInt64>) returns List<UInt64>
+    var out: List<UInt64> = []
+    for i in range(0, to: 255)
+        out.add(minus(f[i], b: g[i]))
+    end
+    return out
+end
+
+function transformed(f: List<UInt64>) returns List<UInt64>
+    var out = f.copy()
+    ntt(change out)
+    return out
+end
+
+function untransformed(f: List<UInt64>) returns List<UInt64>
+    var out = f.copy()
+    inverse_ntt(change out)
+    return out
+end
+
+// The matrix times a vector, both in the NTT form, and the result brought back.
+function matrix_times(matrix: List<List<List<UInt64>>>, vector: List<List<UInt64>>) returns List<List<UInt64>>
+    var out: List<List<UInt64>> = []
+    for row in matrix
+        var sum = zeros()
+        for column in range(0, to: 4)
+            sum = sum_of(sum, g: times(row[column], g: vector[column]))
+        end
+        out.add(untransformed(sum))
+    end
+    return out
+end
+
+// The size of a number taken as from -(q-1)/2 to (q-1)/2: its distance from 0.
+function size_of(value: UInt64) returns UInt64
+    const zero: UInt64 = 0
+    const q: UInt64 = 8380417
+    const negative = q.wrapping_subtract(value)
+    const above = zero.wrapping_subtract(value.wrapping_add(zero.wrapping_subtract(4190209)).shifted_right(63).bit_xor(1))  // all ones when value > (q-1)/2
+    return value.bit_and(above.bit_not()).bit_or(negative.bit_and(above))
+end
+
+// 1 when some number of `polys` has a size of at least `bound`, without saying which, and 0 if not.
+function over(polys: List<List<UInt64>>, bound: UInt64) returns UInt64
+    var any: UInt64 = 0
+    for f in polys
+        for value in f
+            any = any.bit_or(bound.wrapping_subtract(1).wrapping_subtract(size_of(value)).shifted_right(63))
+        end
+    end
+    return any
+end
+
+// ----- sampling (Algorithms 29 to 34) -----
+
+// A polynomial in the NTT form from the public seed (RejNTTPoly): three bytes give 23 bits, kept
+// when below q.
+function sample_ntt(seed: Bytes, s: Integer, r: Integer) returns List<UInt64>
+    var input = seed.copy()
+    input.add(s.to_byte() else 0)
+    input.add(r.to_byte() else 0)
+    var length = 840
+    while true
+        const stream = crypto.shake128(input, length: length)
+        var f: List<UInt64> = []
+        var at = 0
+        while f.length() < 256 and at + 3 <= stream.length()
+            const value = stream[at].to_uint64().bit_or(stream[at + 1].to_uint64().wrapping_shifted_left(8)).bit_or(stream[at + 2].bit_and(127).to_uint64().wrapping_shifted_left(16))
+            if value < 8380417
+                f.add(value)
+            end
+            at = at + 3
+        end
+        if f.length() == 256
+            return f
+        end
+        length = length + 168
+    end
+    return zeros()
+end
+
+// A polynomial with numbers from -4 to 4 (RejBoundedPoly, eta = 4): each half of a byte below 9 is kept.
+function sample_small(seed: Bytes, count: Integer) returns List<UInt64>
+    var input = seed.copy()
+    input.add(count.bit_and(0xFF).to_byte() else 0)
+    input.add(count.shifted_right(8).to_byte() else 0)
+    var length = 272
+    while true
+        const stream = crypto.shake256(input, length: length)
+        var f: List<UInt64> = []
+        var at = 0
+        while f.length() < 256 and at < stream.length()
+            for half in [stream[at].bit_and(15), stream[at].shifted_right(4)]
+                if half < 9 and f.length() < 256
+                    f.add(minus(4, b: half.to_uint64()))
+                end
+            end
+            at = at + 1
+        end
+        if f.length() == 256
+            return f
+        end
+        length = length + 136
+    end
+    return zeros()
+end
+
+// The mask y for one attempt (ExpandMask): 20 bits for each number, gamma1 less what they hold.
+function sample_mask(seed: Bytes, count: Integer) returns List<UInt64>
+    var input = seed.copy()
+    input.add(count.bit_and(0xFF).to_byte() else 0)
+    input.add(count.shifted_right(8).to_byte() else 0)
+    const raw = unpacked(crypto.shake256(input, length: 640), at: 0, bits: 20)
+    var f: List<UInt64> = []
+    for value in raw
+        f.add(minus(524288, b: value))  // gamma1 = 2^19
+    end
+    return f
+end
+
+// The challenge (SampleInBall): 49 numbers that are 1 or -1, the rest 0. Its places come from the
+// commitment, which is public once the signature is made.
+function challenge(seed: Bytes) returns List<UInt64>
+    const stream = crypto.shake256(seed, length: 1000)
+    var signs: UInt64 = 0
+    for index in range(0, to: 7)
+        signs = signs.bit_or(stream[index].to_uint64().wrapping_shifted_left(8 * index))
+    end
+    var c = zeros()
+    var at = 8
+    for i in range(207, to: 255)
+        var j = stream[at].to_integer()
+        at = at + 1
+        while j > i
+            j = stream[at].to_integer()
+            at = at + 1
+        end
+        c[i] = c[j]
+        c[j] = 1
+        if signs.shifted_right(i - 207).bit_and(1) == 1
+            c[j] = 8380416  // -1
+        end
+    end
+    return c
+end
+
+// ----- packing (Algorithms 16 to 21) -----
+
+function packed(values: List<UInt64>, bits: Integer) returns Bytes
+    var out: Bytes = []
+    var buffer: UInt64 = 0
+    var held = 0
+    for value in values
+        buffer = buffer.bit_or(value.wrapping_shifted_left(held))
+        held = held + bits
+        while held >= 8
+            out.add(buffer.wrapping_to_byte())
+            buffer = buffer.shifted_right(8)
+            held = held - 8
+        end
+    end
+    return out
+end
+
+function unpacked(data: Bytes, at: Integer, bits: Integer) returns List<UInt64>
+    var f: List<UInt64> = []
+    var buffer: UInt64 = 0
+    var held = 0
+    var position = at
+    const one: UInt64 = 1
+    const mask = one.wrapping_shifted_left(bits).wrapping_subtract(1)
+    while f.length() < 256
+        while held < bits
+            buffer = buffer.bit_or(data[position].to_uint64().wrapping_shifted_left(held))
+            position = position + 1
+            held = held + 8
+        end
+        f.add(buffer.bit_and(mask))
+        buffer = buffer.shifted_right(bits)
+        held = held - bits
+    end
+    return f
+end
+
+// `top` less each number, packed: how FIPS 204 packs numbers that may be below zero (BitPack).
+function packed_around(f: List<UInt64>, top: UInt64, bits: Integer) returns Bytes
+    var values: List<UInt64> = []
+    for value in f
+        values.add(minus(top, b: value))
+    end
+    return packed(values, bits: bits)
+end
+
+function unpacked_around(data: Bytes, at: Integer, top: UInt64, bits: Integer) returns List<UInt64>
+    var f: List<UInt64> = []
+    for value in unpacked(data, at: at, bits: bits)
+        f.add(minus(top, b: value))
+    end
+    return f
+end
+
+// ----- rounding (Algorithms 35 to 40) -----
+
+// r split as r1 2^13 + r0, with r0 from -2^12 + 1 to 2^12 (Power2Round). Gives r1, and r0 modulo q.
+function power2_high(r: UInt64) returns UInt64
+    return r.wrapping_add(4095).shifted_right(13)
+end
+
+function power2_low(r: UInt64) returns UInt64
+    return minus(r, b: power2_high(r).wrapping_shifted_left(13))
+end
+
+// The high bits of r (Decompose with gamma2 = (q-1)/32): r is r1 2 gamma2 + r0, r1 from 0 to 15.
+function high_bits(r: UInt64) returns UInt64
+    // r1 = round(r / (2 gamma2)), with q - 1 coming back to 0: the method of the reference code.
+    var r1 = r.wrapping_add(127).shifted_right(7)
+    r1 = r1.wrapping_multiply(1025).wrapping_add(2097152).shifted_right(22)
+    return r1.bit_and(15)
+end
+
+// The low bits of r, modulo q: r less r1 2 gamma2, and less one more q when r1 came back to 0 from 16.
+function low_bits(r: UInt64) returns UInt64
+    return minus(r, b: high_bits(r).wrapping_multiply(523776))
+end
+
+// Whether adding z to r changes its high bits (MakeHint): 1 or 0.
+function hint(z: UInt64, r: UInt64) returns UInt64
+    const a = high_bits(r)
+    const b = high_bits(plus(r, b: z))
+    return a.bit_xor(b).wrapping_add(15).shifted_right(4)
+end
+
+// The high bits of r, moved by one when the hint says so (UseHint). For checking, which is public.
+function use_hint(h: UInt64, r: UInt64) returns UInt64
+    const r1 = high_bits(r)
+    if h == 0
+        return r1
+    end
+    const r0 = low_bits(r)
+    if r0 > 0 and r0 <= 261888  // above 0, as a number around 0
+        return (r1 + 1).bit_and(15)
+    end
+    return (r1 + 15).bit_and(15)
+end
+
+// ----- the keys and the signature -----
+
+function expanded_matrix(rho: Bytes) returns List<List<List<UInt64>>>
+    var matrix: List<List<List<UInt64>>> = []
+    for r in range(0, to: 5)
+        var row: List<List<UInt64>> = []
+        for s in range(0, to: 4)
+            row.add(sample_ntt(rho, s: s, r: r))
+        end
+        matrix.add(move row)
+    end
+    return matrix
+end
+
+// A key pair from a seed of 32 secret bytes (ML-DSA.KeyGen_internal).
+public function keys_from_seed(seed: Bytes) returns KeyPair fails MlDsaError
+    if seed.length() != 32
+        fail MlDsaError(message: "An ML-DSA seed is 32 bytes, and this one is {seed.length()}")
+    end
+    var input = seed.copy()
+    input.add(6)  // k
+    input.add(5)  // l
+    const expanded = crypto.shake256(input, length: 128)
+    const rho = expanded.slice(0, length: 32)
+    const rho_prime = expanded.slice(32, length: 64)
+    const key = expanded.slice(96, length: 32)
+    const matrix = expanded_matrix(rho)
+    var s1: List<List<UInt64>> = []
+    var s1_hat: List<List<UInt64>> = []
+    for r in range(0, to: 4)
+        const f = sample_small(rho_prime, count: r)
+        s1_hat.add(transformed(f))
+        s1.add(move f)
+    end
+    var s2: List<List<UInt64>> = []
+    for r in range(0, to: 5)
+        s2.add(sample_small(rho_prime, count: 5 + r))
+    end
+    const product_rows = matrix_times(matrix, vector: s1_hat)
+    var public = rho.copy()
+    var t0_packed: Bytes = []
+    for r in range(0, to: 5)
+        const t = sum_of(product_rows[r], g: s2[r])
+        var high: List<UInt64> = []
+        var low: List<UInt64> = []
+        for value in t
+            high.add(power2_high(value))
+            low.add(power2_low(value))
+        end
+        public.add_all(packed(high, bits: 10))
+        t0_packed.add_all(packed_around(low, top: 4096, bits: 13))
+    end
+    var private = rho.copy()
+    private.add_all(key)
+    private.add_all(crypto.shake256(public, length: 64))
+    for f in s1
+        private.add_all(packed_around(f, top: 4, bits: 4))
+    end
+    for f in s2
+        private.add_all(packed_around(f, top: 4, bits: 4))
+    end
+    private.add_all(t0_packed)
+    return KeyPair(public: move public, private: move private)
+end
+
+// The message as FIPS 204 signs it, with an empty context: 0, 0, then the message.
+function framed(message: Bytes) returns Bytes
+    var out: Bytes = [0, 0]
+    out.add_all(message)
+    return out
+end
+
+function packed_high(w1: List<List<UInt64>>) returns Bytes
+    var out: Bytes = []
+    for f in w1
+        out.add_all(packed(f, bits: 4))
+    end
+    return out
+end
+
+// True if the small numbers of a private key, s1 and s2, are all from -4 to 4: each is written in 4
+// bits as 4 less the number, so as 0 to 8. All of them are looked at, with no branch on any, and only
+// the answer for the whole key is told.
+function small_parts_in_range(private: Bytes) returns Boolean
+    var wrong: UInt64 = 0
+    for index in range(128, to: 1535)
+        const byte = private[index].to_uint64()
+        wrong = wrong.bit_or(byte.bit_and(15).wrapping_add(7).shifted_right(4))
+        wrong = wrong.bit_or(byte.shifted_right(4).wrapping_add(7).shifted_right(4))
+    end
+    return wrong == 0
+end
+
+// The signature of `message` (3309 bytes), with 32 fresh random bytes, or 32 zeros for the deterministic
+// form of FIPS 204. Fails when the private key is not 4032 bytes, or holds a number that no key has.
+public function sign(private: Bytes, message: Bytes, random: Bytes) returns Bytes fails MlDsaError
+    if private.length() != 4032
+        fail MlDsaError(message: "An ML-DSA-65 private key is 4032 bytes, and this one is {private.length()}")
+    end
+    if not small_parts_in_range(private)
+        fail MlDsaError(message: "This is not an ML-DSA-65 private key: one of its small numbers is outside -4 to 4")
+    end
+    if random.length() != 32
+        fail MlDsaError(message: "ML-DSA signs with 32 random bytes, and these are {random.length()}")
+    end
+    const rho = private.slice(0, length: 32)
+    const key = private.slice(32, length: 32)
+    const tr = private.slice(64, length: 64)
+    var s1_hat: List<List<UInt64>> = []
+    for r in range(0, to: 4)
+        s1_hat.add(transformed(unpacked_around(private, at: 128 + r * 128, top: 4, bits: 4)))
+    end
+    var s2_hat: List<List<UInt64>> = []
+    for r in range(0, to: 5)
+        s2_hat.add(transformed(unpacked_around(private, at: 768 + r * 128, top: 4, bits: 4)))
+    end
+    var t0_hat: List<List<UInt64>> = []
+    for r in range(0, to: 5)
+        t0_hat.add(transformed(unpacked_around(private, at: 1536 + r * 416, top: 4096, bits: 13)))
+    end
+    const matrix = expanded_matrix(rho)
+    var mu_input = tr.copy()
+    mu_input.add_all(framed(message))
+    const mu = crypto.shake256(mu_input, length: 64)
+    var seed_input = key.copy()
+    seed_input.add_all(random)
+    seed_input.add_all(mu)
+    const mask_seed = crypto.shake256(seed_input, length: 64)
+    var kappa = 0
+    while true
+        var y: List<List<UInt64>> = []
+        var y_hat: List<List<UInt64>> = []
+        for r in range(0, to: 4)
+            const f = sample_mask(mask_seed, count: kappa + r)
+            y_hat.add(transformed(f))
+            y.add(move f)
+        end
+        kappa = kappa + 5
+        const w = matrix_times(matrix, vector: y_hat)
+        var w1: List<List<UInt64>> = []
+        for f in w
+            var high: List<UInt64> = []
+            for value in f
+                high.add(high_bits(value))
+            end
+            w1.add(move high)
+        end
+        var commitment_input = mu.copy()
+        commitment_input.add_all(packed_high(w1))
+        const commitment = crypto.shake256(commitment_input, length: 48)
+        const c_hat = transformed(challenge(commitment))
+        var z: List<List<UInt64>> = []
+        for r in range(0, to: 4)
+            z.add(sum_of(y[r], g: untransformed(times(c_hat, g: s1_hat[r]))))
+        end
+        var r0: List<List<UInt64>> = []
+        var w_less: List<List<UInt64>> = []
+        for r in range(0, to: 5)
+            const less = difference_of(w[r], g: untransformed(times(c_hat, g: s2_hat[r])))
+            var low: List<UInt64> = []
+            for value in less
+                low.add(low_bits(value))
+            end
+            r0.add(move low)
+            w_less.add(move less)
+        end
+        // gamma1 - beta and gamma2 - beta: a signature that would say something about the key is not
+        // given, and the loop starts again.
+        if over(z, bound: 524092).bit_or(over(r0, bound: 261692)) == 0
+            var ct0: List<List<UInt64>> = []
+            var hints: List<List<UInt64>> = []
+            var ones: UInt64 = 0
+            for r in range(0, to: 5)
+                const c_t0 = untransformed(times(c_hat, g: t0_hat[r]))
+                var h: List<UInt64> = []
+                for i in range(0, to: 255)
+                    const one = hint(minus(0, b: c_t0[i]), r: plus(w_less[r][i], b: c_t0[i]))
+                    ones = ones.wrapping_add(one)
+                    h.add(one)
+                end
+                ct0.add(move c_t0)
+                hints.add(move h)
+            end
+            if over(ct0, bound: 261888) == 0 and ones <= 55
+                var signature = commitment.copy()
+                for f in z
+                    signature.add_all(packed_around(f, top: 524288, bits: 20))
+                end
+                var hint_bytes: Bytes = []
+                var counts: Bytes = []
+                for h in hints
+                    for i in range(0, to: 255)
+                        if h[i] == 1
+                            hint_bytes.add(i.to_byte() else 0)
+                        end
+                    end
+                    counts.add(hint_bytes.length().to_byte() else 0)
+                end
+                while hint_bytes.length() < 55
+                    hint_bytes.add(0)
+                end
+                signature.add_all(hint_bytes)
+                signature.add_all(counts)
+                return signature
+            end
+        end
+    end
+    return []
+end
+
+// True if `signature` is a signature of `message` by the private key of `public`. False for anything
+// that is not, also when a length is wrong: a check of a signature has only those two answers.
+public function verify(public: Bytes, message: Bytes, signature: Bytes) returns Boolean
+    if public.length() != 1952 or signature.length() != 3309
+        return false
+    end
+    const rho = public.slice(0, length: 32)
+    const commitment = signature.slice(0, length: 48)
+    var z: List<List<UInt64>> = []
+    for r in range(0, to: 4)
+        z.add(unpacked_around(signature, at: 48 + r * 640, top: 524288, bits: 20))
+    end
+    if over(z, bound: 524092) == 1
+        return false
+    end
+    // The hints: for each row, the places of its ones, in order, and where the row ends.
+    var hints: List<List<UInt64>> = []
+    var index = 0
+    for r in range(0, to: 5)
+        var h = zeros()
+        const end_at = signature[3248 + 55 + r].to_integer()
+        if end_at < index or end_at > 55
+            return false
+        end
+        const first = index
+        while index < end_at
+            const place = signature[3248 + index].to_integer()
+            if index > first and signature[3248 + index - 1].to_integer() >= place
+                return false
+            end
+            h[place] = 1
+            index = index + 1
+        end
+        hints.add(move h)
+    end
+    while index < 55
+        if signature[3248 + index] != 0
+            return false
+        end
+        index = index + 1
+    end
+    const matrix = expanded_matrix(rho)
+    var mu_input = crypto.shake256(public, length: 64)
+    mu_input.add_all(framed(message))
+    const mu = crypto.shake256(mu_input, length: 64)
+    const c_hat = transformed(challenge(commitment))
+    var z_hat: List<List<UInt64>> = []
+    for f in z
+        z_hat.add(transformed(f))
+    end
+    const az = matrix_times(matrix, vector: z_hat)
+    var w1: List<List<UInt64>> = []
+    for r in range(0, to: 5)
+        var t1 = unpacked(public, at: 32 + r * 320, bits: 10)
+        for i in range(0, to: 255)
+            t1[i] = t1[i].wrapping_shifted_left(13)
+        end
+        const w_approx = difference_of(az[r], g: untransformed(times(c_hat, g: transformed(t1))))
+        var high: List<UInt64> = []
+        for i in range(0, to: 255)
+            high.add(use_hint(hints[r][i], r: w_approx[i]))
+        end
+        w1.add(move high)
+    end
+    var commitment_input = mu.copy()
+    commitment_input.add_all(packed_high(w1))
+    return crypto.same(crypto.shake256(commitment_input, length: 48), b: commitment)
+end

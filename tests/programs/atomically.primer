@@ -1,0 +1,292 @@
+// `atomically`: what a block writes and prints is held back until the block ends without failing.
+// The test makes the folder `data` with `old.txt` in it, and runs the program there.
+module atomically
+
+import primer.console
+import primer.files
+import primer.clock
+import primer.environment
+
+record Refused
+    why: Text
+end
+
+function show(path: Text) returns Text
+    uses files
+    return files.read(path) else "none"
+end
+
+// Both files or neither.
+function save_both(a: Text, b: Text, folder: Text) fails FileError
+    uses console, files
+    try atomically
+        try files.write("data/a.txt", contents: a)
+        console.print("  inside: a is {show("data/a.txt")}, b exists: {files.exists("{folder}/b.txt")}")
+        try files.write("{folder}/b.txt", contents: b)
+        console.print("  saved {a} and {b}")
+    end
+end
+
+// A failure of its own type: nothing that the block did happens.
+function careful(text: Text) returns Integer fails Refused
+    uses console, files
+    var steps = 0
+    atomically
+        files.write("data/careful.txt", contents: text) else fail Refused(why: error.message)
+        steps = steps + 1
+        console.print("  careful wrote {text}")
+        if text.length() > 5
+            fail Refused(why: "{text} is too long")
+        end
+        steps = steps + 1
+    end else
+        console.print("  refused after {steps} step(s): {error.why}")
+        fail Refused(why: "careful: {error.why}")
+    end
+    return steps
+end
+
+// Leaving with `return` keeps what the block did.
+function first_line(path: Text) returns Text
+    uses console, files
+    atomically
+        files.write(path, contents: "kept by return") else return "not written"
+        console.print("  returning from inside the block")
+        return show(path)
+    end
+end
+
+// So do `break` and `continue`, each time round the loop.
+function numbered(count: Integer) returns Integer
+    uses console, files
+    var written = 0
+    for number in range(1, to: count)
+        atomically
+            files.write("data/n{number}.txt", contents: "{number}") else return 0 - 2
+            if number == 2
+                continue
+            end
+            if number == 4
+                break
+            end
+            console.print("  round {number}")
+            written = written + 1
+        end
+    end
+    return written
+end
+
+function inner(text: Text, failing: Boolean) fails Refused
+    uses console, files
+    atomically
+        files.write("data/inner.txt", contents: text) else fail Refused(why: error.message)
+        console.print("  inner wrote {text}")
+        if failing
+            fail Refused(why: "inner gave up on {text}")
+        end
+    end else fail Refused(why: error.why)
+end
+
+// A block inside a block, here through a call: the outer block decides in the end.
+function nested(outer_fails: Boolean) returns Text
+    uses console, files
+    atomically
+        files.write("data/outer.txt", contents: "outer") else return "outer not written"
+        inner("first", failing: false) else return "not reached"
+        console.print("  outer sees {show("data/inner.txt")}")
+        inner("second", failing: true) else console.print("  outer goes on: {error.why}")
+        console.print("  outer still sees {show("data/inner.txt")}")
+        if outer_fails
+            fail FileError(message: "the outer block gave up")
+        end
+    end else return error.message.copy()
+    return "done"
+end
+
+function write_part(move name: Text) returns Integer
+    uses files
+    files.write("data/part_{name}.txt", contents: name) else return 0
+    return 1
+end
+
+function wait_then_write(quiet: Channel<Integer>) returns Integer
+    uses files
+    atomically
+        files.write("data/stopped.txt", contents: "never") else return 0
+        const value = quiet.receive() else 0
+    end
+    return 1
+end
+
+function give_up() returns Integer fails Refused
+    fail Refused(why: "a task gave up")
+end
+
+// Tasks started inside a block add to it. A task that is stopped inside a block of its own leaves nothing.
+function with_tasks() returns Text
+    uses console, files
+    var parts: List<Integer> = []
+    atomically
+        together
+            start write_part("x")
+            start write_part("y")
+            for name in ["x", "y", "x", "y", "x", "y"]
+                start write_part(name.copy())
+            end
+        end into parts
+        console.print("  tasks wrote {parts.length()} parts, and the block sees one: {files.exists("data/part_x.txt")}")
+    end
+    const quiet = Channel<Integer>(capacity: 0)
+    var results: List<Integer> = []
+    together
+        start wait_then_write(quiet)
+        start give_up()
+    end into results else return "{show("data/part_x.txt")}{show("data/part_y.txt")}, then {error.why}"
+    return "not reached"
+end
+
+function bytes_and_spellings() returns Text
+    uses files
+    atomically
+        files.write("data/twice.txt", contents: "first") else return "?"
+        files.write("data/./twice.txt", contents: "second") else return "?"
+        files.write_bytes("data/raw.bin", contents: "héllo".to_bytes()) else return "?"
+        const raw = files.read_bytes("data/raw.bin") else return "?"
+        const text = files.read("data/raw.bin") else return "?"
+        const twice = files.read_bytes("data/sub/../twice.txt") else return "?"
+        return "{raw.length()} bytes, {text}, {twice.length()} bytes of {show("data/twice.txt")}"
+    end
+end
+
+function scoped() returns Text
+    uses files under "data/"
+    atomically
+        files.write("data/in.txt", contents: "inside") else return "in: {error.message}"
+        files.write("elsewhere.txt", contents: "outside") else return "out: {error.message}"
+    end
+    return "not reached"
+end
+
+// An inner block that fails takes back only what it wrote itself, also for a file that both wrote.
+function same_file(inner_fails: Boolean) returns Text
+    uses files
+    atomically
+        files.write("data/same.txt", contents: "outer") else return "?"
+        atomically
+            try files.write("data/same.txt", contents: "inner")
+            if inner_fails
+                fail FileError(message: "no")
+            end
+        end else return show("data/same.txt")
+        return show("data/same.txt")
+    end
+end
+
+function each(names: List<Text>, action: function(Text) returns Integer) returns Integer
+    var total = 0
+    for name in names
+        total = total + action(name)
+    end
+    return total
+end
+
+// A block inside an anonymous function is that function's own. An anonymous function inside a block adds to it.
+function anonymous() returns Text
+    uses console, files
+    const made = each(["p", "qq", "missing/r"], action: function(name)
+        atomically
+            try files.write("data/{name}.txt", contents: name)
+            console.print("  wrote {name}")
+            if name.length() == 2
+                fail FileError(message: "{name} is refused")
+            end
+            return 1
+        end else
+            console.print("  not written: {error.message}")
+            return 0
+        end
+    end)
+    var count = 0
+    atomically
+        count = each(["s", "t"], action: function(name)
+            files.write("data/{name}.txt", contents: name) else return 0
+            console.print("  held {name}")
+            return 1
+        end)
+        if count == 2
+            fail Refused(why: "two is too many")
+        end
+    end else return "{made}, {error.why}: {show("data/p.txt")} {show("data/qq.txt")} {show("data/s.txt")}"
+    return "not reached"
+end
+
+function write_inside(path: Text) returns Text
+    uses files
+    atomically
+        try files.write(path, contents: "x")
+    end else return error.message.copy()
+    return "written"
+end
+
+function write_outside(path: Text) returns Text
+    uses files
+    files.write(path, contents: "x") else return error.message.copy()
+    return "written"
+end
+
+// A function that is passed in may not wait inside a block: the program stops there.
+function apply(action: function() returns Integer) returns Integer
+    uses console
+    var result = 0
+    atomically
+        console.print("never shown")
+        result = action()
+    end
+    return result
+end
+
+function main()
+    uses console, files, clock, environment
+    console.print("-- both or neither")
+    save_both("one", b: "two", folder: "data") else console.print("failed: {error.message}")
+    console.print("{show("data/a.txt")} {show("data/b.txt")}")
+    save_both("three", b: "four", folder: "data/missing") else console.print("failed: {error.message}")
+    console.print("{show("data/a.txt")} {show("data/b.txt")}")
+    save_both("five", b: "six", folder: "data/old.txt") else console.print("failed: {error.message}")
+    console.print("{show("data/a.txt")} {show("data/old.txt")}")
+    console.print("-- a failure inside")
+    const short = careful("short") else 0 - 1
+    const long = careful("much too long") else 0 - 1
+    console.print("{short} {long} {show("data/careful.txt")}")
+    console.print("-- return, break and continue")
+    console.print(first_line("data/returned.txt"))
+    console.print(first_line("data/missing/returned.txt"))
+    console.print("{numbered(6)} {show("data/n1.txt")} {show("data/n2.txt")} {show("data/n4.txt")} {show("data/n5.txt")}")
+    console.print("-- blocks inside blocks")
+    console.print("{nested(false)}: {show("data/outer.txt")} {show("data/inner.txt")}")
+    files.write("data/inner.txt", contents: "before") else return
+    console.print("{nested(true)}: {show("data/inner.txt")}")
+    console.print("{same_file(true)} {show("data/same.txt")}, {same_file(false)} {show("data/same.txt")}")
+    console.print("-- anonymous functions")
+    console.print(anonymous())
+    console.print("-- tasks")
+    console.print(with_tasks())
+    console.print("stopped task wrote: {show("data/stopped.txt")}")
+    console.print("-- bytes, and one file under two spellings")
+    console.print(bytes_and_spellings())
+    console.print("-- a write that cannot work fails where it is written, as it does outside a block")
+    for path in ["data", "data/", "data/new/", "data/missing/x.txt", "data/old.txt/x.txt", "", "data/fine.txt"]
+        console.print("{write_inside(path)} | {write_outside(path)}")
+    end
+    console.print("-- scopes")
+    console.print(scoped())
+    console.print(show("data/in.txt"))
+    if environment.arguments().length() > 0
+        console.print("-- waiting inside a block")
+        const waited = apply(function()
+            clock.sleep(0.01)
+            return 1
+        end)
+        console.print("{waited}")
+    end
+end

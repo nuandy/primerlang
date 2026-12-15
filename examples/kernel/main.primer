@@ -1,0 +1,61 @@
+// A small kernel written in Primer, for QEMU's ARM64 `virt` machine. It shows what Primer gives a kernel:
+// the machine through `primer.hardware`, its own memory, stops, faults and interrupts through functions it
+// names, and the language's own tasks. Build it and boot it:
+//
+//     primer build examples/kernel/main.primer --kernel -o kernel.elf
+//     qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel kernel.elf
+//
+// QEMU's `Ctrl-A x` ends it.
+module main
+
+import board
+import heap
+import primer.console
+import primer.hardware
+import scheduler
+
+record Process
+    name: Text
+    ticks: Integer
+end
+
+// Says something every `period` ticks of the timer, `times` times.
+function every(name: Text, period: Integer, times: Integer)
+    uses console, hardware
+    for n in range(1, to: times)
+        console.print("{name}: {n} of {times}, at tick {scheduler.ticks()}")
+        scheduler.sleep(period)
+    end
+end
+
+// Never waits: only the timer takes the processor from it.
+function busy(rounds: Integer)
+    uses console, hardware
+    var total = 0
+    for n in range(1, to: rounds)
+        total = (total + n * n) % 1000003
+    end
+    console.print("busy: done after {rounds} rounds ({total}), at tick {scheduler.ticks()}")
+end
+
+function main()
+    uses console, hardware
+    board.start_memory()
+    console.print("A kernel written in Primer.")
+    var processes: List<Process> = []
+    processes.add(Process(name: "first", ticks: 30))
+    processes.add(Process(name: "second", ticks: 45))
+    for process in processes
+        console.print("{process.name} speaks every {process.ticks} ticks")
+    end
+    const a = processes[0].name.copy()
+    const b = processes[1].name.copy()
+    together
+        start every(a, period: 30, times: 4)
+        start every(b, period: 45, times: 3)
+        start busy(2000000)
+    end
+    console.print("All three have ended, at tick {scheduler.ticks()}; the heap has {heap.used()} bytes in use.")
+    const items = [1, 2, 3]
+    console.print("Now an index outside a list: {items[5]}")
+end

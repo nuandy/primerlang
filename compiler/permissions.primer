@@ -1,0 +1,214 @@
+// The permissions report of `primer check --effects`: what a whole program can touch.
+//
+// It is gathered from `main` and every function `main` can reach. A function is reached with the scopes
+// of its callers, which hold for everything it does, so a helper with `uses files` alone that is only
+// called from `uses files under "reports/"` adds `reports/` to the report, and not all files.
+module permissions
+
+import checker
+import library
+import scoped
+
+// A function, and the scopes of the functions it was reached through.
+record Reached
+    key: Text
+    around: Map<Text, List<Text>>  // an effect -> what may be touched. An effect with no scope is not in here
+end
+
+// What is inside both scopes.
+function narrowed(effect: Text, outer: List<Text>, inner: List<Text>) returns List<Text>
+    var both: List<Text> = []
+    for one in outer
+        for other in inner
+            if scoped.entry_fits(effect, inner: one, outer: other)
+                if not both.contains(one)
+                    both.add(one.copy())
+                end
+            else if scoped.entry_fits(effect, inner: other, outer: one)
+                if not both.contains(other)
+                    both.add(other.copy())
+                end
+            end
+        end
+    end
+    return both.sort()
+end
+
+// Tells apart the ways a function was reached, so that each is followed once.
+function written(reached: Reached) returns Text
+    var parts = [reached.key.copy()]
+    for effect in reached.around.keys().sort()
+        const entries = reached.around.get(effect) else []
+        parts.add("{effect}: {entries.join(", ")}")
+    end
+    return parts.join("\n")
+end
+
+// The lines of the report. `main` is the key of the function the program starts with. When there is
+// no such function, the report is for every function of the program.
+public function report(reach: checker.Reach, main: Text) returns List<Text>
+    if reach.functions.contains(main)
+        return report_from(reach, starts: [main.copy()])
+    end
+    // Without `main`, what every function can touch: those of the program, and not those of the runtime
+    // written in Primer, which is part of Primer and goes with every program.
+    var starts: List<Text> = []
+    for key in reach.functions
+        if not key.starts_with("f primer.runtime ") and not key.starts_with("m primer.runtime.")
+            starts.add(key.copy())
+        end
+    end
+    return report_from(reach, starts: starts)
+end
+
+// The lines of the report for some modules of a program: what their functions can touch, and the
+// functions those reach. `modules` are the whole names of the modules.
+public function report_of_modules(reach: checker.Reach, modules: List<Text>) returns List<Text>
+    var starts: List<Text> = []
+    for key in reach.functions
+        for name in modules
+            if key.starts_with("f {name} ") or key.starts_with("m {name}.")
+                starts.add(key.copy())
+                break
+            end
+        end
+    end
+    return report_from(reach, starts: starts)
+end
+
+// The functions of C that are part of the program: those that `main` can reach, which are the ones that
+// `uses foreign` is written for all the way up. `main` is the key of the function the program starts
+// with. None when `examples` are tried and not `main`, since an example cannot call a function that
+// uses `foreign`. Every one of them when there is no `main`.
+public function foreign_reached(reach: checker.Reach, main: Text, examples: Boolean) returns List<Text>
+    if examples
+        return []
+    end
+    if not reach.functions.contains(main)
+        return reach.foreign.copy()
+    end
+    var todo = [main.copy()]
+    var seen: Set<Text> = []
+    var found: List<Text> = []
+    var position = 0
+    while position < todo.length()
+        const key = todo[position].copy()
+        position = position + 1
+        if seen.contains(key)
+            continue
+        end
+        seen.add(key.copy())
+        if reach.foreign.contains(key)
+            found.add(key.copy())
+        end
+        if key.starts_with("i ")  // a function of an interface: any type's function of that name
+            const wanted = key.slice(2, length: key.length() - 2)
+            for method in reach.methods
+                const parts = method.split(" ")
+                if parts[parts.length() - 1] == wanted
+                    todo.add("m {method}")
+                end
+            end
+        end
+        for callee in reach.calls.get(key) else []
+            todo.add(callee.copy())
+        end
+    end
+    return found
+end
+
+// The lines of the report for these functions and every function they can reach.
+function report_from(reach: checker.Reach, starts: List<Text>) returns List<Text>
+    var todo: List<Reached> = []
+    for key in starts
+        todo.add(Reached(key: key.copy(), around: [:]))
+    end
+    var seen: Map<Text, Boolean> = [:]
+    var open: List<Text> = []                 // the effects that are used with no scope at all
+    var touched: Map<Text, List<Text>> = [:]  // an effect -> every entry of the scopes it is used with
+    var unchecked: List<Text> = []            // the effects that C code says it has, which nothing checks
+    var position = 0
+    while position < todo.length()
+        const reached = todo[position].copy()
+        position = position + 1
+        const way = written(reached)
+        if seen.has(way)
+            continue
+        end
+        seen.set(way.copy(), value: true)
+        var inside = reached.around.copy()
+        const own = reach.scopes.get(reached.key) else [:]
+        for effect in own.keys()
+            const scope = own.get(effect) else []
+            if inside.has(effect)
+                const outer = inside.get(effect) else []
+                inside.set(effect.copy(), value: narrowed(effect, outer: outer, inner: scope))
+            else
+                inside.set(effect.copy(), value: scope.copy())
+            end
+        end
+        for effect in reach.touches.get(reached.key) else []
+            if effect != "foreign" and reach.foreign.contains(reached.key) and not unchecked.contains(effect)
+                unchecked.add(effect.copy())
+            end
+            if not inside.has(effect)
+                if not open.contains(effect)
+                    open.add(effect.copy())
+                end
+                continue
+            end
+            var entries = touched.get(effect) else []
+            for entry in inside.get(effect) else []
+                if not entries.contains(entry)
+                    entries.add(entry.copy())
+                end
+            end
+            touched.set(effect.copy(), value: move entries)
+        end
+        if reached.key.starts_with("i ")  // a function of an interface: any type's function of that name
+            const wanted = reached.key.slice(2, length: reached.key.length() - 2)
+            for method in reach.methods
+                const parts = method.split(" ")
+                if parts[parts.length() - 1] == wanted
+                    todo.add(Reached(key: "m {method}", around: inside.copy()))
+                end
+            end
+        end
+        for callee in reach.calls.get(reached.key) else []
+            todo.add(Reached(key: callee.copy(), around: inside.copy()))
+        end
+    end
+    var lines: List<Text> = []
+    for effect in library.effects()
+        if open.contains(effect)
+            lines.add(effect.copy())
+            continue
+        end
+        const entries = (touched.get(effect) else []).sort()
+        var widest: List<Text> = []  // the entries that are not inside another one
+        for entry in entries
+            var inside_another = false
+            for other in entries
+                if other != entry and scoped.entry_fits(effect, inner: entry, outer: other)
+                    inside_another = true
+                end
+            end
+            if not inside_another
+                widest.add(scoped.shown(effect, entry: entry))
+            end
+        end
+        if not widest.is_empty() and effect == "foreign"  // the libraries, with no word before them
+            lines.add("{effect} {widest.join(", ")}")
+        else if not widest.is_empty()  // empty: reached only with scopes that have nothing in common
+            lines.add("{effect} {scoped.word_of(effect)} {widest.join(", ")}")
+        end
+    end
+    if not unchecked.is_empty()
+        lines.add("declared by C code, not checked: {unchecked.sort().join(", ")}")
+    end
+    // A program that is started is another program: the scopes above do not hold for what it does.
+    if open.contains("process") or not (touched.get("process") else []).is_empty()
+        lines.add("not checked: what the programs it starts do")
+    end
+    return lines
+end

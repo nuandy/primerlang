@@ -1,0 +1,467 @@
+=== server: a port that is taken
+--- primer run $PRIMER/examples/web_server/notes.primer ${port} 1
+--- beside network_peer
+--- prints
+Cannot listen on localhost port ${port}: Address already in use
+=== the server on its own serves a page that says it works
+--- link callers.primer $PRIMER/tests/programs/callers.primer
+--- copy examples/web_server
+--- file main.primer
+module main
+
+import callers
+import primer.clock
+import primer.console
+import primer.environment
+import primer.network
+import primer.process
+
+function calls(port: Integer) returns Text
+    uses clock, console, network
+
+    const front = callers.ask(port, method: "GET", target: "/", body: [], headers: [])
+    console.print("{front.status} ({front.headers.get("content-type") else ""}) it works: {callers.text_of(front.body).contains("It works")}")
+    const other = callers.ask(port, method: "GET", target: "/index.html", body: [], headers: [])
+    console.print("{other.status} {callers.text_of(other.body)}")
+    return ""
+end
+
+function main()
+    uses clock, console, environment, network, process
+
+    const port = callers.free_port()
+    var said: List<Text> = []
+    together
+        start callers.serve("{environment.arguments()[0]}/primer", arguments: ["run", "examples/web_server/server.primer", "{port}", "2", "5"])
+        start calls(port)
+    end into said
+    console.print(callers.log_of(said[0], port: port, unordered: 2))
+end
+--- run
+--- arguments
+$PRIMER
+--- prints
+200 (text/html; charset=utf-8) it works: true
+404 There is no page at /index.html.
+Serving http://localhost:(port)/
+GET /: 200
+GET /index.html: 404
+Served 2 callers.
+The server ended with status 0.
+=== pages
+--- link callers.primer $PRIMER/tests/programs/callers.primer
+--- copy examples/web_server
+--- file main.primer
+module main
+
+import callers
+import primer.clock
+import primer.console
+import primer.environment
+import primer.files
+import primer.json
+import primer.network
+import primer.process
+import primer.time
+
+function page(name: Text) returns Bytes
+    uses files
+
+    return files.read_bytes("examples/web_server/public/{name}") else "(there is no such page)".to_bytes()
+end
+
+function shown(reply: callers.Reply) returns Text
+    return "{reply.status} {callers.text_of(reply.body)}"
+end
+
+function calls(port: Integer) returns Text
+    uses clock, console, files, network
+
+    const front = callers.ask(port, method: "GET", target: "/", body: [], headers: [])
+    console.print("{front.status} ({front.headers.get("content-type") else ""}) the page: {front.body == page("index.html")}")
+    const named = callers.ask(port, method: "GET", target: "/index.html", body: [], headers: [])
+    console.print("{named.status} the page: {named.body == page("index.html")}")
+    const style = callers.ask(port, method: "GET", target: "/style.css?version=2", body: [], headers: [])
+    console.print("{style.status} ({style.headers.get("content-type") else ""}) the page: {style.body == page("style.css")}")
+    console.print(shown(callers.ask(port, method: "GET", target: "/missing.html", body: [], headers: [])))
+    console.print("{callers.ask(port, method: "GET", target: "/.hidden", body: [], headers: []).status}")
+    console.print(shown(callers.ask(port, method: "POST", target: "/", body: "new".to_bytes(), headers: [])))
+    // What a browser would tidy away before asking: a way out of the folder of pages.
+    for target in ["/../notes.primer", "/%2e%2e/notes.primer", "/a/../../notes.primer", "//etc/passwd"]
+        const got = callers.exchange(port, request: "GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        console.print("{target}: {got.split("\r\n")[0]}, the program is given away: {got.contains("module notes")}")
+    end
+    return ""
+end
+
+function main()
+    uses clock, console, environment, files, network, process
+
+    const port = callers.free_port()
+    var said: List<Text> = []
+    together
+        start callers.serve("{environment.arguments()[0]}/primer", arguments: ["run", "examples/web_server/notes.primer", "{port}", "10", "5"])
+        start calls(port)
+    end into said
+    console.print(callers.log_of(said[0], port: port, unordered: 10))
+end
+--- run
+--- arguments
+$PRIMER
+--- prints
+200 (text/html; charset=utf-8) the page: true
+200 the page: true
+200 (text/css; charset=utf-8) the page: true
+404 There is no page at /missing.html.
+404
+405 Pages can only be read.
+/../notes.primer: HTTP/1.1 404 Not Found, the program is given away: false
+/%2e%2e/notes.primer: HTTP/1.1 404 Not Found, the program is given away: false
+/a/../../notes.primer: HTTP/1.1 404 Not Found, the program is given away: false
+//etc/passwd: HTTP/1.1 404 Not Found, the program is given away: false
+Serving http://localhost:(port)/
+GET /%2e%2e/notes.primer: 404
+GET /../notes.primer: 404
+GET /.hidden: 404
+GET //etc/passwd: 404
+GET /: 200
+GET /a/../../notes.primer: 404
+GET /index.html: 200
+GET /missing.html: 404
+GET /style.css?version=2: 200
+POST /: 405
+Served 10 callers, and has 0 notes.
+The server ended with status 0.
+=== the api
+--- link callers.primer $PRIMER/tests/programs/callers.primer
+--- copy examples/web_server
+--- file main.primer
+module main
+
+import callers
+import primer.clock
+import primer.console
+import primer.environment
+import primer.files
+import primer.json
+import primer.network
+import primer.process
+import primer.time
+
+function answer(reply: callers.Reply) returns Text
+    return "{reply.status} ({reply.headers.get("content-type") else ""}) {callers.text_of(reply.body)}"
+end
+
+function post(port: Integer, body: Bytes) returns Text
+    uses clock, network
+
+    return answer(callers.ask(port, method: "POST", target: "/api/notes", body: body, headers: []))
+end
+
+function get(port: Integer, target: Text) returns Text
+    uses clock, network
+
+    return answer(callers.ask(port, method: "GET", target: target, body: [], headers: []))
+end
+
+// How far the time the server tells is from the time of this machine.
+function seconds_off(body: Bytes) returns Text
+    uses clock
+
+    const value = json.parse(callers.text_of(body)) else return "not JSON: {error.message}"
+    const told = value.get("now").as_text() else return "no text `now`"
+    const moment = time.parse(told) else return "not a moment: {told}"
+    const off = moment.to_seconds() - clock.now()
+    if off > -30.0 and off < 30.0
+        return "within half a minute of now"
+    end
+    return "{off} seconds from now"
+end
+
+function calls(port: Integer) returns Text
+    uses clock, console, network
+
+    console.print(get(port, target: "/api/notes"))
+    console.print(post(port, body: "\{\"text\": \" buy tea \"\}".to_bytes()))
+    // Written with the escapes of JSON: the letters of `żółw`, and a turtle in two halves.
+    console.print(post(port, body: "\{\"text\": \"\\u017c\\u00f3\\u0142w \\ud83d\\udc22 \\\"in quotes\\\"\"\}".to_bytes()))
+    console.print(get(port, target: "/api/notes"))
+    // A mistake that the example has on purpose: the caller who finds it is told, and the server goes on.
+    console.print(get(port, target: "/api/notes/1"))
+    console.print(get(port, target: "/api/notes/9"))
+    console.print(get(port, target: "/api/notes/x"))
+    console.print(post(port, body: "\{\"text\": ".to_bytes()))
+    console.print(post(port, body: [255, 254]))
+    console.print(post(port, body: "\{\"text\": 7\}".to_bytes()))
+    console.print(post(port, body: "[]".to_bytes()))
+    console.print(post(port, body: "\{\"text\": \"  \"\}".to_bytes()))
+    var long = ""
+    for one in range(1, to: 501)
+        long = long + "x"
+    end
+    console.print(post(port, body: "\{\"text\": \"{long}\"\}".to_bytes()))
+    console.print(answer(callers.ask(port, method: "DELETE", target: "/api/notes", body: [], headers: [])))
+    console.print(get(port, target: "/api/nothing"))
+    const now = callers.ask(port, method: "GET", target: "/api/time", body: [], headers: [])
+    console.print("{now.status} ({now.headers.get("content-type") else ""}) {seconds_off(now.body)}")
+    return ""
+end
+
+function main()
+    uses clock, console, environment, network, process
+
+    const port = callers.free_port()
+    var said: List<Text> = []
+    together
+        start callers.serve("{environment.arguments()[0]}/primer", arguments: ["run", "examples/web_server/notes.primer", "{port}", "16", "5"])
+        start calls(port)
+    end into said
+    console.print(callers.log_of(said[0], port: port, unordered: 16))
+end
+--- run
+--- arguments
+$PRIMER
+--- prints
+200 (application/json) []
+201 (application/json) {"added":"buy tea","count":1}
+201 (application/json) {"added":"żółw 🐢 \"in quotes\"","count":2}
+200 (application/json) ["buy tea","żółw 🐢 \"in quotes\""]
+200 (application/json) "buy tea"
+500 (application/json) {"problem":"The server made a mistake with this request."}
+404 (application/json) {"problem":"The API has nothing at /api/notes/x."}
+400 (application/json) {"problem":"The body is not JSON: line 1, column 10: the text ends where a value should begin"}
+400 (application/json) {"problem":"The body is not text."}
+422 (application/json) {"problem":"The body needs a field `text` that is a text."}
+422 (application/json) {"problem":"The body needs a field `text` that is a text."}
+422 (application/json) {"problem":"The note is empty."}
+422 (application/json) {"problem":"A note has at most 500 characters."}
+405 (application/json) {"problem":"DELETE is not for /api/notes."}
+404 (application/json) {"problem":"The API has nothing at /api/nothing."}
+200 (application/json) within half a minute of now
+Serving http://localhost:(port)/
+DELETE /api/notes: 405
+GET /api/notes/1: 200
+GET /api/notes/9: 500, stopped: Index 8 is outside the list, which has 2 item(s). (line 122)
+GET /api/notes/x: 404
+GET /api/notes: 200
+GET /api/notes: 200
+GET /api/nothing: 404
+GET /api/time: 200
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 400
+POST /api/notes: 400
+POST /api/notes: 422
+POST /api/notes: 422
+POST /api/notes: 422
+POST /api/notes: 422
+Served 16 callers, and has 2 notes.
+The server ended with status 0.
+=== callers that misbehave
+--- link callers.primer $PRIMER/tests/programs/callers.primer
+--- copy examples/web_server
+--- file main.primer
+module main
+
+import callers
+import primer.clock
+import primer.console
+import primer.environment
+import primer.files
+import primer.json
+import primer.network
+import primer.process
+import primer.time
+
+function calls(port: Integer) returns Text
+    uses clock, console, network
+
+    // Says nothing at all. While the server waits for it, another caller is answered.
+    const silent = callers.connect(port) else return "no connection: {error.message}"
+    const started = clock.now()
+    console.print("{callers.ask(port, method: "GET", target: "/style.css", body: [], headers: []).status}")
+    const answered = clock.now() - started
+    const got = callers.text_of(callers.read_all(silent))
+    const waited = clock.now() - started
+    console.print("the silent caller is told: {got.split("\r\n")[0]}")
+    console.print("after most of a second: {waited > 0.9}, and after the other caller was answered: {answered < waited}")
+    // Begins to ask and never finishes.
+    const slow = callers.exchange(port, request: "POST /api/notes HTTP/1.1\r\nContent-Length: 50\r\n\r\n\{\"text\":")
+    console.print("the slow caller is told: {slow.split("\r\n")[0]}")
+    // Connects and leaves, sends something that is not HTTP, and then asks as one should.
+    console.print("[{callers.exchange(port, request: "")}]")
+    console.print(callers.exchange(port, request: "hello there\r\n\r\n").split("\r\n")[0])
+    const last = callers.ask(port, method: "GET", target: "/api/notes", body: [], headers: [])
+    console.print("{last.status} {callers.text_of(last.body)}")
+    return ""
+end
+
+function main()
+    uses clock, console, environment, network, process
+
+    const port = callers.free_port()
+    var said: List<Text> = []
+    together
+        start callers.serve("{environment.arguments()[0]}/primer", arguments: ["run", "examples/web_server/notes.primer", "{port}", "6", "1"])
+        start calls(port)
+    end into said
+    console.print(callers.log_of(said[0], port: port, unordered: 2))
+end
+--- run
+--- arguments
+$PRIMER
+--- prints
+200
+the silent caller is told: HTTP/1.1 408 Request Timeout
+after most of a second: true, and after the other caller was answered: true
+the slow caller is told: HTTP/1.1 408 Request Timeout
+[]
+HTTP/1.1 400 Bad Request
+200 []
+Serving http://localhost:(port)/
+GET /style.css: 200
+gave up on a caller that sent nothing
+gave up on a caller that sent nothing
+a caller left without asking
+not a request: The request does not begin as HTTP does: hello there
+GET /api/notes: 200
+Served 6 callers, and has 0 notes.
+The server ended with status 0.
+=== many callers at once
+--- link callers.primer $PRIMER/tests/programs/callers.primer
+--- copy examples/web_server
+--- file main.primer
+module main
+
+import callers
+import primer.clock
+import primer.console
+import primer.environment
+import primer.files
+import primer.json
+import primer.network
+import primer.process
+import primer.time
+
+// Adds one note, and gives the status and the note that the server says it added.
+function add(port: Integer, number: Integer) returns Text
+    uses clock, network
+
+    const reply = callers.ask(port, method: "POST", target: "/api/notes", body: "\{\"text\": \"note {number}\"\}".to_bytes(), headers: [])
+    const value = json.parse(callers.text_of(reply.body)) else return "{reply.status} not JSON: {error.message}"
+    return "{reply.status} {value.get("added").as_text() else "(nothing)"}"
+end
+
+function calls(port: Integer) returns Text
+    uses clock, console, network
+
+    // Forty callers each add a note at the same moment. Every note is kept, once.
+    var answers: List<Text> = []
+    together
+        for number in range(10, to: 49)
+            start add(port, number: number)
+        end
+    end into answers
+    console.print(answers.sort().join(", "))
+    const all = callers.ask(port, method: "GET", target: "/api/notes", body: [], headers: [])
+    const value = json.parse(callers.text_of(all.body)) else return "not JSON: {error.message}"
+    var notes: List<Text> = []
+    for item in value.items()
+        notes.add(item.as_text() else "(not a text)")
+    end
+    console.print("{all.status} {notes.sort().join(", ")}")
+    return ""
+end
+
+function main()
+    uses clock, console, environment, network, process
+
+    const port = callers.free_port()
+    var said: List<Text> = []
+    together
+        start callers.serve("{environment.arguments()[0]}/primer", arguments: ["run", "examples/web_server/notes.primer", "{port}", "41", "5"])
+        start calls(port)
+    end into said
+    console.print(callers.log_of(said[0], port: port, unordered: 41))
+end
+--- run
+--- arguments
+$PRIMER
+--- prints
+201 note 10, 201 note 11, 201 note 12, 201 note 13, 201 note 14, 201 note 15, 201 note 16, 201 note 17, 201 note 18, 201 note 19, 201 note 20, 201 note 21, 201 note 22, 201 note 23, 201 note 24, 201 note 25, 201 note 26, 201 note 27, 201 note 28, 201 note 29, 201 note 30, 201 note 31, 201 note 32, 201 note 33, 201 note 34, 201 note 35, 201 note 36, 201 note 37, 201 note 38, 201 note 39, 201 note 40, 201 note 41, 201 note 42, 201 note 43, 201 note 44, 201 note 45, 201 note 46, 201 note 47, 201 note 48, 201 note 49
+200 note 10, note 11, note 12, note 13, note 14, note 15, note 16, note 17, note 18, note 19, note 20, note 21, note 22, note 23, note 24, note 25, note 26, note 27, note 28, note 29, note 30, note 31, note 32, note 33, note 34, note 35, note 36, note 37, note 38, note 39, note 40, note 41, note 42, note 43, note 44, note 45, note 46, note 47, note 48, note 49
+Serving http://localhost:(port)/
+GET /api/notes: 200
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+POST /api/notes: 201
+Served 41 callers, and has 40 notes.
+The server ended with status 0.
+=== a port that is taken
+--- copy examples/web_server
+--- primer run examples/web_server/notes.primer ${port} 1
+--- beside network_peer
+--- prints
+Cannot listen on localhost port ${port}: ${why}
+=== web_server: a signal to end stops the server tidily
+--- copy examples/web_server
+--- file stop.sh
+# SIGTERM, as a service manager sends: a shell starts a program in the background with Ctrl-C ignored.
+# What the server prints is held until it ends, so the script waits until it takes callers.
+./web "$1" > out.txt 2>&1 &
+server=$!
+if command -v nc > /dev/null 2>&1; then
+    until nc -z 127.0.0.1 "$1" 2> /dev/null; do sleep 0.05; done
+else
+    sleep 2
+fi
+kill -TERM $server
+wait $server
+echo "status $?"
+grep -v "a caller left without asking" out.txt | sed "s/localhost:$1/localhost:PORT/"    # nc's look
+--- primer build examples/web_server/notes.primer -o web
+--- prints
+Built web
+--- start /bin/sh stop.sh ${port}
+--- beside network_peer nobody
+--- prints
+status 0
+Serving http://localhost:PORT/
+Interrupted: the server stopped taking callers.

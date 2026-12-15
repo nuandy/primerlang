@@ -1,0 +1,326 @@
+// tar: many files and folders as one run of bytes, the format of `.tar` files.
+//
+//     import primer.tar
+//
+//     const entries = try tar.read(data)                  // a list of tar.Entry
+//     for entry in entries
+//         console.print("{entry.kind} {entry.path}: {entry.contents.length()} bytes")
+//     end
+//     const packed = try tar.write([tar.file("notes/a.txt", contents: "hello".to_bytes()), tar.folder("notes/empty")])
+//
+// A `.tar.gz` file is this inside `primer.gzip`: unpack it first, then read it.
+//
+// `read` gives the paths as the archive has them. An archive from a stranger can name `/etc/passwd` or
+// `../../home`: ask `tar.stays_inside(entry.path)` before writing an entry to a file.
+//
+// `write` gives the same bytes every time for the same entries: it writes no time and no owner.
+module tar
+
+public record TarError
+    message: Text
+end
+
+// One thing in an archive.
+public record Entry
+    path: Text       // with `/` between the folders
+    kind: Text       // "file", "folder", "link" or "other"
+    contents: Bytes  // of a file
+    target: Text     // of a link: where it leads
+    mode: Integer    // who may read, write and run it, as the system counts it: 420 is rw-r--r--
+end
+
+// A file for `write`, which everyone may read and its owner may change.
+public function file(path: Text, contents: Bytes) returns Entry
+    return Entry(path: path.copy(), kind: "file", contents: contents.copy(), target: "", mode: 420)
+end
+
+// A folder for `write`.
+public function folder(path: Text) returns Entry
+    return Entry(path: path.copy(), kind: "folder", contents: [], target: "", mode: 493)
+end
+
+// Whether a path stays inside the folder that an archive is unpacked into: it does not begin at the top
+// folder, and no part of it is `..`.
+public function stays_inside(path: Text) returns Boolean
+    example stays_inside("notes/a.txt")
+    example stays_inside("./notes/a..txt")
+    example not stays_inside("/etc/passwd")
+    example not stays_inside("notes/../../a.txt")
+    example not stays_inside("..")
+    example not stays_inside("")
+
+    if path.is_empty() or path.starts_with("/")
+        return false
+    end
+    return not path.split("/").contains("..")
+end
+
+// ----- reading -----
+
+// The text in a field: up to its first zero byte.
+function text_in(data: Bytes, from: Integer, length: Integer) returns Text fails TarError
+    var count = 0
+    while count < length and data[from + count] != 0
+        count = count + 1
+    end
+    return data.slice(from, length: count).to_text() else fail TarError(message: "A name in the archive is not text")
+end
+
+// The number in a field: digits in base 8, with spaces or zero bytes around them.
+function number_in(data: Bytes, from: Integer, length: Integer) returns Integer fails TarError
+    if data[from].to_integer() >= 128
+        fail TarError(message: "The archive holds a number that is too large to be written in its usual form, which is not read")
+    end
+    var value = 0
+    var begun = false
+    for index in range(0, to: length - 1)
+        const code = data[from + index].to_integer()
+        if code >= 48 and code <= 55
+            value = value * 8 + code - 48
+            begun = true
+        else if (code == 32 or code == 0) and not begun
+            continue
+        else if code == 32 or code == 0
+            break
+        else
+            fail TarError(message: "The archive holds a number that is not one")
+        end
+    end
+    return value
+end
+
+// What the lines of an extended header say: each is its own length, a space, `name=value` and a line end.
+function said_in(data: Bytes) returns Map<Text, Text> fails TarError
+    example (said_in("10 path=a\n".to_bytes()) else [:]) == ["path": "a"]
+    example (said_in("9223372036854775807 path=a\n".to_bytes()) else ["failed": "yes"]) == ["failed": "yes"]
+
+    var said: Map<Text, Text> = [:]
+    var position = 0
+    while position < data.length()
+        var space = position
+        while space < data.length() and data[space] != 32
+            space = space + 1
+        end
+        const digits = data.slice(position, length: space - position).to_text() else ""
+        const length = digits.to_integer() else fail TarError(message: "The archive holds a line about an entry that does not say how long it is")
+        if length < space - position + 3 or length > data.length() - position  // not `position + length`: the length is the archive's word
+            fail TarError(message: "The archive holds a line about an entry that does not say how long it is")
+        end
+        const line = data.slice(space + 1, length: position + length - space - 2).to_text() else fail TarError(message: "A name in the archive is not text")
+        if const equals = line.index_of("=")
+            said.set(line.slice(0, length: equals), value: line.slice(equals + 1, length: line.length() - equals - 1))
+        end
+        position = position + length
+    end
+    return said
+end
+
+// Reads an archive: every entry in it, in its order.
+public function read(data: Bytes) returns List<Entry> fails TarError
+    example (read(write([file("a.txt", contents: "hello".to_bytes()), folder("empty")]) else []) else []) == [file("a.txt", contents: "hello".to_bytes()), folder("empty")]
+    example (read([]) else [folder("failed")]) == []
+    example (read("not an archive".to_bytes()) else [folder("failed")]) == [folder("failed")]
+
+    var entries: List<Entry> = []
+    var position = 0
+    var long_path = ""  // from an entry that only carries the name of the next one
+    var long_target = ""
+    while position < data.length()
+        if position + 512 > data.length()
+            fail TarError(message: "The archive is cut off in the middle of an entry")
+        end
+        var empty = true  // a block of zero bytes ends the archive
+        var sum = 0
+        for index in range(0, to: 511)
+            const code = data[position + index].to_integer()
+            if code != 0
+                empty = false
+            end
+            if index >= 148 and index < 156
+                sum = sum + 32
+            else
+                sum = sum + code
+            end
+        end
+        if empty
+            break
+        end
+        const written = number_in(data, from: position + 148, length: 8) else -1
+        if written != sum
+            fail TarError(message: "These bytes are not a tar archive, or it is damaged: an entry's sum is wrong")
+        end
+        var path = try text_in(data, from: position, length: 100)
+        const is_ustar = (try text_in(data, from: position + 257, length: 5)) == "ustar"
+        if is_ustar
+            const before = try text_in(data, from: position + 345, length: 155)
+            if not before.is_empty()
+                path = "{before}/{path}"
+            end
+        end
+        var size = try number_in(data, from: position + 124, length: 12)
+        var target = try text_in(data, from: position + 157, length: 100)
+        const mode = (try number_in(data, from: position + 100, length: 8)).bit_and(4095)
+        const flag = data[position + 156].to_integer()
+        position = position + 512
+        if position + size > data.length()
+            fail TarError(message: "The archive is cut off in the middle of {path}")
+        end
+        const contents = data.slice(position, length: size)
+        position = position + (size + 511).divided_by(512) * 512
+        if flag == 76 or flag == 75  // L and K: the long name, or the long target, of the next entry
+            const long = try text_in(contents, from: 0, length: contents.length())
+            if flag == 76
+                long_path = long.copy()
+            else
+                long_target = long.copy()
+            end
+            continue
+        else if flag == 120  // x: lines about the next entry
+            const said = try said_in(contents)
+            if const named = said.get("path")
+                long_path = named.copy()
+            end
+            if const leads = said.get("linkpath")
+                long_target = leads.copy()
+            end
+            continue
+        else if flag == 103  // g: lines about every entry, which say nothing that is read here
+            continue
+        end
+        if not long_path.is_empty()
+            path = long_path.copy()
+            long_path = ""
+        end
+        if not long_target.is_empty()
+            target = long_target.copy()
+            long_target = ""
+        end
+        var kind = "other"
+        if flag == 48 or flag == 0 or flag == 55
+            kind = "file"
+            if path.ends_with("/")  // how folders were written before they had a flag
+                kind = "folder"
+            end
+        else if flag == 53
+            kind = "folder"
+        else if flag == 49 or flag == 50
+            kind = "link"
+        end
+        while path.length() > 1 and path.ends_with("/")
+            path = path.slice(0, length: path.length() - 1)
+        end
+        if kind == "file"
+            entries.add(Entry(path: move path, kind: move kind, contents: contents.copy(), target: "", mode: mode))
+        else if kind == "link"
+            entries.add(Entry(path: move path, kind: move kind, contents: [], target: move target, mode: mode))
+        else
+            entries.add(Entry(path: move path, kind: move kind, contents: [], target: "", mode: mode))
+        end
+    end
+    return entries
+end
+
+// ----- writing -----
+
+// Writes text into a field of a block.
+function put_text(change block: Bytes, at: Integer, text: Text)
+    for index, code in text.to_bytes()
+        block[at + index] = code
+    end
+end
+
+// Writes a number into a field, in base 8, with zeros before it and a zero byte after.
+function put_number(change block: Bytes, at: Integer, length: Integer, value: Integer)
+    var rest = value
+    var index = length - 2
+    while index >= 0
+        block[at + index] = (48 + rest % 8).to_byte() else 48
+        rest = rest.divided_by(8)
+        index = index - 1
+    end
+end
+
+// Writes an archive of these entries, in their order. A file needs its `contents`, a link its `target`.
+// It fails for a path that does not fit the format: longer than 255 bytes, or with no `/` where it could
+// be split.
+public function write(entries: List<Entry>) returns Bytes fails TarError
+    example (write([]) else []).length() == 1024
+    example (write([file("a.txt", contents: "hello".to_bytes())]) else []).length() == 2048
+    example (write([file("", contents: [])]) else []) == []
+
+    var out: Bytes = []
+    for entry in entries
+        var name = entry.path.copy()
+        if entry.kind == "folder" and not name.ends_with("/")
+            name = "{name}/"
+        end
+        if entry.path.is_empty()
+            fail TarError(message: "An entry of an archive needs a path")
+        else if entry.kind != "file" and entry.kind != "folder" and entry.kind != "link"
+            fail TarError(message: "{entry.path} cannot be written to an archive: an entry is a file, a folder or a link, and this is {entry.kind}")
+        else if entry.target.to_bytes().length() > 100
+            fail TarError(message: "{entry.path} cannot be written to an archive: where it leads is longer than 100 bytes")
+        else if entry.contents.length() >= 8589934592
+            fail TarError(message: "{entry.path} cannot be written to an archive: it is 8 GiB or more")
+        end
+        var before = ""  // the first folders of a path that is longer than 100 bytes
+        var bytes = name.to_bytes()
+        while bytes.length() > 100
+            const cut = name.index_of("/") else fail TarError(message: "{entry.path} cannot be written to an archive: its name is longer than 100 bytes")
+            if cut + 1 >= name.length()
+                fail TarError(message: "{entry.path} cannot be written to an archive: its name is longer than 100 bytes")
+            end
+            if before.is_empty()
+                before = name.slice(0, length: cut)
+            else
+                before = "{before}/{name.slice(0, length: cut)}"
+            end
+            name = name.slice(cut + 1, length: name.length() - cut - 1)
+            bytes = name.to_bytes()
+        end
+        if before.to_bytes().length() > 155
+            fail TarError(message: "{entry.path} cannot be written to an archive: its path is longer than 255 bytes")
+        end
+        var block: Bytes = []
+        for one in range(1, to: 512)
+            block.add(0)
+        end
+        put_text(change block, at: 0, text: name)
+        put_number(change block, at: 100, length: 8, value: entry.mode.bit_and(4095))
+        put_number(change block, at: 108, length: 8, value: 0)
+        put_number(change block, at: 116, length: 8, value: 0)
+        var size = 0
+        var flag = "5"
+        if entry.kind == "file"
+            size = entry.contents.length()
+            flag = "0"
+        else if entry.kind == "link"
+            flag = "2"
+            put_text(change block, at: 157, text: entry.target)
+        end
+        put_number(change block, at: 124, length: 12, value: size)
+        put_number(change block, at: 136, length: 12, value: 0)
+        put_text(change block, at: 148, text: "        ")
+        put_text(change block, at: 156, text: flag)
+        put_text(change block, at: 257, text: "ustar")
+        put_text(change block, at: 263, text: "00")
+        put_text(change block, at: 345, text: before)
+        var sum = 0
+        for code in block
+            sum = sum + code.to_integer()
+        end
+        put_number(change block, at: 148, length: 7, value: sum)
+        block[155] = 32
+        out.add_all(block)
+        if size > 0
+            out.add_all(entry.contents)
+            while out.length() % 512 != 0
+                out.add(0)
+            end
+        end
+    end
+    for one in range(1, to: 1024)  // two empty blocks end an archive
+        out.add(0)
+    end
+    return out
+end

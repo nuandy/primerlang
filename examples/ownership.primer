@@ -1,0 +1,44 @@
+// Shows who owns a value, and the three ways to hand one to a function.
+module ownership
+
+import primer.console
+
+record Item
+    name: Text
+    quantity: Integer
+end
+
+// Reads the item. The caller keeps it.
+function describe(self: Item) returns Text
+    return "{self.quantity} x {self.name}"
+end
+
+// May change the caller's item, so the call must say `change`.
+function restock(change item: Item, amount: Integer)
+    item.quantity = item.quantity + amount
+end
+
+// Takes the list for good. The caller writes `move` and cannot use the list afterwards.
+function archive(move items: List<Item>) returns Integer
+    return items.length()
+end
+
+function main()
+    uses console
+
+    var widget = Item(name: "widget", quantity: 2)
+    restock(change widget, amount: 5)
+    console.print(widget.describe())
+
+    const spare = widget.copy()  // a second, separate item
+    var shelf: List<Item> = []
+    shelf.add(move widget)       // the shelf owns the widget now
+    shelf.add(move spare)
+
+    for item in shelf  // each item is lent to the loop; nothing is copied
+        console.print("On the shelf: {item.describe()}")
+    end
+
+    const count = archive(move shelf)
+    console.print("Archived {count} items")
+end

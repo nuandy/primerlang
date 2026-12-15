@@ -1,0 +1,854 @@
+// Cryptography: hashes, keys made from other keys, authenticated encryption, a post-quantum key exchange
+// (X25519MLKEM768) and signatures (ML-DSA-65), passwords (Argon2id), and tokens.
+//
+//     import primer.crypto
+//
+//     const digest = crypto.sha256("hello".to_bytes())        // 32 bytes
+//     const signed = crypto.hmac_sha256(key, data: request)  // 32 bytes only the key can make
+//     const sealed = try crypto.seal(message, key: key)      // encrypted, and proof that it was not changed
+//     const opened = try crypto.open(sealed, key: key)
+//     const stored = crypto.hash_password(password)           // Argon2id, as text to keep
+//     const good = try crypto.check_password(attempt, hash: stored)
+//     const token = crypto.new_token()                        // for a session or a link
+//
+// All of it is written in Primer: SECURITY.md says how it was checked.
+module crypto
+
+import primer.aead
+import primer.argon2
+import primer.curve25519
+import primer.encoding
+import primer.mldsa
+import primer.mlkem
+import primer.random
+
+public record CryptoError
+    message: Text
+end
+
+// The first 32 bits of the fractional parts of the cube roots of the first 64 prime numbers.
+function round_constants() returns List<UInt32>
+    return [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ]
+end
+
+// Turns the bits of a value around to the right: the lowest `by` bits come back in at the top.
+function rotated_right(value: UInt32, by: Integer) returns UInt32
+    return value.shifted_right(by).bit_or(value.wrapping_shifted_left(32 - by))
+end
+
+// Four bytes of `data`, starting at `position`, as one number with the first byte highest. Nothing
+// here branches on the bytes, which may be a key (SECURITY.md).
+function word_at(data: Bytes, position: Integer) returns UInt32
+    var word: UInt32 = 0
+    for index in range(0, to: 3)
+        word = word.wrapping_shifted_left(8).bit_or(data[position + index].to_uint32())
+    end
+    return word
+end
+
+// The SHA-256 hash of `data`: 32 bytes that change completely when any bit of `data` changes.
+// The names of the steps are those of the standard that defines it, FIPS 180-4.
+public function sha256(data: Bytes) returns Bytes
+    example sha256([]).length() == 32
+    example sha256("abc".to_bytes()).slice(0, length: 4) == [0xba, 0x78, 0x16, 0xbf]
+
+    // The message is the data, one bit that is 1, zeros, and the length of the data in bits as
+    // eight bytes, so that the whole is a number of blocks of 64 bytes.
+    var message = data.copy()
+    message.add(0x80)
+    while message.length() % 64 != 56
+        message.add(0)
+    end
+    const bit_count = data.length() * 8
+    var shift = 56
+    while shift >= 0
+        message.add(bit_count.shifted_right(shift).bit_and(0xFF).to_byte() else 0)
+        shift = shift - 8
+    end
+
+    // The first 32 bits of the fractional parts of the square roots of the first 8 prime numbers.
+    var state: List<UInt32> = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+    const constants = round_constants()
+    var words: List<UInt32> = []  // the 64 words of each block, in the same list each time
+    for index in range(0, to: 63)
+        words.add(0)
+    end
+    var start = 0
+    while start < message.length()
+        for index in range(0, to: 15)
+            words[index] = word_at(message, position: start + index * 4)
+        end
+        for index in range(16, to: 63)
+            const early = words[index - 15]
+            const late = words[index - 2]
+            const small_0 = rotated_right(early, by: 7).bit_xor(rotated_right(early, by: 18)).bit_xor(early.shifted_right(3))
+            const small_1 = rotated_right(late, by: 17).bit_xor(rotated_right(late, by: 19)).bit_xor(late.shifted_right(10))
+            words[index] = words[index - 16].wrapping_add(small_0).wrapping_add(words[index - 7]).wrapping_add(small_1)
+        end
+
+        var a = state[0]
+        var b = state[1]
+        var c = state[2]
+        var d = state[3]
+        var e = state[4]
+        var f = state[5]
+        var g = state[6]
+        var h = state[7]
+        for index in range(0, to: 63)
+            const big_1 = rotated_right(e, by: 6).bit_xor(rotated_right(e, by: 11)).bit_xor(rotated_right(e, by: 25))
+            const choice = e.bit_and(f).bit_xor(e.bit_not().bit_and(g))
+            const one = h.wrapping_add(big_1).wrapping_add(choice).wrapping_add(constants[index]).wrapping_add(words[index])
+            const big_0 = rotated_right(a, by: 2).bit_xor(rotated_right(a, by: 13)).bit_xor(rotated_right(a, by: 22))
+            const majority = a.bit_and(b).bit_xor(a.bit_and(c)).bit_xor(b.bit_and(c))
+            const two = big_0.wrapping_add(majority)
+            h = g
+            g = f
+            f = e
+            e = d.wrapping_add(one)
+            d = c
+            c = b
+            b = a
+            a = one.wrapping_add(two)
+        end
+        state[0] = state[0].wrapping_add(a)
+        state[1] = state[1].wrapping_add(b)
+        state[2] = state[2].wrapping_add(c)
+        state[3] = state[3].wrapping_add(d)
+        state[4] = state[4].wrapping_add(e)
+        state[5] = state[5].wrapping_add(f)
+        state[6] = state[6].wrapping_add(g)
+        state[7] = state[7].wrapping_add(h)
+        start = start + 64
+    end
+
+    var digest: Bytes = []
+    for word in state
+        for place in [24, 16, 8, 0]
+            digest.add(word.shifted_right(place).wrapping_to_byte())
+        end
+    end
+    return digest
+end
+
+// ----- HMAC and HKDF -----
+
+// The HMAC-SHA256 of `data` with `key` (RFC 2104): 32 bytes that only someone who has the key can make,
+// for signing tokens and requests. A key longer than 64 bytes is hashed first, as the standard says.
+public function hmac_sha256(key: Bytes, data: Bytes) returns Bytes
+    example hmac_sha256("key".to_bytes(), data: "The quick brown fox jumps over the lazy dog".to_bytes()).slice(0, length: 4) == [0xf7, 0xbc, 0x83, 0xf4]
+
+    return hmac_with(256, key: key, data: data)
+end
+
+// The HMAC-SHA384 of `data` with `key`: 48 bytes. TLS uses it with its ciphers of 256 bits.
+function hmac_sha384(key: Bytes, data: Bytes) returns Bytes
+    return hmac_with(384, key: key, data: data)
+end
+
+// The HMAC-SHA512 of `data` with `key`: 64 bytes.
+public function hmac_sha512(key: Bytes, data: Bytes) returns Bytes
+    example hmac_sha512("key".to_bytes(), data: "The quick brown fox jumps over the lazy dog".to_bytes()).slice(0, length: 4) == [0xb4, 0x2a, 0xf0, 0x90]
+
+    return hmac_with(512, key: key, data: data)
+end
+
+// The bits of the hash `name`: 256 for "sha256", 384 for "sha384", 512 for "sha512". Fails for any
+// other name, and for these written another way ("SHA256", "sha-256"): a name that is not known never
+// stands for another hash.
+function hash_bits(name: Text) returns Integer fails CryptoError
+    if name == "sha256"
+        return 256
+    end
+    if name == "sha384"
+        return 384
+    end
+    if name == "sha512"
+        return 512
+    end
+    var shown = name.copy()
+    if shown.length() > 20
+        shown = shown.slice(0, length: 20)
+    end
+    fail CryptoError(message: "The hashes that have a name here are `sha256`, `sha384` and `sha512`, and `{shown}` is none of them")
+end
+
+// The SHA-2 hash of `bits` bits of `data`: 384 and 512 are those, anything else is SHA-256.
+public function hash_with(bits: Integer, data: Bytes) returns Bytes
+    if bits == 384
+        return sha384(data)
+    end
+    if bits == 512
+        return sha512(data)
+    end
+    return sha256(data)
+end
+
+// The hash `name` of `data`: "sha256", "sha384" or "sha512". Fails for another name.
+public function hash_of(name: Text, data: Bytes) returns Bytes fails CryptoError
+    return hash_with(try hash_bits(name), data: data)
+end
+
+// HMAC (RFC 2104) with the hash `name`: "sha256", "sha384" or "sha512". A key longer than a block of
+// the hash is hashed first, as the standard says. Fails for another name.
+public function hmac(name: Text, key: Bytes, data: Bytes) returns Bytes fails CryptoError
+    return hmac_with(try hash_bits(name), key: key, data: data)
+end
+
+// HMAC with the SHA-2 hash of `bits` bits, as `hash_with` reads them.
+public function hmac_with(bits: Integer, key: Bytes, data: Bytes) returns Bytes
+    var size = 64
+    if bits == 384 or bits == 512
+        size = 128
+    end
+    var block = key.copy()
+    if block.length() > size
+        block = hash_with(bits, data: key)
+    end
+    while block.length() < size
+        block.add(0)
+    end
+    var inner: Bytes = []
+    var outer: Bytes = []
+    for byte in block
+        inner.add(byte.bit_xor(0x36))
+        outer.add(byte.bit_xor(0x5c))
+    end
+    for byte in data
+        inner.add(byte)
+    end
+    for byte in hash_with(bits, data: inner)
+        outer.add(byte)
+    end
+    return hash_with(bits, data: outer)
+end
+
+// True if `a` and `b` hold the same bytes, in a time that depends only on their lengths. Compare a
+// digest or a tag with this and not with `==`, which stops at the first difference and so tells someone
+// who measures the time how much of a forged digest was right.
+public function same(a: Bytes, b: Bytes) returns Boolean
+    example same([1, 2, 3], b: [1, 2, 3])
+    example not same([1, 2, 3], b: [1, 2, 4])
+
+    return aead.same(a, b: b)
+end
+
+// HKDF (RFC 5869) with SHA-256, the first half: a key of 32 bytes made from `material`, which may be
+// uneven (a shared secret from a key exchange), and a `salt`, which may be empty.
+public function hkdf_extract(salt: Bytes, material: Bytes) returns Bytes
+    var key = salt.copy()
+    if key.is_empty()
+        key = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    end
+    return hmac_sha256(key, data: material)
+end
+
+// HKDF with SHA-256, the second half: `length` bytes of keys made from a key that `hkdf_extract` made,
+// different for each `info`. At most 8160 bytes, which the standard allows: more fails.
+public function hkdf_expand(key: Bytes, info: Bytes, length: Integer) returns Bytes fails CryptoError
+    if length < 0 or length > 255 * 32
+        fail CryptoError(message: "HKDF with SHA-256 makes 0 to 8160 bytes, and {length} were asked for")
+    end
+    var out: Bytes = []
+    var previous: Bytes = []
+    var counter = 1
+    while out.length() < length
+        var input = previous.copy()
+        for byte in info
+            input.add(byte)
+        end
+        input.add(counter.to_byte() else 0)
+        previous = hmac_sha256(key, data: input)
+        for byte in previous
+            if out.length() < length
+                out.add(byte)
+            end
+        end
+        counter = counter + 1
+    end
+    return out
+end
+
+// ----- sealing: encryption a program can use without choosing anything -----
+
+// A key for `seal` and `open`: 32 bytes. Keep it secret, and make it with `new_secret_key`, or from
+// other key material with `hkdf_expand`.
+public secret record SecretKey
+    bytes: Bytes
+end
+
+// A new key, from the system's secure random bytes.
+public function new_secret_key() returns SecretKey
+    uses random
+    return SecretKey(bytes: random.secure_bytes(32))
+end
+
+// A key from 32 bytes that were kept, or made with `hkdf_expand`. Fails for any other length.
+public function secret_key_from(bytes: Bytes) returns SecretKey fails CryptoError
+    if bytes.length() != 32
+        fail CryptoError(message: "A secret key is 32 bytes, and this is {bytes.length()}")
+    end
+    return SecretKey(bytes: bytes.copy())
+end
+
+// `message` encrypted with XChaCha20-Poly1305, with a new random nonce of 24 bytes in front: 40 bytes
+// longer than `message`. Sealing the same message twice gives different bytes, and `open` notices any
+// change. The nonce is long enough that one key can seal as many messages as a program will ever have:
+// with the 12 bytes of plain ChaCha20-Poly1305 two would be likely to meet after some 2^32 messages,
+// and two messages with one nonce can be read and forged.
+public function seal(message: Bytes, key: SecretKey) returns Bytes fails CryptoError
+    uses random
+    const nonce = random.secure_bytes(24)
+    const sealed = aead.xchacha20_poly1305_seal(key.bytes, nonce: nonce, data: message, extra: []) else fail CryptoError(message: error.message.copy())
+    var out = nonce.copy()
+    for byte in sealed
+        out.add(byte)
+    end
+    return out
+end
+
+// What `seal` was given. Fails when the bytes were changed, or sealed with another key, and then gives
+// back nothing of them.
+public function open(sealed: Bytes, key: SecretKey) returns Bytes fails CryptoError
+    if sealed.length() < 40
+        fail CryptoError(message: "These bytes are too short to have been sealed")
+    end
+    if key.bytes.length() != 32
+        fail CryptoError(message: "A secret key is 32 bytes, and this is {key.bytes.length()}")
+    end
+    const nonce = sealed.slice(0, length: 24)
+    const rest = sealed.slice(24, length: sealed.length() - 24)
+    return aead.xchacha20_poly1305_open(key.bytes, nonce: nonce, sealed: rest, extra: []) else fail CryptoError(message: "The sealed bytes were changed, or were sealed with another key")
+end
+
+// ----- SHA-512 and SHA-384 (FIPS 180-4) -----
+//
+// Numbers of 64 bits, written as two halves of 32 here, since a number written out is at most the
+// largest Integer.
+
+// UInt64s from their halves, the high half first.
+function joined(halves: List<UInt32>) returns List<UInt64>
+    var out: List<UInt64> = []
+    var index = 0
+    while index < halves.length()
+        out.add(halves[index].to_uint64().wrapping_shifted_left(32).bit_or(halves[index + 1].to_uint64()))
+        index = index + 2
+    end
+    return out
+end
+
+// The first 64 bits of the fractional parts of the cube roots of the first 80 prime numbers.
+function round_constants_512() returns List<UInt64>
+    return joined([
+        0x428a2f98, 0xd728ae22, 0x71374491, 0x23ef65cd, 0xb5c0fbcf, 0xec4d3b2f, 0xe9b5dba5, 0x8189dbbc,
+        0x3956c25b, 0xf348b538, 0x59f111f1, 0xb605d019, 0x923f82a4, 0xaf194f9b, 0xab1c5ed5, 0xda6d8118,
+        0xd807aa98, 0xa3030242, 0x12835b01, 0x45706fbe, 0x243185be, 0x4ee4b28c, 0x550c7dc3, 0xd5ffb4e2,
+        0x72be5d74, 0xf27b896f, 0x80deb1fe, 0x3b1696b1, 0x9bdc06a7, 0x25c71235, 0xc19bf174, 0xcf692694,
+        0xe49b69c1, 0x9ef14ad2, 0xefbe4786, 0x384f25e3, 0x0fc19dc6, 0x8b8cd5b5, 0x240ca1cc, 0x77ac9c65,
+        0x2de92c6f, 0x592b0275, 0x4a7484aa, 0x6ea6e483, 0x5cb0a9dc, 0xbd41fbd4, 0x76f988da, 0x831153b5,
+        0x983e5152, 0xee66dfab, 0xa831c66d, 0x2db43210, 0xb00327c8, 0x98fb213f, 0xbf597fc7, 0xbeef0ee4,
+        0xc6e00bf3, 0x3da88fc2, 0xd5a79147, 0x930aa725, 0x06ca6351, 0xe003826f, 0x14292967, 0x0a0e6e70,
+        0x27b70a85, 0x46d22ffc, 0x2e1b2138, 0x5c26c926, 0x4d2c6dfc, 0x5ac42aed, 0x53380d13, 0x9d95b3df,
+        0x650a7354, 0x8baf63de, 0x766a0abb, 0x3c77b2a8, 0x81c2c92e, 0x47edaee6, 0x92722c85, 0x1482353b,
+        0xa2bfe8a1, 0x4cf10364, 0xa81a664b, 0xbc423001, 0xc24b8b70, 0xd0f89791, 0xc76c51a3, 0x0654be30,
+        0xd192e819, 0xd6ef5218, 0xd6990624, 0x5565a910, 0xf40e3585, 0x5771202a, 0x106aa070, 0x32bbd1b8,
+        0x19a4c116, 0xb8d2d0c8, 0x1e376c08, 0x5141ab53, 0x2748774c, 0xdf8eeb99, 0x34b0bcb5, 0xe19b48a8,
+        0x391c0cb3, 0xc5c95a63, 0x4ed8aa4a, 0xe3418acb, 0x5b9cca4f, 0x7763e373, 0x682e6ff3, 0xd6b2b8a3,
+        0x748f82ee, 0x5defb2fc, 0x78a5636f, 0x43172f60, 0x84c87814, 0xa1f0ab72, 0x8cc70208, 0x1a6439ec,
+        0x90befffa, 0x23631e28, 0xa4506ceb, 0xde82bde9, 0xbef9a3f7, 0xb2c67915, 0xc67178f2, 0xe372532b,
+        0xca273ece, 0xea26619c, 0xd186b8c7, 0x21c0c207, 0xeada7dd6, 0xcde0eb1e, 0xf57d4f7f, 0xee6ed178,
+        0x06f067aa, 0x72176fba, 0x0a637dc5, 0xa2c898a6, 0x113f9804, 0xbef90dae, 0x1b710b35, 0x131c471b,
+        0x28db77f5, 0x23047d84, 0x32caab7b, 0x40c72493, 0x3c9ebe0a, 0x15c9bebc, 0x431d67c4, 0x9c100d4c,
+        0x4cc5d4be, 0xcb3e42b6, 0x597f299c, 0xfc657e2a, 0x5fcb6fab, 0x3ad6faec, 0x6c44198c, 0x4a475817
+    ])
+end
+
+function rotated_right_64(value: UInt64, by: Integer) returns UInt64
+    return value.shifted_right(by).bit_or(value.wrapping_shifted_left(64 - by))
+end
+
+// Eight bytes of `data` from `position` as one number, the first byte highest.
+function word_64_at(data: Bytes, position: Integer) returns UInt64
+    var word: UInt64 = 0
+    for index in range(0, to: 7)
+        word = word.wrapping_shifted_left(8).bit_or(data[position + index].to_uint64())
+    end
+    return word
+end
+
+// SHA-512 from the eight starting values, giving the first `length` bytes of its result.
+function sha512_from(start: List<UInt64>, data: Bytes, length: Integer) returns Bytes
+    var message = data.copy()
+    message.add(0x80)
+    while message.length() % 128 != 112
+        message.add(0)
+    end
+    for index in range(1, to: 8)
+        message.add(0)  // the length in bits takes 16 bytes, and the high 8 are 0 for any length that fits in memory
+    end
+    const bit_count = data.length() * 8
+    var shift = 56
+    while shift >= 0
+        message.add(bit_count.shifted_right(shift).bit_and(0xFF).to_byte() else 0)
+        shift = shift - 8
+    end
+
+    var state = start.copy()
+    const constants = round_constants_512()
+    var position = 0
+    while position < message.length()
+        var words: List<UInt64> = []
+        for index in range(0, to: 15)
+            words.add(word_64_at(message, position: position + index * 8))
+        end
+        for index in range(16, to: 79)
+            const early = words[index - 15]
+            const late = words[index - 2]
+            const small_0 = rotated_right_64(early, by: 1).bit_xor(rotated_right_64(early, by: 8)).bit_xor(early.shifted_right(7))
+            const small_1 = rotated_right_64(late, by: 19).bit_xor(rotated_right_64(late, by: 61)).bit_xor(late.shifted_right(6))
+            words.add(words[index - 16].wrapping_add(small_0).wrapping_add(words[index - 7]).wrapping_add(small_1))
+        end
+        var a = state[0]
+        var b = state[1]
+        var c = state[2]
+        var d = state[3]
+        var e = state[4]
+        var f = state[5]
+        var g = state[6]
+        var h = state[7]
+        for index in range(0, to: 79)
+            const big_1 = rotated_right_64(e, by: 14).bit_xor(rotated_right_64(e, by: 18)).bit_xor(rotated_right_64(e, by: 41))
+            const choice = e.bit_and(f).bit_xor(e.bit_not().bit_and(g))
+            const one = h.wrapping_add(big_1).wrapping_add(choice).wrapping_add(constants[index]).wrapping_add(words[index])
+            const big_0 = rotated_right_64(a, by: 28).bit_xor(rotated_right_64(a, by: 34)).bit_xor(rotated_right_64(a, by: 39))
+            const majority = a.bit_and(b).bit_xor(a.bit_and(c)).bit_xor(b.bit_and(c))
+            h = g
+            g = f
+            f = e
+            e = d.wrapping_add(one)
+            d = c
+            c = b
+            b = a
+            a = one.wrapping_add(big_0.wrapping_add(majority))
+        end
+        state[0] = state[0].wrapping_add(a)
+        state[1] = state[1].wrapping_add(b)
+        state[2] = state[2].wrapping_add(c)
+        state[3] = state[3].wrapping_add(d)
+        state[4] = state[4].wrapping_add(e)
+        state[5] = state[5].wrapping_add(f)
+        state[6] = state[6].wrapping_add(g)
+        state[7] = state[7].wrapping_add(h)
+        position = position + 128
+    end
+    var digest: Bytes = []
+    for word in state
+        for place in [56, 48, 40, 32, 24, 16, 8, 0]
+            digest.add(word.shifted_right(place).wrapping_to_byte())
+        end
+    end
+    return digest.slice(0, length: length)
+end
+
+// The SHA-512 hash of `data`: 64 bytes.
+public function sha512(data: Bytes) returns Bytes
+    example sha512("abc".to_bytes()).slice(0, length: 4) == [0xdd, 0xaf, 0x35, 0xa1]
+
+    return sha512_from(joined([
+        0x6a09e667, 0xf3bcc908, 0xbb67ae85, 0x84caa73b, 0x3c6ef372, 0xfe94f82b, 0xa54ff53a, 0x5f1d36f1,
+        0x510e527f, 0xade682d1, 0x9b05688c, 0x2b3e6c1f, 0x1f83d9ab, 0xfb41bd6b, 0x5be0cd19, 0x137e2179
+    ]), data: data, length: 64)
+end
+
+// The SHA-384 hash of `data`: 48 bytes. It is SHA-512 with other starting values, cut short.
+public function sha384(data: Bytes) returns Bytes
+    example sha384("abc".to_bytes()).slice(0, length: 4) == [0xcb, 0x00, 0x75, 0x3f]
+
+    return sha512_from(joined([
+        0xcbbb9d5d, 0xc1059ed8, 0x629a292a, 0x367cd507, 0x9159015a, 0x3070dd17, 0x152fecd8, 0xf70e5939,
+        0x67332667, 0xffc00b31, 0x8eb44a87, 0x68581511, 0xdb0c2e0d, 0x64f98fa7, 0x47b5481d, 0xbefa4fa4
+    ]), data: data, length: 48)
+end
+
+// ----- SHA-3 and SHAKE (FIPS 202) -----
+
+// The constants of the 24 rounds of Keccak-f[1600].
+function keccak_constants() returns List<UInt64>
+    return joined([
+        0x00000000, 0x00000001, 0x00000000, 0x00008082, 0x80000000, 0x0000808a, 0x80000000, 0x80008000,
+        0x00000000, 0x0000808b, 0x00000000, 0x80000001, 0x80000000, 0x80008081, 0x80000000, 0x00008009,
+        0x00000000, 0x0000008a, 0x00000000, 0x00000088, 0x00000000, 0x80008009, 0x00000000, 0x8000000a,
+        0x00000000, 0x8000808b, 0x80000000, 0x0000008b, 0x80000000, 0x00008089, 0x80000000, 0x00008003,
+        0x80000000, 0x00008002, 0x80000000, 0x00000080, 0x00000000, 0x0000800a, 0x80000000, 0x8000000a,
+        0x80000000, 0x80008081, 0x80000000, 0x00008080, 0x00000000, 0x80000001, 0x80000000, 0x80008008
+    ])
+end
+
+function rotated_left_64(value: UInt64, by: Integer) returns UInt64
+    if by == 0
+        return value
+    end
+    return value.wrapping_shifted_left(by).bit_or(value.shifted_right(64 - by))
+end
+
+// Keccak-f[1600] on 25 lanes of 64 bits, the lane at (x, y) being `x + 5 * y`.
+function keccak(change lanes: List<UInt64>)
+    const rotations = [0, 1, 62, 28, 27, 36, 44, 6, 55, 20, 3, 10, 43, 25, 39, 41, 45, 15, 21, 8, 18, 2, 61, 56, 14]
+    const constants = keccak_constants()
+    for round in range(0, to: 23)
+        // θ: each lane takes in the parity of two columns beside it.
+        var columns: List<UInt64> = []
+        for x in range(0, to: 4)
+            columns.add(lanes[x].bit_xor(lanes[x + 5]).bit_xor(lanes[x + 10]).bit_xor(lanes[x + 15]).bit_xor(lanes[x + 20]))
+        end
+        for x in range(0, to: 4)
+            const d = columns[(x + 4) % 5].bit_xor(rotated_left_64(columns[(x + 1) % 5], by: 1))
+            for y in range(0, to: 4)
+                lanes[x + 5 * y] = lanes[x + 5 * y].bit_xor(d)
+            end
+        end
+        // ρ and π: each lane is turned, and moved from (x, y) to (y, 2x + 3y).
+        var moved = lanes.copy()
+        for x in range(0, to: 4)
+            for y in range(0, to: 4)
+                moved[y + 5 * ((2 * x + 3 * y) % 5)] = rotated_left_64(lanes[x + 5 * y], by: rotations[x + 5 * y])
+            end
+        end
+        // χ: each lane mixed with the two after it in its row.
+        for y in range(0, to: 4)
+            for x in range(0, to: 4)
+                lanes[x + 5 * y] = moved[x + 5 * y].bit_xor(moved[(x + 1) % 5 + 5 * y].bit_not().bit_and(moved[(x + 2) % 5 + 5 * y]))
+            end
+        end
+        // ι
+        lanes[0] = lanes[0].bit_xor(constants[round])
+    end
+end
+
+// The sponge of Keccak: `data` taken in `rate` bytes at a time, after the bits `suffix` of the function
+// and the padding, and `length` bytes given out.
+function sponge(data: Bytes, rate: Integer, suffix: Byte, length: Integer) returns Bytes
+    var padded = data.copy()
+    padded.add(suffix)
+    while padded.length() % rate != 0
+        padded.add(0)
+    end
+    padded[padded.length() - 1] = padded[padded.length() - 1].bit_or(0x80)
+    var lanes: List<UInt64> = []
+    for index in range(0, to: 24)
+        lanes.add(0)
+    end
+    var position = 0
+    while position < padded.length()
+        for index in range(0, to: rate.divided_by(8) - 1)
+            var lane: UInt64 = 0
+            for place in range(0, to: 7)
+                lane = lane.bit_or(padded[position + index * 8 + place].to_uint64().wrapping_shifted_left(place * 8))
+            end
+            lanes[index] = lanes[index].bit_xor(lane)
+        end
+        keccak(change lanes)
+        position = position + rate
+    end
+    var out: Bytes = []
+    while out.length() < length
+        for index in range(0, to: rate.divided_by(8) - 1)
+            for place in range(0, to: 7)
+                if out.length() < length
+                    out.add(lanes[index].shifted_right(place * 8).wrapping_to_byte())
+                end
+            end
+        end
+        if out.length() < length
+            keccak(change lanes)
+        end
+    end
+    return out
+end
+
+// The SHA3-256 hash of `data`: 32 bytes.
+public function sha3_256(data: Bytes) returns Bytes
+    example sha3_256([]).slice(0, length: 4) == [0xa7, 0xff, 0xc6, 0xf8]
+
+    return sponge(data, rate: 136, suffix: 0x06, length: 32)
+end
+
+// The SHA3-512 hash of `data`: 64 bytes.
+public function sha3_512(data: Bytes) returns Bytes
+    example sha3_512([]).slice(0, length: 4) == [0xa6, 0x9f, 0x73, 0xcc]
+
+    return sponge(data, rate: 72, suffix: 0x06, length: 64)
+end
+
+// SHAKE128: as many bytes from `data` as are asked for, each `length` a longer run of the same bytes.
+public function shake128(data: Bytes, length: Integer) returns Bytes
+    example shake128([], length: 4) == [0x7f, 0x9c, 0x2b, 0xa4]
+
+    return sponge(data, rate: 168, suffix: 0x1F, length: length)
+end
+
+// SHAKE256: the same with a larger security margin.
+public function shake256(data: Bytes, length: Integer) returns Bytes
+    example shake256([], length: 4) == [0x46, 0xb9, 0xdd, 0x2b]
+
+    return sponge(data, rate: 136, suffix: 0x1F, length: length)
+end
+
+// ----- key exchange: X25519MLKEM768, post-quantum -----
+//
+// Two sides that share nothing come to share a secret key, and whoever listens learns nothing of it.
+// It is the hybrid of ML-KEM-768 (FIPS 203), which a quantum computer is not known to break, and X25519
+// (RFC 7748), which is well tried: the key stays secret while either one holds.
+//
+//     const mine = crypto.new_exchange_keys()                      // send mine.public to the other side
+//     const theirs = try crypto.exchange_with(mine_public)          // on the other side: send theirs.reply back
+//     const key = try mine.receive(theirs.reply)                    // the same SecretKey as theirs.secret
+//
+// The bytes are those of X25519MLKEM768 in TLS 1.3: the ML-KEM part first.
+
+// Keys for one exchange: `public` (1216 bytes) goes to the other side, `private` is kept.
+public secret record ExchangeKeys
+    public: Bytes
+    private: Bytes
+end
+
+// What `exchange_with` gives: the key, and the reply (1120 bytes) to send to the owner of the keys.
+public record Exchanged
+    secret: SecretKey
+    reply: Bytes
+end
+
+// New keys for an exchange, from the system's secure random bytes.
+public function new_exchange_keys() returns ExchangeKeys
+    uses random
+    const kem = mlkem.keys_from_seed(random.secure_bytes(64)) else mlkem.KeyPair(public: [], private: [])
+    const scalar = random.secure_bytes(32)
+    var public = kem.public.copy()
+    public.add_all(curve25519.public_key(scalar) else [])
+    var private = kem.private.copy()
+    private.add_all(scalar)
+    return ExchangeKeys(public: move public, private: move private)
+end
+
+// One 32-byte key from the two shared secrets, the public key and the reply. TLS binds a key to what
+// was sent with its transcript; here the two messages go into the key itself, so a reply that was
+// changed on the way never gives the same key. X25519 alone would not see to that: it ignores the top
+// bit of a point, and some points give one secret for several replies.
+function combined(kem_secret: Bytes, curve_secret: Bytes, public: Bytes, reply: Bytes) returns SecretKey
+    var all = kem_secret.copy()
+    all.add_all(curve_secret)
+    all.add_all(public)
+    all.add_all(reply)
+    return SecretKey(bytes: hkdf_extract("primer X25519MLKEM768 v2".to_bytes(), material: all))
+end
+
+// The other side of an exchange: a key shared with the owner of `public`, and the reply that lets it
+// make the same key. Fails when `public` is not a public key of `new_exchange_keys`.
+public function exchange_with(public: Bytes) returns Exchanged fails CryptoError
+    uses random
+    if public.length() != 1216
+        fail CryptoError(message: "A public key of X25519MLKEM768 is 1216 bytes, and this one is {public.length()}")
+    end
+    const sent = mlkem.encapsulate_with(public.slice(0, length: 1184), message: random.secure_bytes(32)) else fail CryptoError(message: error.message.copy())
+    const scalar = random.secure_bytes(32)
+    const curve_secret = curve25519.x25519(scalar, point: public.slice(1184, length: 32)) else fail CryptoError(message: error.message.copy())
+    var reply = sent.ciphertext.copy()
+    reply.add_all(curve25519.public_key(scalar) else [])
+    const secret = combined(sent.secret, curve_secret: curve_secret, public: public, reply: reply)
+    return Exchanged(secret: move secret, reply: move reply)
+end
+
+// The key that the other side made with `exchange_with`, from its reply. A reply that was changed on
+// the way gives a key that matches nothing, so the first message sealed with it does not open: every
+// byte of the reply and of the public key goes into the key. Nothing here says who the other side is:
+// for that, the public key or the reply has to be signed, or come over a channel that is trusted.
+public function receive(self: ExchangeKeys, reply: Bytes) returns SecretKey fails CryptoError
+    if reply.length() != 1120
+        fail CryptoError(message: "A reply of X25519MLKEM768 is 1120 bytes, and this one is {reply.length()}")
+    end
+    const kem_secret = mlkem.decapsulate(self.private.slice(0, length: 2400), ciphertext: reply.slice(0, length: 1088)) else fail CryptoError(message: error.message.copy())
+    const curve_secret = curve25519.x25519(self.private.slice(2400, length: 32), point: reply.slice(1088, length: 32)) else fail CryptoError(message: error.message.copy())
+    return combined(kem_secret, curve_secret: curve_secret, public: self.public, reply: reply)
+end
+
+// ----- signatures: ML-DSA-65, post-quantum -----
+//
+// A signature proves that the holder of a private key signed a message, and that the message was not
+// changed since. Anyone with the public key can check it.
+//
+//     const signer = crypto.new_signing_key()
+//     const signature = try signer.sign(message)                    // 3309 bytes
+//     const good = crypto.verify(message, signature: signature, key: signer.public)
+
+// A key for signing: `public` (1952 bytes) is given to whoever checks, `private` (4032 bytes) is kept.
+public secret record SigningKey
+    public: Bytes
+    private: Bytes
+end
+
+// A new key for signing, from the system's secure random bytes.
+public function new_signing_key() returns SigningKey
+    uses random
+    const keys = mldsa.keys_from_seed(random.secure_bytes(32)) else mldsa.KeyPair(public: [], private: [])
+    return SigningKey(public: keys.public.copy(), private: keys.private.copy())
+end
+
+// The signature of `message`, with fresh random bytes, so that signing the same message twice gives two
+// different signatures, both good (the "hedged" form of FIPS 204). Fails when the private key is not
+// one: a key that `new_signing_key` made always signs.
+public function sign(self: SigningKey, message: Bytes) returns Bytes fails CryptoError
+    uses random
+    return mldsa.sign(self.private, message: message, random: random.secure_bytes(32)) else fail CryptoError(message: error.message.copy())
+end
+
+// True if `signature` is a signature of `message` by the private key whose public key is `key`.
+public function verify(message: Bytes, signature: Bytes, key: Bytes) returns Boolean
+    return mldsa.verify(key, message: message, signature: signature)
+end
+
+// ----- passwords: Argon2id (RFC 9106) -----
+//
+//     const stored = crypto.hash_password(password)               // keep this, not the password
+//     const good = try crypto.check_password(attempt, hash: stored)
+//
+// The text is in the form other Argon2 libraries read and write (the PHC string format):
+// `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>`, the salt and the hash in base 64 without `=`.
+
+// What `hash_password` costs: 19 MiB of memory and 2 passes over it, in one lane, the first choice
+// OWASP recommends. About a sixth of a second on a server of 2026. Each guess costs an attacker the
+// same.
+function password_costs() returns List<Integer>
+    return [19456, 2, 1]
+end
+
+function unpadded_base64(data: Bytes) returns Text
+    return encoding.to_base64(data).replace("=", with: "")
+end
+
+function from_unpadded_base64(text: Text) returns Bytes fails CryptoError
+    var padded = text.copy()
+    while padded.length() % 4 != 0
+        padded = padded + "="
+    end
+    return encoding.from_base64(padded) else fail CryptoError(message: "The salt or the hash of this Argon2 text is not base 64")
+end
+
+// `password` hashed with Argon2id and a new random salt of 16 bytes, as text to store. Hashing the
+// same password twice gives two different texts, and `check_password` accepts both.
+public function hash_password(password: Text) returns Text
+    uses random
+    const costs = password_costs()
+    const salt = random.secure_bytes(16)
+    const tag = password_tag(SecretKey(bytes: password.to_bytes()), salt: salt, passes: costs[1], memory: costs[0], lanes: costs[2], length: 32) else []
+    return "$argon2id$v=19$m={costs[0]},t={costs[1]},p={costs[2]}${unpadded_base64(salt)}${unpadded_base64(tag)}"
+end
+
+// The Argon2id tag of a password. The password is handed over as a secret, and a function that is given
+// a secret wipes all the memory it gives back: here that is the megabytes Argon2 fills from the password.
+function password_tag(password: SecretKey, salt: Bytes, passes: Integer, memory: Integer, lanes: Integer, length: Integer) returns Bytes fails CryptoError
+    return argon2.argon2id(password.bytes, salt: salt, passes: passes, memory: memory, lanes: lanes, length: length, secret: [], extra: []) else fail CryptoError(message: error.message.copy())
+end
+
+// One cost of an Argon2 text, `name=number`. The number is written the one way there is: digits
+// only, no zero in front, at most ten of them.
+function cost_of(part: Text, name: Text) returns Integer fails CryptoError
+    if not part.starts_with(name + "=")
+        fail CryptoError(message: "An Argon2 text gives its costs as `m=...,t=...,p=...`")
+    end
+    const digits = part.slice(name.length() + 1, length: part.length() - name.length() - 1)
+    const bytes = digits.to_bytes()
+    if bytes.length() < 1 or bytes.length() > 10 or (bytes.length() > 1 and bytes[0] == 48)
+        fail CryptoError(message: "An Argon2 text gives its costs as whole numbers")
+    end
+    for byte in bytes
+        if byte < 48 or byte > 57
+            fail CryptoError(message: "An Argon2 text gives its costs as whole numbers")
+        end
+    end
+    return digits.to_integer() else fail CryptoError(message: "An Argon2 text gives its costs as whole numbers")
+end
+
+// The most memory `check_password` uses for one check, in KiB: 1 GiB.
+function most_password_memory() returns Integer
+    return 1048576
+end
+
+// The most work `check_password` does for one check: the memory in KiB times the passes. It is 4 GiB
+// in one pass, or 1 GiB in four, the costliest setting in common use.
+function most_password_work() returns Integer
+    return 4194304
+end
+
+// True if `password` is the one that `hash` was made from, by `hash_password` or by another
+// implementation of Argon2id that writes the same form. The costs and the salt are read from `hash`,
+// so a text made with other costs is still checked. The two hashes are compared in constant time.
+// Fails when `hash` is not such a text, and when it asks for more than a check may cost: more than
+// 1 GiB of memory, more than 4 GiB times passes of work (`most_password_work`), more than 255 lanes,
+// or a hash of under 16 or over 512 bytes. A stored text is not believed about its costs: whoever can
+// change one, in a database or a list of users from elsewhere, could otherwise stop a server at the
+// next login.
+public function check_password(password: Text, hash: Text) returns Boolean fails CryptoError
+    example (check_password("password", hash: "$argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ$cpx6VEQbwTVZvcpxNIxOVUWZ5xnAipUmAe1cg2GMG70") else false)
+    example not (check_password("passwore", hash: "$argon2id$v=19$m=64,t=1,p=1$c29tZXNhbHQ$cpx6VEQbwTVZvcpxNIxOVUWZ5xnAipUmAe1cg2GMG70") else true)
+
+    const parts = hash.split("$")
+    if parts.length() != 6 or parts[0] != ""
+        fail CryptoError(message: "This is not an Argon2 text: it has the form `$argon2id$v=19$m=...,t=...,p=...$salt$hash`")
+    end
+    if parts[1] != "argon2id"
+        fail CryptoError(message: "Only Argon2id is checked here, and this text is `{parts[1]}`")
+    end
+    if parts[2] != "v=19"
+        fail CryptoError(message: "Only version 19 of Argon2 is checked here, and this text says `{parts[2]}`")
+    end
+    const costs = parts[3].split(",")
+    if costs.length() != 3
+        fail CryptoError(message: "An Argon2 text gives its costs as `m=...,t=...,p=...`")
+    end
+    const memory = try cost_of(costs[0], name: "m")
+    const passes = try cost_of(costs[1], name: "t")
+    const lanes = try cost_of(costs[2], name: "p")
+    if memory < 8 or passes < 1 or lanes < 1
+        fail CryptoError(message: "An Argon2 text asks for at least 8 KiB, one pass and one lane")
+    end
+    if memory > most_password_memory() or lanes > 255 or passes > most_password_work() or memory * passes > most_password_work()
+        fail CryptoError(message: "This Argon2 text asks for more than a check may cost here: at most 1 GiB of memory, 4 GiB times passes of work and 255 lanes")
+    end
+    const salt = try from_unpadded_base64(parts[4])
+    const expected = try from_unpadded_base64(parts[5])
+    if expected.length() < 16 or expected.length() > 512
+        fail CryptoError(message: "The hash of an Argon2 text is 16 to 512 bytes here, and this one is {expected.length()}")
+    end
+    const found = try password_tag(SecretKey(bytes: password.to_bytes()), salt: salt, passes: passes, memory: memory, lanes: lanes, length: expected.length())
+    return same(found, b: expected)
+end
+
+// ----- tokens -----
+
+// A new token that cannot be guessed, as text that fits in an address, a cookie or a file name: 32
+// random bytes in base 64 for addresses (RFC 4648, `-` and `_`, no `=`), 43 characters. For sessions,
+// links that reset a password, keys for an API.
+public function new_token() returns Text
+    uses random
+    return encoding.to_base64(random.secure_bytes(32)).replace("+", with: "-").replace("/", with: "_").replace("=", with: "")
+end
+
+// A new random UUID (version 4 of RFC 9562): 122 random bits, as 36 characters such as
+// `f47ac10b-58cc-4372-a567-0e02b2c3d479`. For names that must not collide. It is not meant to be secret:
+// for that, `new_token`.
+public function new_uuid() returns Text
+    uses random
+    var bytes = random.secure_bytes(16)
+    bytes[6] = bytes[6].bit_and(0x0F).bit_or(0x40)
+    bytes[8] = bytes[8].bit_and(0x3F).bit_or(0x80)
+    const hex = encoding.to_hex(bytes)
+    return "{hex.slice(0, length: 8)}-{hex.slice(8, length: 4)}-{hex.slice(12, length: 4)}-{hex.slice(16, length: 4)}-{hex.slice(20, length: 12)}"
+end

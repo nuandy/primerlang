@@ -1,0 +1,212 @@
+// `primer.process`: running other programs.
+// The cases in tests/cases/process.cases run each part. The arguments say which part to run.
+// The programs that are run are the ones every Unix has: sh, cat, echo, wc, sleep, true.
+module process_program
+
+import primer.clock
+import primer.console
+import primer.environment
+import primer.process
+
+// One line that says how a program ended and what it wrote.
+function shown(done: ProcessResult) returns Text
+    const output = (done.output.to_text() else "{done.output.length()} bytes that are not text").trim()
+    const errors = (done.errors.to_text() else "{done.errors.length()} bytes that are not text").trim()
+    return "{done.exit_code} [{output}] [{errors}]"
+end
+
+function sh(script: Text) returns Text
+    uses process
+    const done = process.run("sh", arguments: ["-c", script.copy()]) else return error.message.copy()
+    return shown(done)
+end
+
+public function run(program: Text, arguments: List<Text>) returns Text
+    uses process
+    const done = process.run(program, arguments: arguments) else return error.message.copy()
+    return shown(done)
+end
+
+function fed(program: Text, arguments: List<Text>, input: Bytes) returns Text
+    uses process
+    const done = process.run_with_input(program, arguments: arguments, input: input) else return error.message.copy()
+    return shown(done)
+end
+
+function runs()
+    uses console, process
+    console.print(run("echo", arguments: ["hello", "there"]))
+    console.print(run("true", arguments: []))
+    console.print(run("false", arguments: []))
+    console.print(sh("echo out; echo err >&2; exit 3"))
+    console.print(sh("exit 255"))
+    // every argument arrives as it is: spaces, quotes, nothing at all, and letters from everywhere
+    console.print(run("sh", arguments: ["-c", "for word in \"$@\"; do printf '<%s>' \"$word\"; done", "name", "two words", "", "it's \"quoted\"", "$HOME *", "żółw 🐢"]))
+    console.print(sh("printf '\\377\\376'; printf 'fine' >&2"))
+    // a program that reads finds nothing to read
+    console.print(run("cat", arguments: []))
+    console.print(sh("read line; echo \"read: [$line]\""))
+    // much output and many errors at once: neither waits for the other to be taken
+    const large = process.run("sh", arguments: ["-c", "i=0; while [ $i -lt 30000 ]; do echo \"line $i of the output\"; echo \"line $i of the errors\" >&2; i=$((i+1)); done"]) else
+        console.print(error.message)
+        return
+    end
+    console.print("{large.exit_code} {large.output.length()} {large.errors.length()}")
+    // the output is whole even when the program writes it in pieces with waits in between
+    console.print(sh("printf one; sleep 0.1; printf two; sleep 0.1; printf three"))
+    // a program that closes its output and goes on: its exit code is still waited for
+    console.print(sh("exec >&-; sleep 0.2; exit 7"))
+end
+
+function inputs()
+    uses console, process
+    console.print(fed("cat", arguments: [], input: "fed in\nline two\n".to_bytes()))
+    console.print(fed("cat", arguments: [], input: []))
+    console.print(fed("tr", arguments: ["a-z", "A-Z"], input: "shout żółw".to_bytes()))
+    var much: Bytes = []
+    for number in range(1, to: 300000)
+        much.add((number % 251).to_byte() else 0)
+    end
+    console.print(fed("wc", arguments: ["-c"], input: much))
+    console.print(fed("true", arguments: [], input: much))  // a program that does not read what it is given
+    console.print(fed("sh", arguments: ["-c", "head -c 5; echo; cat >/dev/null"], input: "first and the rest".to_bytes()))
+end
+
+function wrong(folder: Text)
+    uses console, process
+    console.print(run("no-such-program-anywhere", arguments: []))
+    console.print(run("{folder}/missing", arguments: []))
+    console.print(run("{folder}/plain.txt", arguments: []))  // a file that may not be run
+    console.print(run(folder, arguments: []))                // a folder
+    console.print(run("", arguments: ["x"]))
+    const zero: Bytes = [97, 0, 98]
+    console.print(run("echo", arguments: [zero.to_text() else "?"]))
+    console.print(run(zero.to_text() else "?", arguments: []))
+    console.print(sh("kill -9 $$"))
+    console.print(sh("kill -15 $$"))
+    console.print(fed("no-such-program-anywhere", arguments: [], input: "x".to_bytes()))
+end
+
+// ----- scopes -----
+
+function only_echo(program: Text) returns Text
+    uses process running "echo", "true"
+    const done = process.run(program, arguments: ["scoped"]) else return error.message.copy()
+    return shown(done)
+end
+
+function fed_echo(program: Text) returns Text
+    uses process running "cat"
+    const done = process.run_with_input(program, arguments: [], input: "given".to_bytes()) else return error.message.copy()
+    return shown(done)
+end
+
+// Has no scope of its own: the scope of whoever calls it goes with the call.
+function any_program(program: Text) returns Text
+    uses process
+    return run(program, arguments: ["carried"])
+end
+
+function narrow(program: Text) returns Text
+    uses process running "echo"
+    return any_program(program)
+end
+
+function scoped()
+    uses console, process
+    console.print(only_echo("echo"))
+    console.print(only_echo("true"))
+    console.print(only_echo("ls"))
+    console.print(only_echo("/bin/echo"))  // a program is allowed by the name it is run under
+    console.print(only_echo("Echo"))
+    console.print(fed_echo("cat"))
+    console.print(fed_echo("tr"))
+    console.print(narrow("echo"))
+    console.print(narrow("sh"))
+    console.print(any_program("echo"))
+end
+
+// ----- what a program is given from the one that runs it -----
+
+function surroundings()
+    uses console, process
+    console.print(sh("echo \"$PRIMER_TEST_VALUE\""))
+    console.print(sh("pwd"))
+end
+
+// ----- tasks -----
+
+function nap(seconds: Text) returns Text
+    uses process
+    return sh("sleep {seconds}; echo slept {seconds}")
+end
+
+function ticks(count: Integer) returns Text
+    uses clock
+    for tick in range(1, to: count)
+        clock.sleep(0.02)
+    end
+    return "{count} ticks"
+end
+
+function tasks()
+    uses clock, console, process
+    const before = clock.now()
+    var results: List<Text> = []
+    together
+        start nap("0.4")
+        start nap("0.4")
+        start nap("0.4")
+        start ticks(5)
+    end into results
+    const took = clock.now() - before
+    console.print(results.join(", "))
+    if took < 1.0
+        console.print("at the same time")
+    else
+        console.print("one after another: {took} seconds")
+    end
+end
+
+// A program that is still running when the time is up is stopped with the task that started it.
+// It writes its process number to `file` first, so that the test can see that it is gone.
+function overrun(file: Text) returns Text
+    uses process
+    return run("sh", arguments: ["-c", "echo $$ > \"$1\"; exec sleep 30", "sh", file.copy()])
+end
+
+function limited(file: Text) returns Text
+    uses clock, process
+    var results: List<Text> = []
+    together within 0.5
+        start overrun(file)
+        start ticks(2)
+    end into results timeout return "the time was up"
+    return results.join(", ")
+end
+
+function main()
+    uses clock, console, environment, process
+    const arguments = environment.arguments()
+    const what = arguments.at(0) else "run"
+    const extra = arguments.at(1) else ""
+    if what == "run"
+        runs()
+    else if what == "input"
+        inputs()
+    else if what == "wrong"
+        wrong(extra)
+    else if what == "scoped"
+        scoped()
+    else if what == "surroundings"
+        surroundings()
+    else if what == "tasks"
+        tasks()
+    else if what == "limited"
+        const before = clock.now()
+        console.print(limited(extra))
+        if clock.now() - before < 5.0
+            console.print("and nobody waited for the program")
+        end
+    end
+end

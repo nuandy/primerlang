@@ -1,0 +1,58 @@
+// Dates and times of day.
+//
+// `primer.time` is written in Primer. `clock.now()` gives the time as a number of seconds, and
+// `time.from_seconds` turns that into a `time.Moment`: a year, a month, a day, an hour, a minute and a
+// second, on a clock that is some minutes ahead of UTC or behind it. Only reading the clock needs a
+// `uses` line. Everything else here is plain calculation, and can be tried out with examples.
+//
+// Run with:  ./primer run examples/time.primer
+module time_example
+
+import primer.clock
+import primer.console
+import primer.time
+
+// How far `due` is from `now`, as a person says it.
+function away(due: time.Moment, now: time.Moment) returns Text
+    example away(time.from_seconds(5400.0), now: time.from_seconds(0.0)) == "in 1 h 30 min"
+    example away(time.from_seconds(0.0), now: time.from_seconds(200.0)) == "3 min 20 s ago"
+
+    const left = due.seconds_since(now)
+    if left < 0
+        return "{time.duration_text((0 - left).to_float())} ago"
+    end
+    return "in {time.duration_text(left.to_float())}"
+end
+
+// The day a number of days after another, as a date.
+function days_after(start: Text, days: Integer) returns Text
+    example days_after("2024-01-31", days: 30) == "2024-03-01"
+    example days_after("2023-01-31", days: 30) == "2023-03-02"
+    example days_after("tomorrow", days: 1) == "\"tomorrow\" is not a moment: it must begin with a date such as 2026-12-03"
+
+    const moment = time.parse(start) else return error.message.copy()
+    return moment.plus_seconds(days * 86400).date_text()
+end
+
+function main()
+    uses clock, console
+    const flight = time.parse("1903-12-17T10:35:00-05:00") else
+        console.print(error.message)
+        return
+    end
+    const in_utc = flight.at_offset(0)
+    console.print("The first flight: {in_utc.to_text()}, a {in_utc.weekday_name()} in {in_utc.month_name()}.")
+    console.print("In Kitty Hawk the clocks showed {flight.to_text()}.")
+    console.print("A web server would write it as: {flight.to_http_text()}")
+
+    // The same moment on two clocks is the same number of seconds.
+    console.print("The same moment on both clocks: {flight.whole_seconds() == in_utc.whole_seconds()}")
+
+    console.print("30 days after 31 January 2024 comes {days_after("2024-01-31", days: 30)}.")
+    console.print(days_after("31 January", days: 30))
+    console.print("A talk of 5400 seconds takes {time.duration_text(5400.0)}.")
+
+    // Only this part reads the clock.
+    const now = time.from_seconds(clock.now())
+    console.print("The first flight was {now.year - flight.year} years before {now.year}.")
+end

@@ -1,0 +1,37 @@
+// Calling C. The module `ring` keeps bytes in memory that C code looks after: see ring.primer for the
+// functions it declares, and ring.c for the C code, which is compiled with the program because it is
+// beside the module.
+//
+// A function that calls C says so, with the name of the library the C code is in: `uses foreign "c"` is
+// the C library itself, and "m" its math library. Every function that calls it says so too, up to `main`, and
+// `primer check --effects` lists the libraries: nobody runs C code without it being written down.
+//
+//     primer run examples/c_code/main.primer
+//     primer check --effects examples/c_code/main.primer
+module main
+
+import primer.console
+import ring
+
+// A function of C's math library, called as it is: nothing has to be written in C for it.
+foreign function hypot(across: Float, up: Float) returns Float
+    uses foreign "m"
+
+function main()
+    uses console
+    uses foreign "c", "m"
+    console.print("{hypot(3.0, up: 4.0)}")
+    const letters = ring.open(8) else
+        console.print(error.message)
+        return
+    end
+    letters.put("hello".to_bytes()) else console.print(error.message)
+    letters.put("world".to_bytes()) else console.print(error.message)
+    console.print("{letters.length()} byte(s) in the ring")
+    const first = letters.take(2)
+    console.print("took {first.to_text() else "?"}, {letters.length()} left")
+    letters.put("world".to_bytes()) else console.print(error.message)
+    console.print(letters.take(8).to_text() else "?")
+    letters.close()
+    letters.put("more".to_bytes()) else console.print(error.message)
+end

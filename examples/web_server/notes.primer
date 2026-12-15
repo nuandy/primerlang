@@ -1,0 +1,153 @@
+// A web app on the server of `server.primer`: the pages in `public/`, and a small API that remembers notes.
+//
+// It is the program the roadmap asks for as the test of whether `primer.network` and tasks are enough
+// for a real program. The server gives every caller a task of its own, and calls `answer_to` there with
+// the notes as they were when the caller connected. What to notice:
+//
+//   - `answer_to` is given to the server as a value. The server says `uses what answer uses`, so `main`,
+//     which calls it, declares what `answer_to` uses: `clock`, and files under `public/`.
+//   - A new note goes back to the server with the answer, and `with_note` adds it to the notes the
+//     server keeps. No two tasks ever have the same list, and nothing needs a lock.
+//   - A mistake in this program ends the answer of the caller who found it, and nobody else's: the
+//     server works each answer out in a `together` block with a `stopped` clause. One such mistake is
+//     left in on purpose, to show it: `GET /api/notes/9` when there are fewer notes.
+//   - `page` says `uses files under "examples/web_server/public/"`. Whatever a caller asks for, it
+//     cannot read a file outside that folder.
+//   - The server gives up on a caller that sends nothing for a few seconds, serves at most 200 at the
+//     same moment, and stops tidily on Ctrl-C.
+//
+// Run with:  ./primer run examples/web_server/notes.primer 8080
+// and open http://localhost:8080/ in a browser. It serves until Ctrl-C. A second argument
+// says after how many callers to stop, and a third how many seconds to wait for a caller's request.
+module notes
+
+import primer.clock
+import primer.console
+import primer.environment
+import primer.files
+import primer.http
+import primer.json
+import primer.time
+import server
+
+// ----- pages -----
+
+// A file from the folder of pages. The scope is what keeps callers out of the rest of the machine:
+// a path such as `/../notes.primer` is turned down by `server.names_a_page`, but if that check were
+// wrong or missing, `files.read_bytes` would fail, because the file is outside the folder.
+function page(path: Text) returns http.Response
+    uses files under "examples/web_server/public/"
+    var name = path.copy()
+    if name.ends_with("/")
+        name = name + "index.html"
+    end
+    if not server.names_a_page(name)
+        return http.reply(404, text: "There is no page at {path}.")
+    end
+    const content = files.read_bytes("examples/web_server/public{name}") else return http.reply(404, text: "There is no page at {path}.")
+    return http.Response(status: 200, headers: ["content-type": server.kind_of(name)], body: move content)
+end
+
+// ----- the API -----
+
+// Why a request is turned down.
+record Refusal
+    status: Integer
+    message: Text
+end
+
+function as_json(status: Integer, value: json.Value) returns http.Response
+    return http.Response(status: status, headers: ["content-type": "application/json"], body: json.write(value).to_bytes())
+end
+
+function refuse(status: Integer, message: Text) returns http.Response
+    return as_json(status, value: json.Value.object(fields: ["problem": json.Value.text(value: message.copy())]))
+end
+
+// The note in the body of a request, which is JSON such as {"text": "buy tea"}.
+function note_in(body: Bytes) returns Text fails Refusal
+    example (note_in('{"text": " buy tea "}'.to_bytes()) else "refused") == "buy tea"
+    example (note_in('{"text": 7}'.to_bytes()) else "refused {error.status}") == "refused 422"
+    example (note_in('{"text": '.to_bytes()) else "refused {error.status}") == "refused 400"
+
+    const text = body.to_text() else fail Refusal(status: 400, message: "The body is not text.")
+    const value = json.parse(text) else fail Refusal(status: 400, message: "The body is not JSON: {error.message}")
+    const note = value.get("text").as_text() else fail Refusal(status: 422, message: "The body needs a field `text` that is a text.")
+    if note.trim().is_empty()
+        fail Refusal(status: 422, message: "The note is empty.")
+    else if note.length() > 500
+        fail Refusal(status: 422, message: "A note has at most 500 characters.")
+    end
+    return note.trim()
+end
+
+function notes_as_json(notes: List<Text>) returns json.Value
+    example json.write(notes_as_json(["a", "b"])) == '["a","b"]'
+
+    var items: List<json.Value> = []
+    for note in notes
+        items.add(json.Value.text(value: note.copy()))
+    end
+    return json.Value.list(items: move items)
+end
+
+// What the app answers to a request, given the notes as they were when the caller connected. A new note
+// goes back to the server with the answer, and is among the notes of every caller that connects after it.
+function answer_to(request: http.Request, notes: List<Text>) returns server.Reply<Text>
+    uses clock
+    uses files under "examples/web_server/public/"
+    if request.path() == "/api/notes" and request.method == "POST"
+        const note = note_in(request.body) else return server.Reply<Text>(response: refuse(error.status, message: error.message), change: nothing)
+        const answer = as_json(201, value: json.Value.object(fields: [
+            "added": json.Value.text(value: note.copy()),
+            "count": json.Value.integer(value: notes.length() + 1),
+        ]))
+        return server.Reply<Text>(response: move answer, change: move note)
+    end
+    return server.Reply<Text>(response: response_to(request, notes: notes), change: nothing)
+end
+
+// What a request that changes nothing is answered with.
+function response_to(request: http.Request, notes: List<Text>) returns http.Response
+    uses clock
+    uses files under "examples/web_server/public/"
+    const asked = request.path()
+    if asked == "/api/notes" and request.method == "GET"
+        return as_json(200, value: notes_as_json(notes))
+    else if asked.starts_with("/api/notes/") and request.method == "GET"
+        // One note, by its number. The number is not compared with how many notes there are. That is
+        // the mistake that is left in on purpose: `notes[9]` with three notes stops this task, and
+        // the server says what happens then. Written rightly, it is `notes.at(number - 1) else return ...`.
+        const number = asked.slice(11, length: asked.length() - 11).to_integer() else return refuse(404, message: "The API has nothing at {asked}.")
+        return as_json(200, value: json.Value.text(value: notes[number - 1].copy()))
+    else if asked == "/api/time" and request.method == "GET"
+        const now = time.from_seconds(clock.now())
+        return as_json(200, value: json.Value.object(fields: ["now": json.Value.text(value: now.to_text())]))
+    else if asked.starts_with("/api/")
+        if asked == "/api/notes" or asked == "/api/time"
+            return refuse(405, message: "{request.method} is not for {asked}.")
+        end
+        return refuse(404, message: "The API has nothing at {asked}.")
+    else if request.method != "GET"
+        return http.reply(405, text: "Pages can only be read.")
+    end
+    return page(asked)
+end
+
+// The notes with one more.
+function with_note(notes: List<Text>, note: Text) returns List<Text>
+    example with_note(["a"], note: "b") == ["a", "b"]
+
+    var more = notes.copy()
+    more.add(note.copy())
+    return more
+end
+
+function main()
+    uses clock, console, environment
+    uses files under "examples/web_server/public/"
+    uses network to "localhost"
+    const none: List<Text> = []
+    const served = server.run(none, answer: answer_to, apply: with_note, mistake: refuse(500, message: "The server made a mistake with this request.")) else return
+    console.print("Served {served.callers} callers, and has {served.state.length()} notes.")
+end

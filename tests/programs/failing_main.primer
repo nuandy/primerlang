@@ -1,0 +1,24 @@
+// A program whose `main` fails.
+module failing_main
+
+import primer.console
+
+record Trouble
+    reason: Text
+    codes: List<Integer>
+end
+
+function risky(level: Integer) returns Text fails Trouble
+    if level > 2
+        fail Trouble(reason: "level {level} is too high", codes: [level, level * 2])
+    end
+    return "fine at {level}"
+end
+
+function main() fails Trouble
+    uses console
+
+    for level in range(1, to: 5)
+        console.print(try risky(level))
+    end
+end

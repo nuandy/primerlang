@@ -1,0 +1,31 @@
+module boxes
+
+public record Box<T>
+    item: T
+    label: Text
+end
+
+public variant Outcome<T, E>
+    good(value: T)
+    bad(reason: E)
+    unknown
+end
+
+public function wrap<T>(move item: T, label: Text) returns Box<T>
+    return Box(item: move item, label: label.copy())
+end
+
+public function unwrap<T>(move self: Box<T>) returns T
+    return self.item
+end
+
+public function describe<T, E>(self: Outcome<T, E>) returns Text
+    match self
+        case good(value)
+            return "good"
+        case bad(reason)
+            return "bad"
+        case unknown
+            return "unknown"
+    end
+end

@@ -1,0 +1,28 @@
+// Reading and writing files.
+module files_demo
+
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+
+    const path = "primer_test_output.txt"
+    files.write(path, contents: "first line\nsecond line\n") else
+        console.print("could not write: {error.message}")
+        return
+    end
+    console.print("{files.exists(path)} {files.exists("no_such_file.txt")}")
+    const text = files.read(path) else
+        console.print("could not read: {error.message}")
+        return
+    end
+    console.print("{text.lines()} {text.length()}")
+    const missing = files.read("no_such_folder/no_such_file.txt") else "{error.message}"
+    console.print(missing)
+    files.write("no_such_folder/x.txt", contents: "x") else
+        console.print("{error}")
+        return
+    end
+    console.print("not reached")
+end
