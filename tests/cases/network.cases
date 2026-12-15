@@ -1,0 +1,1543 @@
+=== checker: a connection and tasks
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ together
+  start look(connection)
+ end
+ together
+  start keep(move connection)
+ end
+end
+--- check
+=== checker: a connection and tasks (2)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const listener = try network.listen("localhost", port: 0)
+ together
+  for number in range(1, to: 3)
+   const caller = listener.accept() else
+    break
+   end
+   start look(caller)
+  end
+ end
+end
+--- check
+--- problems
+main.primer:31:15 `caller` was made inside this `together` block, so it could be gone before the task finishes. Give it to the task with `move caller`, or declare `caller` before `together`.
+=== checker: a connection has one owner
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ const other = connection.copy()
+end
+--- check
+--- problems
+main.primer:26:27 A connection cannot be copied. It has one owner: lend it to the functions that use it, or give it away with `move`.
+=== checker: a connection has one owner (2)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const listener = try network.listen("localhost", port: 0)
+ const other = listener.copy()
+end
+--- check
+--- problems
+main.primer:26:25 A listener cannot be copied. It has one owner: lend it to the functions that use it, or give it away with `move`.
+=== checker: a connection has one owner (3)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ keep(connection)
+end
+--- check
+--- problems
+main.primer:26:7 This would give `connection` away. Write `move connection` to hand it over.
+=== checker: a connection has one owner (4)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ keep(move connection)
+ look(connection)
+end
+--- check
+--- problems
+main.primer:27:7 `connection` was given away on line 26, so it can no longer be used here.
+=== checker: a connection has one owner (5)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ const view = connection
+ keep(move view)
+end
+--- check
+--- problems
+main.primer:27:7 `view` is only being read here and still belongs to its owner, so it cannot be given away.
+=== checker: a connection has one owner (6)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ var other = connection
+end
+--- check
+--- problems
+main.primer:26:14 This would give `connection` away. Write `move connection` to hand it over.
+=== checker: a connection is held by a variable or a parameter
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ var all: List<network.Connection> = []
+end
+--- check
+--- problems
+main.primer:24:7 Function `main` declares `uses network` but never needs it.
+=== checker: a connection is held by a variable or a parameter (2)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ var all: Map<Text, network.Listener> = [:]
+end
+--- check
+--- problems
+main.primer:24:7 Function `main` declares `uses network` but never needs it.
+=== checker: a connection is held by a variable or a parameter (3)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ const all = [move connection]
+end
+--- check
+=== checker: a connection is held by a variable or a parameter (4)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ var maybe: network.Connection? = nothing
+end
+--- check
+--- problems
+main.primer:24:7 Function `main` declares `uses network` but never needs it.
+=== checker: a connection is held by a variable or a parameter (5)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const waiting = Channel<network.Connection>(capacity: 1)
+end
+--- check
+--- problems
+main.primer:24:7 Function `main` declares `uses network` but never needs it.
+=== checker: a connection is held by a variable or a parameter (6)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ const other = same(move connection)
+end
+--- check
+--- problems
+main.primer:26:16 `same` is written for any type `T`, and a function like that may copy its values. A connection cannot be copied, so `T` cannot be Connection.
+=== checker: a connection is held by a variable or a parameter (7)
+--- file main.primer
+module main
+import primer.network
+record Session
+ name: Text
+ connection: network.Connection
+end
+--- check
+=== checker: a function type may take a connection, which a function of it is lent for a call
+--- file main.primer
+module main
+import primer.network
+function each(action: function(network.Connection))
+end
+--- check
+=== checker: a connection is not a value to show or compare
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses console, network
+ const connection = try open()
+ console.print("{connection}")
+end
+--- check
+--- problems
+main.primer:26:18 A connection cannot be placed in text.
+=== checker: a connection is not a value to show or compare (2)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const one = try open()
+ const two = try open()
+ if one == two
+ end
+end
+--- check
+--- problems
+main.primer:27:9 Connections cannot be compared with `==`.
+=== checker: a program that is right
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ look(connection)
+ const listener = try network.listen("localhost", port: 0)
+ const port: Integer = listener.port()
+ const caller = try listener.accept()
+ try caller.write("hello".to_bytes())
+ if const reply = try caller.read()
+  try connection.write(reply)
+ end
+ keep(move caller)
+end
+--- check
+=== checker: a scope names hosts
+--- file main.primer
+module main
+import primer.network
+function call(host: Text) returns network.Connection fails NetError
+ uses network to "api.example.com", "*.example.org"
+ return try network.connect(host, port: 443)
+end
+function inside() fails NetError
+ uses network to "*.example.org"
+ const listener = try network.listen("here.example.org", port: 80)
+end
+function both() fails NetError
+ uses network to "api.example.com", "*.example.org", "localhost"
+ const connection = try call("api.example.com")
+ try inside()
+end
+function narrow() fails NetError
+ uses network to "api.example.com"
+ const connection = try call("api.example.com")
+end
+function any() fails NetError
+ uses network
+ try both()
+end
+function scoped() fails NetError
+ uses network to "localhost"
+ try any()
+end
+--- check
+--- problems
+main.primer:12:54 Function `both` declares `network to "localhost"` but never needs it.
+main.primer:18:25 Function `call` uses `network to "*.example.org"`, but function `narrow` may only use `network to "api.example.com"`.
+=== checker: every call can fail
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = network.connect("localhost", port: 80)
+end
+--- check
+--- problems
+main.primer:25:29 `network.connect` can fail with NetError. Handle it with `else`, or pass it on with `try`.
+=== checker: every call can fail (2)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ connection.write("hello".to_bytes())
+end
+--- check
+--- problems
+main.primer:26:13 `write` can fail with NetError. Handle it with `else`, or pass it on with `try`.
+=== checker: every call can fail (3)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const listener = try network.listen("localhost", port: 0)
+ const caller = listener.accept()
+end
+--- check
+--- problems
+main.primer:26:26 `accept` can fail with NetError. Handle it with `else`, or pass it on with `try`.
+=== checker: not inside atomically
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ try atomically
+  const connection = try network.connect("localhost", port: 80)
+ end
+end
+--- check
+--- problems
+main.primer:26:34 `network.connect` uses `network`, which cannot be held back until the block ends, so it cannot be used inside `atomically`.
+=== checker: not inside atomically (2)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ try atomically
+  const data = try connection.read()
+ end
+end
+--- check
+--- problems
+main.primer:27:31 `read` cannot be used inside `atomically`: waiting cannot be held back. Do it before the block.
+=== checker: opening needs the effect and using does not
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses console
+ const connection = try network.connect("localhost", port: 80)
+end
+--- check
+--- problems
+main.primer:24:7 Function `main` declares `uses console` but never needs it.
+main.primer:25:33 `network.connect` uses `network`, but function `main` does not declare it. Add `uses network` under its signature.
+=== checker: opening needs the effect and using does not (2)
+--- file main.primer
+module main
+import primer.network
+function relay(from: network.Connection, to: network.Connection) fails NetError
+ if const data = try from.read()
+  try to.write(data)
+ end
+end
+function wait(listener: network.Listener) returns network.Connection fails NetError
+ return try listener.accept()
+end
+function idle(connection: network.Connection)
+ uses network
+end
+--- check
+--- problems
+main.primer:12:7 Function `idle` declares `uses network` but never needs it.
+=== checker: the module has two functions
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ network.close()
+end
+--- check
+--- problems
+main.primer:24:7 Function `main` declares `uses network` but never needs it.
+main.primer:25:10 Module `network` has no function `close`. It has: bind_udp, connect, listen, trusted_certificates.
+=== checker: the module has two functions (2)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ connection.close()
+end
+--- check
+--- problems
+main.primer:26:13 Connection has no function `close`.
+=== checker: the module has two functions (3)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const listener = try network.listen("localhost", port: 0)
+ const data = try listener.read()
+end
+--- check
+--- problems
+main.primer:26:28 Listener has no function `read`.
+=== checker: the types are written with the module
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ var socket: network.Socket = 1
+end
+--- check
+--- problems
+main.primer:24:7 Function `main` declares `uses network` but never needs it.
+main.primer:25:14 Unknown type `network.Socket`.
+=== checker: the types are written with the module (2)
+--- file main.primer
+module main
+function look(connection: network.Connection)
+end
+--- check
+--- problems
+main.primer:2:27 Unknown type `network.Connection`.
+=== checker: the types are written with the module (3)
+--- file main.primer
+module main
+import primer.network
+record Connection
+ name: Text
+end
+function mine(connection: Connection) returns Text
+ return connection.name.copy()
+end
+function theirs(connection: network.Connection) returns Connection
+ return Connection(name: "mine")
+end
+--- check
+=== checker: what is read and written is bytes
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ try connection.write("text")
+end
+--- check
+--- problems
+main.primer:26:23 `write` expects Bytes for `data`, but this is Text.
+=== checker: what is read and written is bytes (2)
+--- file main.primer
+module main
+import primer.console
+import primer.network
+
+record Page
+    text: Text
+end
+
+function open() returns network.Connection fails NetError
+    uses network
+    return try network.connect("localhost", port: 80)
+end
+
+function keep(move connection: network.Connection)
+end
+
+function look(connection: network.Connection)
+end
+
+function same<T>(move value: T) returns T
+    return value
+end
+function main() fails NetError
+ uses network
+ const connection = try open()
+ const data: Bytes = try connection.read()
+end
+--- check
+--- problems
+main.primer:26:22 `data` is declared as Bytes, but this value is Bytes?.
+=== program: a host with no name
+--- primer run $PRIMER/tests/programs/network.primer name 80
+--- prints
+Cannot connect to : it is not the name of a host
+=== program: a port that is no port
+--- primer run $PRIMER/tests/programs/network.primer port 0
+--- prints
+Cannot connect to localhost: 70000 is not a port (1 to 65535)
+=== program: nobody listens
+--- primer run $PRIMER/tests/programs/network.primer nobody 52787
+--- prints
+Cannot connect to localhost port 52787: Connection refused
+=== program: the example
+--- primer run $PRIMER/examples/network.primer
+--- prints
+the server answered 3 callers
+HELLO!
+FROM!
+PRIMER!
+Cannot connect to localhost port 1: Connection refused
+=== replay: a program that no longer waits (2)
+--- file main.primer
+module caller
+import primer.console
+import primer.environment
+import primer.network
+
+function ask(port: Integer) returns Text fails NetError
+ uses network, console
+ const connection = try network.connect("localhost", port: port)
+ try connection.write("echo one\n".to_bytes())
+ console.print("sent")
+ const answer = (try connection.read()) else "nothing came\n".to_bytes()
+ return answer.to_text() else "?"
+end
+
+function main()
+ uses console, environment, network
+ const port = environment.arguments()[0].to_integer() else 0
+ console.print((ask(port) else error.message).trim())
+end
+--- check
+=== replay: a program that now sends something else (2)
+--- file main.primer
+module caller
+import primer.console
+import primer.environment
+import primer.network
+
+function ask(port: Integer) returns Text fails NetError
+ uses network
+ const connection = try network.connect("localhost", port: port)
+ try connection.write("echo one\n".to_bytes())
+ const answer = (try connection.read()) else "nothing came\n".to_bytes()
+ return answer.to_text() else "?"
+end
+
+function main()
+ uses console, environment, network
+ const port = environment.arguments()[0].to_integer() else 0
+ console.print((ask(port) else error.message).trim())
+end
+--- check
+=== replay: a program that now sends something else (3)
+--- file main.primer
+module caller
+import primer.console
+import primer.environment
+import primer.network
+
+function ask(port: Integer) returns Text fails NetError
+ uses network
+ const connection = try network.connect("localhost", port: port)
+ try connection.write("echo two\n".to_bytes())
+ const answer = (try connection.read()) else "nothing came\n".to_bytes()
+ return answer.to_text() else "?"
+end
+
+function main()
+ uses console, environment, network
+ const port = environment.arguments()[0].to_integer() else 0
+ console.print((ask(port) else error.message).trim())
+end
+--- check
+=== programs: a question and its answer
+--- primer run $PRIMER/tests/programs/network.primer ask ${port}
+--- beside network_peer
+--- prints
+you said hello
+=== programs: nobody listens
+--- primer run $PRIMER/tests/programs/network.primer nobody ${port}
+--- beside network_peer nobody
+--- prints
+Cannot connect to localhost port ${port}: Connection refused
+=== programs: a scope is checked while the program runs
+--- primer run $PRIMER/tests/programs/network.primer scope ${port}
+--- beside network_peer
+--- prints
+you said scoped
+Cannot connect to example.com: it is outside `network to "localhost", "*.example.com"`, which is all this function may use
+Cannot connect to Sub.Example.com: 0 is not a port (1 to 65535)
+=== programs: a scope goes with a call
+--- primer run $PRIMER/tests/programs/network.primer carried ${port}
+--- beside network_peer
+--- prints
+you said carried
+Cannot connect to 127.0.0.1: it is outside `network to "localhost"`, which is all that `local_only` and the functions it calls may use
+listening on localhost: true
+Cannot listen on 127.0.0.1: it is outside `network to "localhost"`, which is all that `local_only` and the functions it calls may use
+you said carried
+=== programs: a connection closes when its owner goes away
+--- primer run $PRIMER/tests/programs/network.primer closes ${port}
+--- beside network_peer
+--- prints
+opened
+after the block: closed
+after another is stored: closed
+the one that is kept: open
+after it was given away: closed
+one that was returned: open
+--- leaves lines.second
+bye
+--- leaves lines.returned
+still here
+=== programs: tasks wait for the network at the same time
+--- primer run $PRIMER/tests/programs/network.primer tasks ${port}
+--- beside network_peer
+--- prints
+1 2 3 4 5 6 7 8
+at the same time
+=== programs: a task that waits for the network can be stopped
+--- primer run $PRIMER/tests/programs/network.primer timeout ${port}
+--- beside network_peer
+--- prints
+gave up
+after the time was up: closed
+=== programs: a connection can be lent to a task
+--- primer run $PRIMER/tests/programs/network.primer lends ${port}
+--- beside network_peer
+--- prints
+one
+two
+=== programs: listening
+--- primer run $PRIMER/tests/programs/network.primer listens ${port}
+--- beside network_peer
+--- prints
+listening on a port that the system chose
+Cannot listen on 127.0.0.1 port ${port}: Address already in use
+Cannot listen on 0.0.0.0: it is outside `network to "localhost", "127.0.0.1"`, which is all this function may use
+Cannot listen on localhost: -1 is not a port (0 to 65535)
+Cannot listen on localhost: 65536 is not a port (0 to 65535)
+nobody called
+=== programs: more than fits in one read or write
+--- primer run $PRIMER/tests/programs/network.primer large ${port}
+--- beside network_peer
+--- prints
+300000 bytes came back, in the other order
+=== programs: the other side hangs up
+--- primer run $PRIMER/tests/programs/network.primer
+--- beside network_peer
+--- arguments
+hangs up
+${port}
+--- prints
+Cannot write to localhost: ${broken pipe, or connection reset by peer}
+=== programs: the example, a server and its callers in one program
+--- primer run $PRIMER/examples/network.primer
+--- prints
+the server answered 3 callers
+HELLO!
+FROM!
+PRIMER!
+Cannot connect to localhost port 1: Connection refused
+=== replay: a question and its answer
+--- primer run --record run.trace $PRIMER/tests/programs/network.primer ask ${port}
+--- beside network_peer
+--- prints
+you said hello
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- has run.trace
+{"primer": "0.1", "trace": 1, "program": "$PRIMER/tests/programs/network.primer", "arguments": ["ask", "${port}"], "sources": {"network.primer": "${hash}"}}
+{"call": "network.connect${again}", "module": "network_program", "line": 31, "args": ["localhost", ${port}], "result": {"connection": 1}}
+{"call": "connection.write", "module": "network_program", "line": 25, "args": [{"connection": 1}, {"bytes": "ZWNobyBoZWxsbwo="}]}
+{"call": "console.print", "module": "network_program", "line": 216, "args": ["you said hello"]}
+{"end": "returned"}
+--- primer replay run.trace
+--- prints
+you said hello
+--- says
+The replay did what was recorded.
+=== replay: waiting is in the recording
+--- primer run --record run.trace $PRIMER/tests/programs/network.primer tasks ${port}
+--- beside network_peer
+--- prints
+1 2 3 4 5 6 7 8
+at the same time
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- has run.trace
+{"call": "connection.read", "module": "network_program", "line": 15, "args": [{"connection": ${a}}], "result": {"again": true}}
+{"call": "connection.read", "module": "network_program", "line": 15, "args": [{"connection": ${b}}], "result": {"again": true}}
+{"call": "connection.read", "module": "network_program", "line": 15, "args": [{"connection": ${c}}], "result": {"again": true}}
+{"call": "connection.read", "module": "network_program", "line": 15, "args": [{"connection": ${d}}], "result": {"again": true}}
+{"call": "connection.read", "module": "network_program", "line": 15, "args": [{"connection": ${e}}], "result": {"again": true}}
+{"call": "connection.read", "module": "network_program", "line": 15, "args": [{"connection": ${f}}], "result": {"again": true}}
+{"call": "connection.read", "module": "network_program", "line": 15, "args": [{"connection": ${g}}], "result": {"again": true}}
+{"call": "connection.read", "module": "network_program", "line": 15, "args": [{"connection": ${h}}], "result": {"again": true}}
+{"call": "connection.read, again", "module": "network_program", "line": 15, "args": [{"connection": ${i}}], "result": {"bytes": "${first}"}}
+--- primer replay run.trace
+--- prints
+1 2 3 4 5 6 7 8
+at the same time
+--- says
+The replay did what was recorded.
+=== replay: a failure is replayed
+--- primer run --record run.trace $PRIMER/tests/programs/network.primer nobody ${port}
+--- beside network_peer nobody
+--- prints
+Cannot connect to localhost port ${port}: Connection refused
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+Cannot connect to localhost port ${port}: Connection refused
+--- says
+The replay did what was recorded.
+=== replay: a scope is replayed and no name is looked up
+--- primer run --record run.trace $PRIMER/tests/programs/network.primer scope ${port}
+--- beside network_peer
+--- prints
+you said scoped
+Cannot connect to example.com: it is outside `network to "localhost", "*.example.com"`, which is all this function may use
+Cannot connect to Sub.Example.com: 0 is not a port (1 to 65535)
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+you said scoped
+Cannot connect to example.com: it is outside `network to "localhost", "*.example.com"`, which is all this function may use
+Cannot connect to Sub.Example.com: 0 is not a port (1 to 65535)
+--- says
+The replay did what was recorded.
+=== replay: a scope that goes with a call is replayed
+--- primer run --record run.trace $PRIMER/tests/programs/network.primer carried ${port}
+--- beside network_peer
+--- prints
+you said carried
+Cannot connect to 127.0.0.1: it is outside `network to "localhost"`, which is all that `local_only` and the functions it calls may use
+listening on localhost: true
+Cannot listen on 127.0.0.1: it is outside `network to "localhost"`, which is all that `local_only` and the functions it calls may use
+you said carried
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+you said carried
+Cannot connect to 127.0.0.1: it is outside `network to "localhost"`, which is all that `local_only` and the functions it calls may use
+listening on localhost: true
+Cannot listen on 127.0.0.1: it is outside `network to "localhost"`, which is all that `local_only` and the functions it calls may use
+you said carried
+--- says
+The replay did what was recorded.
+=== replay: connections that close
+--- primer run --record run.trace $PRIMER/tests/programs/network.primer closes ${port}
+--- beside network_peer
+--- prints
+opened
+after the block: closed
+after another is stored: closed
+the one that is kept: open
+after it was given away: closed
+one that was returned: open
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+opened
+after the block: closed
+after another is stored: closed
+the one that is kept: open
+after it was given away: closed
+one that was returned: open
+--- says
+The replay did what was recorded.
+=== replay: a time limit and the network together
+--- primer run --record run.trace $PRIMER/tests/programs/network.primer timeout ${port}
+--- beside network_peer
+--- prints
+gave up
+after the time was up: closed
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+gave up
+after the time was up: closed
+--- says
+The replay did what was recorded.
+=== replay: a connection lent to a task
+--- primer run --record run.trace $PRIMER/tests/programs/network.primer lends ${port}
+--- beside network_peer
+--- prints
+one
+two
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+one
+two
+--- says
+The replay did what was recorded.
+=== replay: listening
+--- primer run --record run.trace $PRIMER/tests/programs/network.primer listens ${port}
+--- beside network_peer
+--- prints
+listening on a port that the system chose
+Cannot listen on 127.0.0.1 port ${port}: Address already in use
+Cannot listen on 0.0.0.0: it is outside `network to "localhost", "127.0.0.1"`, which is all this function may use
+Cannot listen on localhost: -1 is not a port (0 to 65535)
+Cannot listen on localhost: 65536 is not a port (0 to 65535)
+nobody called
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- has run.trace
+{"call": "network.listen", "module": "network_program", "line": 143, "args": ["localhost", 0], "result": {"listener": 1, "port": ${chosen}}}
+--- primer replay run.trace
+--- prints
+listening on a port that the system chose
+Cannot listen on 127.0.0.1 port ${port}: Address already in use
+Cannot listen on 0.0.0.0: it is outside `network to "localhost", "127.0.0.1"`, which is all this function may use
+Cannot listen on localhost: -1 is not a port (0 to 65535)
+Cannot listen on localhost: 65536 is not a port (0 to 65535)
+nobody called
+--- says
+The replay did what was recorded.
+=== replay: more than fits in one read or write
+--- primer run --record run.trace $PRIMER/tests/programs/network.primer large ${port}
+--- beside network_peer
+--- prints
+300000 bytes came back, in the other order
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+300000 bytes came back, in the other order
+--- says
+The replay did what was recorded.
+=== replay: the example
+--- primer run --record run.trace $PRIMER/examples/network.primer
+--- prints
+the server answered 3 callers
+HELLO!
+FROM!
+PRIMER!
+Cannot connect to localhost port 1: Connection refused
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+the server answered 3 callers
+HELLO!
+FROM!
+PRIMER!
+Cannot connect to localhost port 1: Connection refused
+--- says
+The replay did what was recorded.
+=== replay: a program that now sends something else
+--- file caller.primer
+module caller
+import primer.console
+import primer.environment
+import primer.network
+
+function ask(port: Integer) returns Text fails NetError
+ uses network
+ const connection = try network.connect("localhost", port: port)
+ try connection.write("echo one\n".to_bytes())
+ const answer = (try connection.read()) else "nothing came\n".to_bytes()
+ return answer.to_text() else "?"
+end
+
+function main()
+ uses console, environment, network
+ const port = environment.arguments()[0].to_integer() else 0
+ console.print((ask(port) else error.message).trim())
+end
+--- primer run --record run.trace caller.primer ${port}
+--- beside network_peer
+--- prints
+you said one
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+you said one
+--- says
+The replay did what was recorded.
+--- file caller.primer
+module caller
+import primer.console
+import primer.environment
+import primer.network
+
+function ask(port: Integer) returns Text fails NetError
+ uses network
+ const connection = try network.connect("localhost", port: port)
+ try connection.write("echo two\n".to_bytes())
+ const answer = (try connection.read()) else "nothing came\n".to_bytes()
+ return answer.to_text() else "?"
+end
+
+function main()
+ uses console, environment, network
+ const port = environment.arguments()[0].to_integer() else 0
+ console.print((ask(port) else error.message).trim())
+end
+--- primer replay run.trace
+--- says
+Changed since the recording: caller.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      write([101, 99, 104, 111, 32, 116, 119, 111, 10]) on connection 1   (line 9 of caller)
+    recorded: write([101, 99, 104, 111, 32, 111, 110, 101, 10]) on connection 1   (line 9 of caller)
+--- status 3
+=== replay: a program that no longer waits
+--- file caller.primer
+module caller
+import primer.console
+import primer.environment
+import primer.network
+
+function ask(port: Integer) returns Text fails NetError
+ uses network
+ const connection = try network.connect("localhost", port: port)
+ try connection.write("echo one\n".to_bytes())
+ const answer = (try connection.read()) else "nothing came\n".to_bytes()
+ return answer.to_text() else "?"
+end
+
+function main()
+ uses console, environment, network
+ const port = environment.arguments()[0].to_integer() else 0
+ console.print((ask(port) else error.message).trim())
+end
+--- primer run --record run.trace caller.primer ${port}
+--- beside network_peer
+--- prints
+you said one
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- file caller.primer
+module caller
+import primer.console
+import primer.environment
+import primer.network
+
+function ask(port: Integer) returns Text fails NetError
+ uses network, console
+ const connection = try network.connect("localhost", port: port)
+ try connection.write("echo one\n".to_bytes())
+ console.print("sent")
+ const answer = (try connection.read()) else "nothing came\n".to_bytes()
+ return answer.to_text() else "?"
+end
+
+function main()
+ uses console, environment, network
+ const port = environment.arguments()[0].to_integer() else 0
+ console.print((ask(port) else error.message).trim())
+end
+--- primer replay run.trace
+--- says
+Changed since the recording: caller.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      console.print("sent")   (line 10 of caller)
+    recorded: read() on connection 1   (line 10 of caller)
+--- status 3
+=== replay: a recording that was cut short while the program waited for an answer
+--- file caller.primer
+module caller
+import primer.console
+import primer.environment
+import primer.network
+
+function ask(port: Integer) returns Text fails NetError
+ uses network
+ const connection = try network.connect("localhost", port: port)
+ try connection.write("slow one\n".to_bytes())
+ const answer = (try connection.read()) else "nothing came\n".to_bytes()
+ return answer.to_text() else "?"
+end
+
+function main()
+ uses console, environment, network
+ const port = environment.arguments()[0].to_integer() else 0
+ console.print((ask(port) else error.message).trim())
+end
+--- file cut.sh
+awk '{ print } /"connection.read"/ { exit }' run.trace > cut.trace
+--- primer run --record run.trace caller.primer ${port}
+--- beside network_peer
+--- prints
+one
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- start /bin/sh cut.sh
+--- primer replay cut.trace
+--- says
+The recording ends here: the recorded run was stopped before it finished.

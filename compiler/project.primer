@@ -1,0 +1,278 @@
+// Reads a program's main file and every module it imports, and checks them together.
+module project
+
+import primer.files
+import checker
+import library
+import parser
+import tree
+
+public record Source
+    path: Text
+    text: Text  // the file as it was read
+    program: tree.Program
+end
+
+// A problem, together with the file it is in.
+public record FileProblem
+    path: Text
+    message: Text
+    line: Integer
+    column: Integer
+end
+
+public function folder_of(path: Text) returns Text
+    const parts = path.split("/")
+    if parts.length() == 1
+        return "."
+    end
+    return parts.slice(0, length: parts.length() - 1).join("/")
+end
+
+// The package that a file belongs to, going by its path alone: `colors` for
+// `packages/colors/palette.primer`. Empty text for any other path.
+function owner_of(path: Text) returns Text
+    example owner_of("paint/packages/colors/palette.primer") == "colors"
+    example owner_of("packages/colors/palette.primer") == "colors"
+    example owner_of("colors/palette.primer") == ""
+    example owner_of("packages/My Colors/palette.primer") == ""
+
+    const parts = path.split("/")
+    if parts.length() < 3 or parts[parts.length() - 3] != "packages"
+        return ""
+    end
+    const name = parts[parts.length() - 2].copy()
+    for position, code in name.to_bytes()
+        const letter = code >= 97 and code <= 122
+        const other = (code >= 48 and code <= 57) or code == 95
+        if not letter and (position == 0 or not other)
+            return ""
+        end
+    end
+    return name
+end
+
+// The folder of the program that a file belongs to, going by its path alone: the folder the file is in,
+// or for a file of a package the folder that `packages` is in.
+function home_of(path: Text) returns Text
+    example home_of("paint/main.primer") == "paint"
+    example home_of("paint/packages/colors/palette.primer") == "paint"
+    example home_of("packages/colors/palette.primer") == "."
+
+    if owner_of(path).is_empty()
+        return folder_of(path)
+    end
+    const parts = path.split("/")
+    if parts.length() == 3
+        return "."
+    end
+    return parts.slice(0, length: parts.length() - 3).join("/")
+end
+
+// Whether a file is a module of a package that a program fetched: it is in `packages/NAME`, and
+// beside `packages` there is the `primer.lock` that `primer add` and `primer get` write.
+function is_fetched(path: Text) returns Boolean
+    uses files
+    return not owner_of(path).is_empty() and files.exists("{home_of(path)}/primer.lock")
+end
+
+// The folder that the modules and the packages of a file's program are in.
+public function program_folder(path: Text) returns Text
+    uses files
+    if is_fetched(path)
+        return home_of(path)
+    end
+    return folder_of(path)
+end
+
+// The package that a file is a module of, or empty text.
+public function package_of(path: Text) returns Text
+    uses files
+    if is_fetched(path)
+        return owner_of(path)
+    end
+    return ""
+end
+
+public function file_name(path: Text) returns Text
+    const parts = path.split("/")
+    return parts[parts.length() - 1].copy()
+end
+
+public function is_loaded(sources: List<Source>, name: Text) returns Boolean
+    for source in sources
+        if source.program.name == name
+            return true
+        end
+    end
+    return false
+end
+
+// Reads one file, then the modules it imports.
+//
+// A module of the program itself (`import stock`) is a file in `folder`. A standard module that is
+// written in Primer (`import primer.encoding`) is a file in `library_folder`, and is known to the
+// compiler by its whole name, `primer.encoding`, so that a program may have an `encoding` of its own.
+//
+// A module of a package (`import colors.palette`) is a file in the folder of that package, which is
+// `packages/colors` in `folder`, and is known by its whole name too, `colors.palette`. What such a
+// module imports with one name (`import shades`) is another module of its own package, so it is read
+// as `colors.shades`.
+//
+// The file that is checked or run can itself be a module of a package that was fetched
+// (`packages/colors/palette.primer`, see `is_fetched`): then it is read as it is when a program
+// imports it.
+//
+// `expected` is the module name the file must declare, or empty text for the main file. `standard`
+// is true for a file of the library. `owner` is the package the file belongs to, or empty text.
+public function load(change sources: List<Source>, change problems: List<FileProblem>, folder: Text, library_folder: Text, path: Text, expected: Text, standard: Boolean, owner: Text) returns Boolean
+    uses files
+    return load_open(change sources, problems: change problems, folder: folder, library_folder: library_folder, path: path, expected: expected, standard: standard, owner: owner, open: [:])
+end
+
+// The most bytes a file of a program can have.
+function most_source() returns Integer
+    return 16777216
+end
+
+// The same, for an editor: `open` holds the files that are open in it, a path -> the text as it is
+// there now, which is read in place of the file.
+public function load_open(change sources: List<Source>, change problems: List<FileProblem>, folder: Text, library_folder: Text, path: Text, expected: Text, standard: Boolean, owner: Text, open: Map<Text, Text>) returns Boolean
+    uses files
+
+    var text = ""
+    if const shown = open.get(path)
+        text = shown.copy()
+    else
+        // What is read is a file someone else may have put there: something that is not a file could be
+        // read without end, or never answer.
+        const size = files.size(path) else -1
+        if files.exists(path) and not files.is_file(path) and not files.is_folder(path)
+            problems.add(FileProblem(path: path.copy(), message: "Cannot open this file: it is not a file.", line: 0, column: 0))
+            return false
+        else if size > most_source()
+            problems.add(FileProblem(path: path.copy(), message: "Cannot open this file: it is {size} bytes long, and a file of a program may be at most {most_source()}.", line: 0, column: 0))
+            return false
+        end
+        text = files.read(path) else
+            const said = error.message.split(": ")  // "Cannot read notes.primer: No such file or directory"
+            problems.add(FileProblem(path: path.copy(), message: "Cannot open this file: {said[said.length() - 1]}.", line: 0, column: 0))
+            return false
+        end
+    end
+    var program = parser.parse(text) else
+        problems.add(FileProblem(path: path.copy(), message: error.message, line: error.line, column: error.column))
+        return false
+    end
+    if not expected.is_empty() and program.name != expected
+        problems.add(FileProblem(path: path.copy(), message: "This file is named `{expected}.primer`, so it must begin with `module {expected}`.", line: program.line, column: program.column))
+        return false
+    end
+    var is_runtime = expected.is_empty() and program.name == "kernel" and path.ends_with("compiler/kernel.primer")  // what every kernel has, checked on its own
+    if expected.is_empty() and program.name == "linux" and path.ends_with("compiler/linux.primer")                  // what a program built for Linux has
+        is_runtime = true
+    end
+    if expected.is_empty() and program.name == "macos" and path.ends_with("compiler/macos.primer")  // and one built for macOS
+        is_runtime = true
+    end
+    if standard or is_runtime  // the runtime itself is checked or tested as the module it is with a program
+        program.name = "primer.{program.name}"
+    else if not owner.is_empty()
+        program.name = "{owner}.{program.name}"
+    end
+    // `stock` for a module of the program, `primer.encoding` for one of the library, `colors.palette`
+    // for one of a package
+    var wanted: List<Text> = []
+    var position = 0
+    while position < program.imports.length()
+        const parts = program.imports[position].path.copy()
+        if parts.length() == 1 and not standard and owner.is_empty()
+            wanted.add(parts[0].copy())
+        else if parts.length() == 1 and not standard
+            program.imports[position].path = [owner.copy(), parts[0].copy()]
+            wanted.add("{owner}.{parts[0]}")
+        else if parts.length() == 2 and parts[0] == "primer" and not library.module_names().contains(parts[1])
+            wanted.add(parts.join("."))
+        else if parts.length() == 2 and parts[0] != "primer" and not standard
+            wanted.add(parts.join("."))
+        end
+        position = position + 1
+    end
+    sources.add(Source(path: path.copy(), text: move text, program: move program))
+    for name in wanted
+        if is_loaded(sources, name: name)
+            continue
+        end
+        var candidate = "{folder}/{name}.primer"
+        var declared = name.copy()
+        var belongs = ""  // the package it is a module of
+        const in_library = name.starts_with("primer.")
+        if in_library
+            declared = name.slice(7, length: name.length() - 7)
+            candidate = "{library_folder}/{declared}.primer"
+            if name == "primer.kernel"  // what every kernel has, in compiler/
+                candidate = compiler_file(library_folder, name: "kernel.primer")
+            end
+        else if const dot = name.index_of(".")
+            belongs = name.slice(0, length: dot)
+            declared = name.slice(dot + 1, length: name.length() - dot - 1)
+            candidate = "{folder}/packages/{belongs}/{declared}.primer"
+        end
+        if not belongs.is_empty() and files.is_link(candidate)
+            // What `primer add` showed of the package was read from the package's own files. A link could
+            // lead to any file of the machine, and a mistake found in it would show a line of it.
+            problems.add(FileProblem(path: candidate.copy(), message: "This file is a link. A module of a package is a file of the package itself, and no link is followed to read one.", line: 0, column: 0))
+            continue
+        end
+        if open.has(candidate) or files.exists(candidate)
+            const loaded = load_open(change sources, problems: change problems, folder: folder, library_folder: library_folder, path: candidate, expected: declared, standard: in_library, owner: belongs, open: open)
+            if not loaded
+                continue
+            end
+        end
+    end
+    return true
+end
+
+// Where a file of the compiler is, such as the kernel (`kernel.primer`): in `compiler/` beside the library
+// folder. Worked out from the text of the path, and not with `..`, which goes up from where a link leads.
+public function compiler_file(library_folder: Text, name: Text) returns Text
+    example compiler_file("/home/me/.primer/current/library", name: "kernel.primer") == "/home/me/.primer/current/compiler/kernel.primer"
+    example compiler_file("library", name: "linux.primer") == "compiler/linux.primer"
+
+    if library_folder == "library"
+        return "compiler/{name}"
+    else if library_folder.ends_with("/library")
+        return "{library_folder.slice(0, length: library_folder.length() - 8)}/compiler/{name}"
+    end
+    return "{library_folder}/../compiler/{name}"
+end
+
+// Loads and checks the program whose main file is at `main_path`. Returns every problem found. What a
+// reader should notice, even though the program is allowed, is added to `warnings`.
+function check(main_path: Text, library_folder: Text, change warnings: List<FileProblem>) returns List<FileProblem>
+    uses files
+
+    var sources: List<Source> = []
+    var problems: List<FileProblem> = []
+    const loaded = load(change sources, problems: change problems, folder: program_folder(main_path), library_folder: library_folder, path: main_path, expected: "", standard: false, owner: package_of(main_path))
+    if not loaded or not problems.is_empty()
+        return problems  // a file could not be read, so later errors would mislead
+    end
+    var programs: List<tree.Program> = []
+    for source in sources
+        programs.add(source.program.copy())
+    end
+    const checked = checker.check(programs)
+    var index = 0
+    for source in sources
+        for problem in checked.problems[index]
+            problems.add(FileProblem(path: source.path.copy(), message: problem.message.copy(), line: problem.line, column: problem.column))
+        end
+        for warning in checked.warnings[index]
+            warnings.add(FileProblem(path: source.path.copy(), message: warning.message.copy(), line: warning.line, column: warning.column))
+        end
+        index = index + 1
+    end
+    return problems
+end

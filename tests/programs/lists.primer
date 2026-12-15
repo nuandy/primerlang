@@ -1,0 +1,53 @@
+// Lists: building, changing, slicing and comparing them.
+module lists
+
+import primer.console
+
+function sum(numbers: List<Integer>) returns Integer
+    var total = 0
+    for number in numbers
+        total = total + number
+    end
+    return total
+end
+
+function longest(words: List<Text>) returns Text
+    var best = ""
+    for word in words
+        if word.length() > best.length()
+            best = word.copy()
+        end
+    end
+    return best
+end
+
+function main()
+    uses console
+
+    var numbers = [5, 3, 8]
+    numbers.add(13)
+    numbers[1] = 4
+    numbers.remove_at(0)
+    console.print("{numbers} {numbers.length()} {sum(numbers)} {numbers.contains(8)} {numbers.contains(5)}")
+    console.print("{numbers.first() else -1} {numbers.last() else -1} {numbers.slice(1, length: 2)}")
+    const nobody: List<Integer> = []
+    const none: List<Text> = []
+    console.print("{nobody} {nobody.is_empty()} {nobody.first() else -1} {none.last() else "nothing here"}")
+    var words = ["pear", "fig"]
+    words.add("banana")
+    words[0] = "apple"
+    words.remove_at(1)
+    console.print("{words} {longest(words)} {words.first() else "none"} {words.contains("banana")}")
+    var grid: List<List<Integer>> = []
+    for row in range(1, to: 3)
+        var cells: List<Integer> = []
+        for column in range(1, to: row)
+            cells.add(row * column)
+        end
+        grid.add(move cells)
+    end
+    grid[2][0] = 99
+    const saved = grid.copy()
+    grid[0].add(7)
+    console.print("{grid} {saved} {grid == saved} {saved == saved.copy()} {[1, 2] == [1, 2]} {[true, false]}")
+end

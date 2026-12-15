@@ -1,0 +1,267 @@
+=== gzip: the examples of the module
+--- primer test $PRIMER/library/gzip.primer
+--- prints
+11 example(s) passed, 0 failed.
+=== tar: the examples of the module
+--- primer test $PRIMER/library/tar.primer
+--- prints
+14 example(s) passed, 0 failed.
+=== gzip: unpacks what another program packed, in each of the three ways bytes are packed
+--- bytes own-codes.gz
+1f8b0800000000000203ed8e3b12c2400c437b4e217a26c3ff3354dc80820b988db35948d6613f84707a1c4ace40658f3492de39b896035c04a1216f3359465f4b6474416ca03622d2a01225a49a0724c9a62e704295bd494ebccaea05a6722ca95cc36342633203f9522f4ae1087e72187e52869a26c2a56272fe83fc805c6ac6233b73c73548ef51c90bb7dc7611a2b9715af9de8356d919e68be56abdd9eef60724e58fc7d1f7204bce7f37bfdf74f201c37a3d5ff0010000
+--- bytes fixed-codes.gz
+1f8b0800000000000203cb48cdc9c957c8402701e3513d8d17000000
+--- bytes as-they-are.gz
+1f8b0800000000000403015a00a5ff2972bb09529be4327bc4125ba4ed3b84cd1b64adf6448dd6246db6044d96df2d76bf0d569fe8367fc8165fa8f13f88d11f68b1fa4891da2871ba08519ae3317ac3115aa3ec3a83cc1a63acf5438cd5236cb5034c95de2c75be0c97a5aa835a000000
+--- bytes damaged.gz
+1f8b0800000000000203ed8e3b12c2400c437b4e217a26c3ff3354dc808200988db35948d6613f84707a1c4ace40658f3492de39b896035c04a1216f3359465f4b6474416ca03622d2a01225a49a0724c9a62e704295bd494ebccaea05a6722ca95cc36342633203f9522f4ae1087e72187e52869a26c2a56272fe83fc805c6ac6233b73c73548ef51c90bb7dc7611a2b9715af9de8356d919e68be56abdd9eef60724e58fc7d1f7204bce7f37bfdf74f201c37a3d5ff0010000
+--- bytes wrong-sum.gz
+1f8b0800000000000203ed8e3b12c2400c437b4e217a26c3ff3354dc80820b988db35948d6613f84707a1c4ace40658f3492de39b896035c04a1216f3359465f4b6474416ca03622d2a01225a49a0724c9a62e704295bd494ebccaea05a6722ca95cc36342633203f9522f4ae1087e72187e52869a26c2a56272fe83fc805c6ac6233b73c73548ef51c90bb7dc7611a2b9715af9de8356d919e68be56abdd9eef60724e58fc7d1f7204bce7f37bfdf74f201007a3d5ff0010000
+--- bytes cut.gz
+1f8b0800000000000203ed8e3b12c2400c437b4e217a26c3ff3354dc80820b988db35948d6613f84707a1c4ace40658f3492de39b896035c04a1216f3359465f4b6474416ca03622d2a01225a49a0724c9a62e704295bd494ebccaea05a6722ca95cc363
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.gzip
+
+function show(name: Text, limit: Integer)
+    uses console, files
+    const data = files.read_bytes(name) else return
+    const out = gzip.unpack(data, limit: limit) else
+        console.print("{name}: {error.message}")
+        return
+    end
+    const text = out.to_text() else "{out.length()} bytes that are not text, the last {out[out.length() - 1]}"
+    console.print("{name}: {text.lines().last() else ""}")
+end
+
+function main()
+    uses console, files
+    show("own-codes.gz", limit: 496)
+    show("fixed-codes.gz", limit: 1000)
+    show("as-they-are.gz", limit: 1000)
+    show("own-codes.gz", limit: 495)
+    show("damaged.gz", limit: 1000)
+    show("wrong-sum.gz", limit: 1000)
+    show("cut.gz", limit: 1000)
+    show("main.primer", limit: 1000)
+    var twice = files.read_bytes("own-codes.gz") else []
+    twice.add_all(files.read_bytes("own-codes.gz") else [])
+    console.print("{(gzip.unpack(twice, limit: 1000) else []).length()}")
+end
+--- run
+--- prints
+own-codes.gz: The quick brown fox jumps over the lazy dog, 0123456789 times; then again and again!
+fixed-codes.gz: hello hello hello hello
+as-they-are.gz: 90 bytes that are not text, the last 12
+own-codes.gz: The packed bytes unpack to more than 495 bytes, which is the most that is taken
+damaged.gz: The packed bytes give more lengths than they have codes
+wrong-sum.gz: The bytes are not the ones that were packed: their sum is different
+cut.gz: The packed bytes end before what they hold does
+main.primer: These bytes are not packed with gzip: they do not begin as it does
+992
+=== gzip: what it packs, the gzip program unpacks
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.gzip
+
+function main()
+    uses console, files
+    var text = ""
+    for one in range(1, to: 400)
+        text = text + "line {one} of a file that says much the same on every line\n"
+    end
+    const packed = gzip.pack(text.to_bytes())
+    files.write_bytes("made.gz", contents: packed) else return
+    files.write_bytes("empty.gz", contents: gzip.pack([])) else return
+    console.print("{text.length()} bytes packed into fewer than a fifth: {packed.length() * 5 < text.length()}")
+    console.print("the same again: {gzip.pack(text.to_bytes()) == packed}")
+    console.print("and back: {(gzip.unpack(packed, limit: text.length()) else []) == text.to_bytes()}")
+end
+--- file look.sh
+gzip -d -c made.gz | tail -n 1
+gzip -d -c made.gz | wc -l | tr -d ' '
+gzip -d -c empty.gz | wc -c | tr -d ' '
+--- run
+--- prints
+22692 bytes packed into fewer than a fifth: true
+the same again: true
+and back: true
+--- start /bin/sh look.sh
+--- prints
+line 400 of a file that says much the same on every line
+400
+0
+=== tar: reads what the tar program wrote
+--- file notes/a.txt
+hello
+--- file notes/deep/b.txt
+further down
+--- folder notes/empty
+--- file make.sh
+chmod 755 notes notes/deep notes/empty
+chmod 644 notes/deep/b.txt
+chmod 600 notes/a.txt
+ln -s deep/b.txt notes/link
+long=a-folder-with-a-long-name/a-folder-with-a-long-name/a-folder-with-a-long-name/a-folder-with-a-long-name
+mkdir -p notes/$long/$long
+echo far > notes/$long/$long/far.txt
+chmod -R go-w notes
+tar -cf plain.tar notes
+tar --format=pax -cf pax.tar notes
+tar -czf packed.tar.gz notes
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.gzip
+import primer.tar
+
+function show(name: Text)
+    uses console, files
+    var data = files.read_bytes(name) else return
+    if name.ends_with(".gz")
+        data = gzip.unpack(data, limit: 1000000) else return
+    end
+    const entries = tar.read(data) else
+        console.print("{name}: {error.message}")
+        return
+    end
+    var lines: List<Text> = []
+    for entry in entries
+        var path = entry.path.copy()
+        if path.length() > 40
+            path = "{path.slice(0, length: 18)}...{path.slice(path.length() - 8, length: 8)} ({path.length()})"
+        end
+        if entry.kind == "file"
+            lines.add("{path}: {entry.contents.length()} bytes, mode {entry.mode}")
+        else if entry.kind == "link"
+            lines.add("{path}: leads to {entry.target}")
+        else
+            lines.add("{path}: a {entry.kind}")
+        end
+    end
+    console.print("{name}\n  {lines.sort().join("\n  ")}")
+end
+
+function main()
+    uses console, files
+    show("plain.tar")
+    show("pax.tar")
+    show("packed.tar.gz")
+    show("main.primer")
+end
+--- start /bin/sh make.sh
+--- run
+--- prints
+plain.tar
+  notes/a-folder-wit.../far.txt (221): 4 bytes, mode 420
+  notes/a-folder-wit...ong-name (109): a folder
+  notes/a-folder-wit...ong-name (135): a folder
+  notes/a-folder-wit...ong-name (161): a folder
+  notes/a-folder-wit...ong-name (187): a folder
+  notes/a-folder-wit...ong-name (213): a folder
+  notes/a-folder-wit...ong-name (57): a folder
+  notes/a-folder-wit...ong-name (83): a folder
+  notes/a-folder-with-a-long-name: a folder
+  notes/a.txt: 6 bytes, mode 384
+  notes/deep/b.txt: 13 bytes, mode 420
+  notes/deep: a folder
+  notes/empty: a folder
+  notes/link: leads to deep/b.txt
+  notes: a folder
+pax.tar
+  notes/a-folder-wit.../far.txt (221): 4 bytes, mode 420
+  notes/a-folder-wit...ong-name (109): a folder
+  notes/a-folder-wit...ong-name (135): a folder
+  notes/a-folder-wit...ong-name (161): a folder
+  notes/a-folder-wit...ong-name (187): a folder
+  notes/a-folder-wit...ong-name (213): a folder
+  notes/a-folder-wit...ong-name (57): a folder
+  notes/a-folder-wit...ong-name (83): a folder
+  notes/a-folder-with-a-long-name: a folder
+  notes/a.txt: 6 bytes, mode 384
+  notes/deep/b.txt: 13 bytes, mode 420
+  notes/deep: a folder
+  notes/empty: a folder
+  notes/link: leads to deep/b.txt
+  notes: a folder
+packed.tar.gz
+  notes/a-folder-wit.../far.txt (221): 4 bytes, mode 420
+  notes/a-folder-wit...ong-name (109): a folder
+  notes/a-folder-wit...ong-name (135): a folder
+  notes/a-folder-wit...ong-name (161): a folder
+  notes/a-folder-wit...ong-name (187): a folder
+  notes/a-folder-wit...ong-name (213): a folder
+  notes/a-folder-wit...ong-name (57): a folder
+  notes/a-folder-wit...ong-name (83): a folder
+  notes/a-folder-with-a-long-name: a folder
+  notes/a.txt: 6 bytes, mode 384
+  notes/deep/b.txt: 13 bytes, mode 420
+  notes/deep: a folder
+  notes/empty: a folder
+  notes/link: leads to deep/b.txt
+  notes: a folder
+main.primer: These bytes are not a tar archive, or it is damaged: an entry's sum is wrong
+=== tar: what it writes, the tar program unpacks
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.gzip
+import primer.tar
+
+function main()
+    uses console, files
+    var entries = [tar.folder("made"), tar.file("made/a.txt", contents: "hello\n".to_bytes())]
+    entries.add(tar.Entry(path: "made/link", kind: "link", contents: [], target: "a.txt", mode: 511))
+    var long = "made"
+    for one in range(1, to: 8)
+        long = "{long}/a-folder-with-a-name"
+    end
+    entries.add(tar.file("{long}/far.txt", contents: "far down\n".to_bytes()))
+    const packed = tar.write(entries) else
+        console.print(error.message)
+        return
+    end
+    files.write_bytes("made.tar.gz", contents: gzip.pack(packed)) else return
+    console.print("{packed.length()} bytes, the same again: {(tar.write(entries) else []) == packed}")
+    console.print("and back: {(tar.read(packed) else []) == entries}")
+    for path in ["made/a.txt", "./made/a.txt", "/made/a.txt", "made/../../a.txt", "..", ""]
+        console.print("{tar.stays_inside(path)} for \"{path}\"")
+    end
+    for entry in [tar.file("{long}/{long}/far.txt", contents: []), tar.file("a-name-that-is-very-long-indeed-and-has-no-folder-in-it-at-all-so-it-cannot-be-split-anywhere-to-fit.txt", contents: []), tar.Entry(path: "pipe", kind: "other", contents: [], target: "", mode: 420)]
+        const refused = tar.write([entry.copy()]) else error.message.to_bytes()
+        console.print((refused.to_text() else "?").slice(0, length: 30) + " ... " + ((refused.to_text() else "?").split(": ").last() else ""))
+    end
+end
+--- file look.sh
+tar -xzf made.tar.gz
+cat made/a.txt
+readlink made/link
+cat made/a-folder-with-a-name/a-folder-with-a-name/a-folder-with-a-name/a-folder-with-a-name/a-folder-with-a-name/a-folder-with-a-name/a-folder-with-a-name/a-folder-with-a-name/far.txt
+--- run
+--- prints
+4096 bytes, the same again: true
+and back: true
+true for "made/a.txt"
+true for "./made/a.txt"
+false for "/made/a.txt"
+false for "made/../../a.txt"
+false for ".."
+false for ""
+made/a-folder-with-a-name/a-fo ... its path is longer than 255 bytes
+a-name-that-is-very-long-indee ... its name is longer than 100 bytes
+pipe cannot be written to an a ... an entry is a file, a folder or a link, and this is other
+--- start /bin/sh look.sh
+--- prints
+hello
+a.txt
+far down

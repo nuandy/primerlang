@@ -1,0 +1,65 @@
+// Operations on the bits of an Integer and a Byte. The argument says which way of stopping to try.
+module bits
+
+import primer.console
+import primer.environment
+
+// The 32-bit FNV-1a hash of some bytes, kept inside 32 bits by hand.
+function fnv(data: Bytes) returns Integer
+    var hash = 0x811C9DC5
+    for byte in data
+        hash = hash.bit_xor(byte.to_integer())
+        hash = (hash * 0x01000193).bit_and(0xFFFFFFFF)
+    end
+    return hash
+end
+
+// A whole number from four bytes, the highest first.
+function from_bytes(data: Bytes) returns Integer
+    var number = 0
+    for byte in data
+        number = number.shifted_left(8).bit_or(byte.to_integer())
+    end
+    return number
+end
+
+function main()
+    uses console, environment
+
+    const which = environment.arguments().at(0) else "none"
+    const most = 9223372036854775807
+    const flags = 0b1100
+    console.print("{flags.bit_and(0b1010)} {flags.bit_or(0b1010)} {flags.bit_xor(0b1010)} {flags.bit_not()} {0.bit_not()}")
+    console.print("{(-1).bit_and(0xFF)} {(-256).bit_or(0x0F)} {(-1).bit_xor(-1)} {most.bit_and(-most)} {(-most).bit_not()}")
+    console.print("{1.shifted_left(10)} {(-1).shifted_left(3)} {1.shifted_left(62)} {(-1).shifted_left(62)} {0.shifted_left(63)}")
+    console.print("{1024.shifted_right(3)} {(-9).shifted_right(1)} {(-1).shifted_right(63)} {most.shifted_right(62)} {5.shifted_right(0)}")
+    var shifted: List<Integer> = []
+    for by in [0, 1, 7, 31, 32, 61, 63]
+        shifted.add((-most).shifted_right(by))
+        shifted.add(most.shifted_right(by))
+    end
+    console.print("{shifted}")
+    const low: Byte = 0x0F
+    const high: Byte = 0xF0
+    console.print("{low.bit_and(high)} {low.bit_or(high)} {low.bit_xor(0xFF)} {low.bit_not()} {high.bit_not()}")
+    console.print("{fnv("hello".to_bytes())} {fnv([])} {from_bytes([0x12, 0x34, 0x56, 0x78])} {0x12345678}")
+
+    if which == "left"
+        console.print("{4.shifted_left(61)}")
+    else if which == "left_most"
+        console.print("{1.shifted_left(63)}")
+    else if which == "left_below"
+        console.print("{(-1).shifted_left(63)}")
+    else if which == "too_far"
+        console.print("{1.shifted_left(64)}")
+    else if which == "backwards"
+        console.print("{1.shifted_right(-1)}")
+    else if which == "not"
+        console.print("{most.bit_not()}")
+    else if which == "and"
+        console.print("{(-most).bit_and(-most + 1)}")
+    else if which == "xor"
+        console.print("{(-most).bit_xor(1)}")
+    end
+    console.print("done")
+end

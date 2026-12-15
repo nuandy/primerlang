@@ -1,0 +1,161 @@
+// Tasks: what `together` and `start` mean in this kernel, and what an interrupt does. The native backend
+// calls `interrupted`, `task_group`, `task_start`, `task_wait` and `task_ended` by name.
+//
+// The timer comes 100 times a second. Each time, `interrupted` keeps the frame of the task that ran (the
+// backend's code put it on that task's stack) and gives back the frame of the next task that can run, in
+// turn: so a task that never waits still shares the processor.
+//
+// What the tasks are is kept at 0x4100_0200: whether the timer is on, how many times it came, which task
+// runs, how many places of tasks there are, and the last group's number; and from 0x4100_0300, 32 bytes
+// for each task: whether it can run (1) or has ended (2) or the place is free (0), where its frame is, its
+// stack, and its group. The first task is the code that runs `main`.
+module scheduler
+
+import board
+import heap
+import primer.hardware
+import primer.kernel
+
+function place_of(number: Integer) returns Integer
+    return 0x4100_0300 + number * 32
+end
+
+// How many times the timer has come since the first task was started.
+public function ticks() returns Integer
+    uses hardware
+    return hardware.read_word(0x4100_0208)
+end
+
+// Waits until the timer has come `count` more times: the processor runs the other tasks meanwhile.
+public function sleep(count: Integer)
+    uses hardware
+    const until = ticks() + count
+    while ticks() < until
+        hardware.wait()
+    end
+end
+
+// A number for the tasks of a `together` block. The first starts the timer.
+public function task_group() returns Integer
+    uses hardware
+    start()
+    const made = hardware.read_word(0x4100_0220) + 1
+    hardware.write_word(0x4100_0220, value: made)
+    return made
+end
+
+// `start function(first, second, third)`: the function runs as a task of its own, on a stack of 64 KB.
+public function task_start(group: Integer, code: Integer, first: Integer, second: Integer, third: Integer)
+    uses hardware
+    const saved = hardware.read_system("daif")
+    hardware.disable_interrupts()
+    const count = hardware.read_word(0x4100_0218)
+    var number = 1  // the place of a task that has ended and been given back, or a new one
+    while number < count and hardware.read_word(place_of(number)) != 0
+        number = number + 1
+    end
+    if number == count and count >= 32
+        board.put_text("\nThe kernel stopped: it has 32 tasks, which is as many as it can have.\n")
+        while true
+            hardware.wait()
+        end
+    end
+    const stack = heap.allocate(65536)
+    const place = place_of(number)
+    hardware.write_word(place, value: 1)
+    hardware.write_word(place + 8, value: kernel.task_frame(stack, size: 65536, code: code, first: first, second: second, third: third))
+    hardware.write_word(place + 16, value: stack)
+    hardware.write_word(place + 24, value: group)
+    if number == count
+        hardware.write_word(0x4100_0218, value: count + 1)
+    end
+    hardware.write_system("daif", value: saved)
+end
+
+// Where a task's function returns to: the task has ended. The next tick goes to another task, and none
+// comes back here.
+public function task_ended()
+    uses hardware
+    hardware.write_word(place_of(hardware.read_word(0x4100_0210)), value: 2)
+    while true
+        hardware.wait()
+    end
+end
+
+// The end of a `together` block: it waits until every task of the group has ended, and then gives back
+// their stacks, which no task runs on again, and their places, for new tasks. No task failed: 0.
+public function task_wait(group: Integer) returns Integer
+    uses hardware
+    var waiting = true
+    while waiting
+        waiting = false
+        var number = 1
+        while number < hardware.read_word(0x4100_0218)
+            const place = place_of(number)
+            if hardware.read_word(place + 24) == group and hardware.read_word(place) == 1
+                waiting = true
+            end
+            number = number + 1
+        end
+        if waiting
+            hardware.wait()
+        end
+    end
+    var number = 1
+    while number < hardware.read_word(0x4100_0218)
+        const place = place_of(number)
+        if hardware.read_word(place + 24) == group and hardware.read_word(place) == 2
+            heap.free(hardware.read_word(place + 16))
+            hardware.write_word(place, value: 0)
+        end
+        number = number + 1
+    end
+    return 0  // no task of this kernel fails: it has no `task_failed`
+end
+
+// The timer, and the first task, once.
+function start()
+    uses hardware
+    if hardware.read_word(0x4100_0200) != 0
+        return
+    end
+    hardware.write_word(0x4100_0200, value: 1)
+    hardware.write_word(0x4100_0208, value: 0)
+    hardware.write_word(0x4100_0210, value: 0)
+    hardware.write_word(0x4100_0218, value: 1)
+    hardware.write_word(place_of(0), value: 1)  // the code that runs `main`
+    board.start_timer(100)
+end
+
+// An interrupt came: `frame` is where the registers of the code it came in are. The frame to go on with
+// comes back: on a tick, that of the next task that can run.
+public function interrupted(frame: Integer) returns Integer
+    uses hardware
+    const number = board.interrupt_taken()
+    if number >= 1020  // none after all
+        return frame
+    end
+    board.interrupt_handled(number)
+    if number != 27
+        return frame
+    end
+    hardware.write_word(0x4100_0208, value: ticks() + 1)
+    board.timer_again(100)
+    const current = hardware.read_word(0x4100_0210)
+    const count = hardware.read_word(0x4100_0218)
+    hardware.write_word(place_of(current) + 8, value: frame)
+    var next = current
+    var tried = 0
+    while tried < count
+        next = (next + 1) % count
+        if hardware.read_word(place_of(next)) == 1
+            break
+        end
+        tried = tried + 1
+    end
+    if hardware.read_word(place_of(next)) != 1
+        next = current
+    end
+    hardware.write_word(0x4100_0210, value: next)
+    return hardware.read_word(place_of(next) + 8)
+end

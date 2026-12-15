@@ -1,0 +1,761 @@
+=== tls: two sides agree on keys that are safe from a quantum computer, and talk
+--- copy tests/tls
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.network
+import primer.tls
+
+function ask(port: Integer, trusted: Text) returns Text fails tls.TlsError
+    uses clock, network, random
+    const connection = network.connect("localhost", port: port) else fail tls.TlsError(message: error.message.copy())
+    var secure = try tls.start_trusting(connection, host: "localhost", certificates: trusted)
+    const agreed = secure.agreed()
+    secure.write("GET /length HTTP/1.1\r\n\r\n".to_bytes(), over: connection) else
+        secure.close(connection)
+        fail error
+    end
+    var answer = "".to_bytes()
+    while true
+        const more = secure.read(connection) else
+            secure.close(connection)
+            fail error
+        end
+        if const data = more
+            answer.add_all(data)
+        else
+            break
+        end
+    end
+    secure.close(connection)
+    const lines = (answer.to_text() else "?").split("\r\n")
+    return "{agreed.version} {agreed.key_exchange}: {lines[0]}, {lines[lines.length() - 1]}"
+end
+
+function main()
+    uses clock, console, files, network, random
+    const port = (files.read("beside.port") else "0").trim().to_integer() else 0
+    const trusted = files.read("tests/tls/cert.pem") else ""
+    console.print(ask(port, trusted: trusted) else error.message)
+    // A session that is closed can do nothing more.
+    const connection = network.connect("localhost", port: port) else return
+    var closed = tls.start_trusting(connection, host: "localhost", certificates: trusted) else return
+    closed.close(connection)
+    closed.write("more".to_bytes(), over: connection) else console.print(error.message)
+end
+--- primer build tests/tls/served.primer -o served
+--- prints
+Built served
+--- run
+--- beside served 3 tests/tls/cert.pem tests/tls/key.pem
+--- prints
+TLSv1.3 X25519MLKEM768: HTTP/1.1 200 OK, hello
+This secure connection is closed
+=== tls: the other side has to prove who it is
+--- slow
+--- copy tests/tls
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.network
+import primer.tls
+
+function tried(port: Integer, connect_to: Text, host: Text, trusted: Text) returns Text
+    uses clock, network, random
+    const connection = network.connect(connect_to, port: port) else return error.message.copy()
+    if trusted.is_empty()
+        var begun = tls.start(connection, host: host) else return error.message.copy()
+        begun.close(connection)
+    else
+        var begun = tls.start_trusting(connection, host: host, certificates: trusted) else return error.message.copy()
+        begun.close(connection)
+    end
+    return "secure"
+end
+
+function main()
+    uses clock, console, files, network, random
+    const port = (files.read("beside.port") else "0").trim().to_integer() else 0
+    const own = files.read("tests/tls/cert.pem") else ""
+    const other = files.read("tests/tls/other.pem") else ""
+    console.print(tried(port, connect_to: "localhost", host: "localhost", trusted: own))
+    console.print(tried(port, connect_to: "localhost", host: "localhost", trusted: ""))
+    console.print(tried(port, connect_to: "localhost", host: "localhost", trusted: other))
+    console.print(tried(port, connect_to: "localhost", host: "elsewhere.example", trusted: own))
+    console.print(tried(port, connect_to: "127.0.0.1", host: "127.0.0.1", trusted: own))
+    console.print(tried(port, connect_to: "localhost", host: "localhost", trusted: "not a certificate"))
+end
+--- primer build tests/tls/served.primer -o served
+--- prints
+Built served
+--- run
+--- beside served 6 tests/tls/cert.pem tests/tls/key.pem
+--- prints
+secure
+Cannot make the connection to localhost secure: The certificate of the other side is not trusted: The certificate is not issued by one that is trusted
+Cannot make the connection to localhost secure: The certificate of the other side is not trusted: The certificate is not issued by one that is trusted
+Cannot make the connection to elsewhere.example secure: The certificate of the other side is not trusted: The certificate is not for elsewhere.example: it is for localhost
+Cannot make the connection to 127.0.0.1 secure: The certificate of the other side is not trusted: The certificate is not for 127.0.0.1: it is for localhost
+Cannot make the connection to localhost secure: There is no certificate in what is to be trusted: it has to be in PEM, which begins with -----BEGIN CERTIFICATE-----
+=== tls: a HelloRetryRequest, both ways, with OpenSSL
+--- slow
+--- needs program openssl
+--- copy tests/tls
+--- file client.primer
+module main
+
+import primer.console
+import primer.environment
+import primer.files
+import primer.network
+import primer.tls
+
+function main()
+    uses clock, console, environment, files, network, random
+    const arguments = environment.arguments()
+    const port = arguments[0].to_integer() else 0
+    const trusted = files.read(arguments[1]) else ""
+    const connection = network.connect("localhost", port: port) else
+        console.print(error.message)
+        return
+    end
+    var secure = tls.start_trusting(connection, host: "localhost", certificates: trusted) else
+        console.print(error.message)
+        return
+    end
+    const agreed = secure.agreed()
+    console.print("{agreed.version} {agreed.key_exchange} {agreed.cipher}")
+    secure.write("GET / HTTP/1.0\r\n\r\n".to_bytes(), over: connection) else return
+    const more = secure.read(connection) else
+        console.print(error.message)
+        return
+    end
+    if const data = more
+        console.print((data.to_text() else "?").split("\r\n")[0])
+    end
+    secure.close(connection)
+end
+--- file both.sh
+# Primer's client against OpenSSL's server, which has only the curves of NIST and so asks for a share of
+# one, then Primer's server against OpenSSL's client, which sends a share only of the first group it
+# names: X448, which is not spoken here.
+asked() {
+    rm -f server.out
+    openssl s_server -accept 0 -naccept 1 -cert tests/tls/cert.pem -key tests/tls/key.pem -groups "$1" -www -tls1_3 $2 > server.out 2> server.said &
+    pid=$!
+    port=""
+    for i in $(seq 1 100); do
+        port=$(sed -n 's/^ACCEPT .*:\([0-9]*\)$/\1/p' server.out 2> /dev/null)
+        [ -n "$port" ] && break
+        sleep 0.1
+    done
+    ./client "$port" tests/tls/cert.pem
+    kill $pid 2> /dev/null
+    wait $pid 2> /dev/null
+}
+serving() {
+    rm -f beside.port
+    ./served 1 tests/tls/cert.pem tests/tls/key.pem > served.out 2>&1 &
+    pid=$!
+    for i in $(seq 1 100); do
+        [ -s beside.port ] && break
+        sleep 0.1
+    done
+    # At most 60 seconds for the client (a program made with the memory checker is slow), without
+    # `timeout`, which macOS does not have.
+    printf 'GET /length HTTP/1.1\r\n\r\n' | openssl s_client -connect "localhost:$(cat beside.port)" -groups "$1" -tls1_3 -CAfile tests/tls/cert.pem -verify_return_error -msg -ign_eof > client.out 2>&1 &
+    client=$!
+    (sleep 60; kill $client) > /dev/null 2>&1 &
+    watchdog=$!
+    wait $client
+    kill $watchdog 2> /dev/null
+    wait $watchdog 2> /dev/null     # and bash says nothing of having stopped it
+    echo "$(grep -c '^>>> .*ClientHello' client.out) ClientHello: $(grep -m 1 '^HTTP/' client.out | tr -d '\r')"
+    (sleep 30; kill $pid) > /dev/null 2>&1 &  # and the server, once the client has gone, at most 30 seconds more
+    watchdog=$!
+    wait $pid
+    kill $watchdog 2> /dev/null
+    wait $watchdog 2> /dev/null
+}
+echo "-- the client"
+asked P-256 ""
+asked P-384 ""
+asked P-256 -stateless
+asked X25519 ""
+echo "-- the server"
+serving X448:P-256
+serving X448:P-384
+serving P-256
+serving X448
+cat served.out
+--- primer build tests/tls/served.primer -o served
+--- prints
+Built served
+--- primer build client.primer -o client
+--- prints
+Built client
+--- start /bin/sh both.sh
+--- prints
+-- the client
+TLSv1.3 P-256 TLS_CHACHA20_POLY1305_SHA256
+HTTP/1.0 200 ok
+TLSv1.3 P-384 TLS_CHACHA20_POLY1305_SHA256
+HTTP/1.0 200 ok
+TLSv1.3 P-256 TLS_CHACHA20_POLY1305_SHA256
+HTTP/1.0 200 ok
+TLSv1.3 X25519 TLS_CHACHA20_POLY1305_SHA256
+HTTP/1.0 200 ok
+-- the server
+2 ClientHello: HTTP/1.1 200 OK
+2 ClientHello: HTTP/1.1 200 OK
+1 ClientHello: HTTP/1.1 200 OK
+1 ClientHello: 
+Cannot make the connection secure with the caller: The other side speaks no key exchange spoken here: X25519MLKEM768, X25519, P-256 or P-384
+=== tls: what a server may not send is a failure, and never the end of the program or a clean end
+--- slow
+--- copy tests/tls
+--- file hostile.primer
+// A server that does what a server may not, one way for each caller: the ways are its arguments after
+// the certificate and the key.
+module hostile
+
+import primer.console
+import primer.environment
+import primer.files
+import primer.network
+import primer.tls
+
+function serve(connection: network.Connection, way: Text, certificate: Text, key: Text) returns Text
+    uses clock, random
+    if way == "short"
+        // An answer to the ClientHello that is a record of the handshake with two bytes in it.
+        const hello = connection.read() else return error.message.copy()
+        connection.write([0x16, 3, 3, 0, 2, 2, 0]) else return error.message.copy()
+        return "short"
+    end
+    var secure = tls.accept(connection, certificate: certificate, key: key) else return error.message.copy()
+    const asked = secure.read(connection) else return error.message.copy()
+    secure.write("part one".to_bytes(), over: connection) else return error.message.copy()
+    if way == "alert"
+        // "I am done", which nobody encrypted: what someone between the two sides can write.
+        connection.write([0x15, 3, 3, 0, 2, 1, 0]) else return error.message.copy()
+    else if way == "update"
+        connection.write([0x16, 3, 3, 0, 5, 24, 0, 0, 1, 0]) else return error.message.copy()
+    else if way == "change"
+        connection.write([0x14, 3, 3, 0, 1, 1]) else return error.message.copy()
+    else if way == "seven"
+        // A KeyUpdate, encrypted as it should be, that says neither 0 nor 1.
+        const sealed = tls.encrypted_record(secure.suite, keys: change secure.sending, kind: 22, data: [24, 0, 0, 1, 7]) else return error.message.copy()
+        connection.write(sealed) else return error.message.copy()
+    else if way == "ticket"
+        // The beginning of a ticket that says it is 16 MiB long.
+        const sealed = tls.encrypted_record(secure.suite, keys: change secure.sending, kind: 22, data: [4, 0xff, 0xff, 0xff, 1, 2, 3]) else return error.message.copy()
+        connection.write(sealed) else return error.message.copy()
+    else if way == "between"
+        // Half a ticket, and then data.
+        const sealed = tls.encrypted_record(secure.suite, keys: change secure.sending, kind: 22, data: [4, 0, 0, 9, 1, 2]) else return error.message.copy()
+        connection.write(sealed) else return error.message.copy()
+    end
+    secure.write("part two".to_bytes(), over: connection) else return error.message.copy()
+    secure.close(connection)
+    return way.copy()
+end
+
+function main()
+    uses clock, console, environment, files, network, random
+    const given = environment.arguments()
+    const certificate = files.read(given[0]) else ""
+    const key = files.read(given[1]) else ""
+    const listener = network.listen("localhost", port: 0) else
+        console.print(error.message)
+        return
+    end
+    files.write("beside.port", contents: "{listener.port()}\n") else return
+    for way in given.slice(2, length: given.length() - 2)
+        const connection = listener.accept() else return
+        console.print(serve(connection, way: way, certificate: certificate, key: key))
+    end
+end
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.network
+import primer.tls
+
+// What a caller gets from the server, piece by piece, and how it ends.
+function heard(port: Integer, trusted: Text) returns Text
+    uses clock, network, random
+    const connection = network.connect("localhost", port: port) else return error.message.copy()
+    var secure = tls.start_trusting(connection, host: "localhost", certificates: trusted) else return error.message.copy()
+    secure.write("hello".to_bytes(), over: connection) else return error.message.copy()
+    var said = ""
+    while true
+        const more = secure.read(connection) else return "{said}FAILED: {error.message}"
+        if const data = more
+            said = said + "[{data.to_text() else "?"}] "
+        else
+            return said + "and the end"
+        end
+    end
+    return said
+end
+
+function main()
+    uses clock, console, files, network, random
+    const port = (files.read("beside.port") else "0").trim().to_integer() else 0
+    const trusted = files.read("tests/tls/cert.pem") else ""
+    for way in ["short", "alert", "update", "change", "seven", "ticket", "between", "good"]
+        console.print("{way}: {heard(port, trusted: trusted)}")
+    end
+end
+--- primer build hostile.primer -o hostile
+--- prints
+Built hostile
+--- run
+--- beside hostile tests/tls/cert.pem tests/tls/key.pem short alert update change seven ticket between good
+--- prints
+short: Cannot make the connection to localhost secure: The connection was closed in the middle of a record
+alert: [part one] FAILED: The other side sent a record that is not encrypted, after the keys were agreed on: someone between the two sides may have put it there
+update: [part one] FAILED: The other side sent a record that is not encrypted, after the keys were agreed on: someone between the two sides may have put it there
+change: [part one] FAILED: The other side sent a ChangeCipherSpec that has no place here
+seven: [part one] FAILED: The other side sent a KeyUpdate that is not one
+ticket: [part one] FAILED: The other side sent a handshake message that is too long
+between: [part one] FAILED: The other side sent data in the middle of a handshake message
+good: [part one] [part two] and the end
+=== tls: a caller who sends two bytes of a handshake does not end the server
+--- copy tests/tls
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.network
+import primer.tls
+
+// A record of the handshake with two bytes in it, and then nothing more.
+function trouble(port: Integer)
+    uses network
+    const connection = network.connect("localhost", port: port) else return
+    connection.write([0x16, 3, 3, 0, 2, 1, 0]) else return
+end
+
+function main()
+    uses clock, console, files, network, random
+    const port = (files.read("beside.port") else "0").trim().to_integer() else 0
+    const trusted = files.read("tests/tls/cert.pem") else ""
+    trouble(port)
+    const connection = network.connect("localhost", port: port) else
+        console.print(error.message)
+        return
+    end
+    var secure = tls.start_trusting(connection, host: "localhost", certificates: trusted) else
+        console.print(error.message)
+        return
+    end
+    secure.write("GET /length HTTP/1.1\r\n\r\n".to_bytes(), over: connection) else return
+    const answer = secure.read(connection) else
+        console.print(error.message)
+        return
+    end
+    if const data = answer
+        console.print((data.to_text() else "?").split("\r\n")[0])
+    end
+    secure.close(connection)
+end
+--- primer build tests/tls/served.primer -o served
+--- prints
+Built served
+--- run
+--- beside served 2 tests/tls/cert.pem tests/tls/key.pem
+--- prints
+HTTP/1.1 200 OK
+=== https: every way an answer ends
+--- slow
+--- copy tests/tls
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.http
+import primer.https
+
+function show(path: Text, port: Integer, trusted: Text)
+    uses clock, console, network, random
+    const answer = https.send_trusting("GET", to: "https://localhost:{port}{path}", headers: [:], body: [], certificates: trusted) else
+        console.print("{path}: {error.message}")
+        return
+    end
+    const body = answer.body.to_text() else "?"
+    if body.length() > 40
+        console.print("{path}: {answer.status} {body.length()} characters, ending {body.slice(body.length() - 11, length: 10)}")
+    else
+        console.print("{path}: {answer.status} {body}")
+    end
+end
+
+function main()
+    uses clock, console, files, network, random
+    const port = (files.read("beside.port") else "0").trim().to_integer() else 0
+    const trusted = files.read("tests/tls/cert.pem") else ""
+    for path in ["/length", "/pieces", "/to-the-end", "/cut", "/cut-after-all", "/large", "/agreed", "/nowhere"]
+        show(path, port: port, trusted: trusted)
+    end
+    var long = ""
+    for one in range(1, to: 30000)
+        long = long + "{one} "
+    end
+    const sent = https.send_trusting("POST", to: "HTTPS://LOCALHOST:{port}/echo", headers: ["content-type": "text/plain"], body: long.to_bytes(), certificates: trusted) else
+        console.print(error.message)
+        return
+    end
+    console.print("{sent.status} {sent.body.length()} of {long.length()} bytes came back, the same: {sent.body == long.to_bytes()}")
+    const open = https.get("http://localhost:{port}/length") else http.Response(status: 0, headers: [:], body: error.message.to_bytes())
+    console.print(open.body.to_text() else "?")
+    const untrusted = https.get("https://localhost:{port}/length") else http.Response(status: 0, headers: [:], body: error.message.to_bytes())
+    console.print(untrusted.body.to_text() else "?")
+    const nobody = https.get("https://localhost:1/") else http.Response(status: 0, headers: [:], body: error.message.to_bytes())
+    console.print(nobody.body.to_text() else "?")
+    const plain = https.get("localhost/") else http.Response(status: 0, headers: [:], body: error.message.to_bytes())
+    console.print(plain.body.to_text() else "?")
+end
+--- primer build tests/tls/served.primer -o served
+--- prints
+Built served
+--- run
+--- beside served 10 tests/tls/cert.pem tests/tls/key.pem
+--- prints
+/length: 200 hello
+/pieces: 200 hello
+/to-the-end: 200 hello to the end
+/cut: The connection was closed before the other side said that it was done, so something may be missing
+/cut-after-all: 200 hello
+/large: 200 208894 characters, ending line 20000
+/agreed: 200 TLSv1.3 X25519MLKEM768
+/nowhere: 404 
+200 168894 of 168894 bytes came back, the same: true
+Cannot use http://localhost:${port}/length: `primer.https` asks only https:// addresses, so that nothing is sent in the open. `primer.http` asks an http:// address
+Cannot make the connection to localhost secure: The certificate of the other side is not trusted: The certificate is not issued by one that is trusted
+Cannot connect to localhost port 1: Connection refused
+Cannot use localhost/: the address has to begin with https://
+=== https: a recording holds the request, and a replay needs no server to answer
+--- copy tests/tls
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.https
+
+function main()
+    uses clock, console, files, network, random
+    const port = (files.read("beside.port") else "0").trim().to_integer() else 0
+    const trusted = files.read("tests/tls/cert.pem") else ""
+    const answer = https.send_trusting("GET", to: "https://localhost:{port}/pieces", headers: [:], body: [], certificates: trusted) else
+        console.print(error.message)
+        return
+    end
+    console.print("{answer.status} {answer.body.to_text() else "?"}")
+end
+--- primer build tests/tls/served.primer -o served
+--- prints
+Built served
+--- primer run --record made.trace main.primer
+--- beside served 1 tests/tls/cert.pem tests/tls/key.pem
+--- prints
+200 hello
+--- says
+Recording to made.trace. It will hold everything the program reads, which may include secrets.
+--- has made.trace
+{"call": "console.print", "module": "main", "line": 15, "args": ["200 hello"]}
+{"end": "returned"}
+--- primer replay made.trace
+--- prints
+200 hello
+--- says
+The replay did what was recorded.
+=== https: what a program that asks has to say, and what the report shows
+--- file main.primer
+module main
+
+import primer.console
+import primer.https
+
+function fetch(url: Text) returns Text
+    uses clock, random
+    uses network to "example.com"
+    const page = https.get(url) else return error.message.copy()
+    return page.body.to_text() else "?"
+end
+
+function main()
+    uses clock, console, network, random
+    console.print(fetch("https://example.org/"))
+end
+--- check --effects
+--- prints
+clock
+console
+network to example.com
+random
+--- run
+--- prints
+Cannot connect to example.org: it is outside `network to "example.com"`, which is all that `fetch` and the functions it calls may use
+=== https: a function that asks without saying that it needs the time and random bytes
+--- file main.primer
+module main
+
+import primer.console
+import primer.https
+
+function main()
+    uses console, network
+    const page = https.get("https://example.com/") else return
+    console.print("{page.status}")
+end
+--- check
+--- problems
+main.primer:8:24 Function `https.get` uses `clock`, but function `main` does not declare it. Add `uses clock` under its signature.
+main.primer:8:24 Function `https.get` uses `random`, but function `main` does not declare it. Add `uses random` under its signature.
+=== tls: a side that says nothing is given up on after a minute, and sooner by a caller that says so
+--- copy tests/tls
+--- file main.primer
+// A side that says nothing: the handshake gives up when its own time is up.
+module main
+
+import primer.clock
+import primer.console
+import primer.files
+import primer.network
+import primer.tls
+
+// Connects, says nothing for two minutes, and goes.
+function silent_caller(port: Integer) returns Text
+    uses clock, network
+    const connection = network.connect("localhost", port: port) else return error.message.copy()
+    clock.sleep(120.0)
+    return "the caller went"
+end
+
+// Takes one caller, and waits for it to begin a handshake.
+function waiting_server(listener: network.Listener, certificate: Text, key: Text) returns Text
+    uses clock, random
+    const connection = listener.accept() else return error.message.copy()
+    const began = clock.now()
+    var secure = tls.accept(connection, certificate: certificate, key: key) else return "{error.message}, after {(clock.now() - began).to_integer()} seconds"
+    return "a handshake with a caller that said nothing"
+end
+
+// Takes one caller, and says nothing to it for two minutes.
+function silent_server(listener: network.Listener) returns Text
+    uses clock
+    const connection = listener.accept() else return error.message.copy()
+    clock.sleep(120.0)
+    return "the server went"
+end
+
+function waiting_caller(port: Integer, trusted: Text) returns Text
+    uses clock, network, random
+    const connection = network.connect("localhost", port: port) else return error.message.copy()
+    const began = clock.now()
+    var secure = tls.start_trusting(connection, host: "localhost", certificates: trusted) else return "{error.message}, after {(clock.now() - began).to_integer()} seconds"
+    return "a handshake with a server that said nothing"
+end
+
+function main()
+    uses clock, console, files, network, random
+    const certificate = files.read("tests/tls/cert.pem") else ""
+    const key = files.read("tests/tls/key.pem") else ""
+    const listener = network.listen("localhost", port: 0) else return
+    var said: List<Text> = []
+    together
+        start waiting_server(listener, certificate: certificate, key: key)
+        start silent_caller(listener.port())
+    end into said
+    console.print(said[0])
+    const other = network.listen("localhost", port: 0) else return
+    said = []
+    together
+        start silent_server(other)
+        start waiting_caller(other.port(), trusted: certificate)
+    end into said
+    console.print(said[1])
+    // A caller that wants less time gives it less.
+    const third = network.listen("localhost", port: 0) else return
+    said = []
+    together
+        start silent_server(third)
+        start hurried_caller(third.port(), trusted: certificate)
+    end into said
+    console.print(said[1])
+end
+
+function hurried_caller(port: Integer, trusted: Text) returns Text
+    uses clock, network, random
+    const connection = network.connect("localhost", port: port) else return error.message.copy()
+    const began = clock.now()
+    var made: List<tls.Session> = []
+    together within 5.0
+        start tls.start_trusting(connection, host: "localhost", certificates: trusted)
+    end into made else return error.message.copy() timeout return "given up after {(clock.now() - began).to_integer()} seconds"
+    return "a handshake with a server that said nothing"
+end
+--- run
+--- set
+PRIMER_TASKS=no-waiting
+--- prints
+Cannot make the connection secure with the caller: The other side did not finish the handshake in 60 seconds, after 60 seconds
+Cannot make the connection to localhost secure: The other side did not finish the handshake in 60 seconds, after 60 seconds
+given up after 5 seconds
+=== tls: the time limit of a handshake is the caller's to set
+--- copy tests/tls
+--- file main.primer
+// The three that take a time limit: less than a minute, part of a second, more than a minute, and none.
+module main
+
+import primer.clock
+import primer.console
+import primer.files
+import primer.network
+import primer.tls
+
+// Connects, says nothing for two minutes, and goes.
+function silent_caller(port: Integer) returns Text
+    uses clock, network
+    const connection = network.connect("localhost", port: port) else return error.message.copy()
+    clock.sleep(120.0)
+    return "the caller went"
+end
+
+// Takes one caller, and gives it this long to finish a handshake.
+function waiting_server(listener: network.Listener, certificate: Text, key: Text, seconds: Float) returns Text
+    uses clock, random
+    const connection = listener.accept() else return error.message.copy()
+    const began = clock.now()
+    var secure = tls.accept_within(connection, certificate: certificate, key: key, seconds: seconds) else return "{error.message}, after {(clock.now() - began).to_integer()} seconds"
+    return "a handshake with a caller that said nothing"
+end
+
+// Takes one caller, and says nothing to it for two minutes.
+function silent_server(listener: network.Listener) returns Text
+    uses clock
+    const connection = listener.accept() else return error.message.copy()
+    clock.sleep(120.0)
+    return "the server went"
+end
+
+function waiting_caller(port: Integer, trusted: Text, seconds: Float) returns Text
+    uses clock, network, random
+    const connection = network.connect("localhost", port: port) else return error.message.copy()
+    const began = clock.now()
+    var secure = tls.start_trusting_within(connection, host: "localhost", certificates: trusted, seconds: seconds) else return "{error.message}, after {(clock.now() - began).to_integer()} seconds"
+    return "a handshake with a server that said nothing"
+end
+
+// What a caller that gives the server this long is told.
+function told(trusted: Text, seconds: Float) returns Text
+    uses clock, network, random
+    const listener = network.listen("localhost", port: 0) else return error.message.copy()
+    var said: List<Text> = []
+    together
+        start silent_server(listener)
+        start waiting_caller(listener.port(), trusted: trusted, seconds: seconds)
+    end into said
+    return said[1].copy()
+end
+
+function main()
+    uses clock, console, files, network, random
+    const certificate = files.read("tests/tls/cert.pem") else ""
+    const key = files.read("tests/tls/key.pem") else ""
+    const listener = network.listen("localhost", port: 0) else return
+    var said: List<Text> = []
+    together
+        start waiting_server(listener, certificate: certificate, key: key, seconds: 10.0)
+        start silent_caller(listener.port())
+    end into said
+    console.print(said[0])
+    console.print(told(certificate, seconds: 2.5))
+    console.print(told(certificate, seconds: 1.0))
+    console.print(told(certificate, seconds: 90.0))
+    // No time is not a time limit.
+    console.print(told(certificate, seconds: 0.0))
+    const other = network.listen("localhost", port: 0) else return
+    said = []
+    together
+        start waiting_server(other, certificate: certificate, key: key, seconds: -1.0)
+        start silent_caller(other.port())
+    end into said
+    console.print(said[0])
+end
+--- run
+--- set
+PRIMER_TASKS=no-waiting
+--- prints
+Cannot make the connection secure with the caller: The other side did not finish the handshake in 10 seconds, after 10 seconds
+Cannot make the connection to localhost secure: The other side did not finish the handshake in 2.5 seconds, after 2 seconds
+Cannot make the connection to localhost secure: The other side did not finish the handshake in 1 second, after 1 seconds
+Cannot make the connection to localhost secure: The other side did not finish the handshake in 90 seconds, after 90 seconds
+Cannot make the connection to localhost secure: The time limit for the handshake has to be more than nothing, and it is 0 seconds, after 0 seconds
+Cannot make the connection secure: The time limit for the handshake has to be more than nothing, and it is -1 seconds, after 0 seconds
+=== tls: a handshake with a time limit of its own is the same handshake
+--- copy tests/tls
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.network
+import primer.tls
+
+function server(listener: network.Listener, certificate: Text, key: Text) returns Text
+    uses clock, random
+    const connection = listener.accept() else return error.message.copy()
+    var secure = tls.accept_within(connection, certificate: certificate, key: key, seconds: 30.0) else return error.message.copy()
+    const more = secure.read(connection) else return error.message.copy()
+    var heard = "nothing"
+    if const data = more
+        heard = data.to_text() else "?"
+    end
+    secure.write("and to you".to_bytes(), over: connection) else return error.message.copy()
+    secure.close(connection)
+    return "the server heard: {heard}"
+end
+
+function caller(port: Integer, trusted: Text) returns Text
+    uses clock, network, random
+    const connection = network.connect("localhost", port: port) else return error.message.copy()
+    var secure = tls.start_trusting_within(connection, host: "localhost", certificates: trusted, seconds: 30.0) else return error.message.copy()
+    secure.write("good day".to_bytes(), over: connection) else return error.message.copy()
+    const more = secure.read(connection) else return error.message.copy()
+    var heard = "nothing"
+    if const data = more
+        heard = data.to_text() else "?"
+    end
+    secure.close(connection)
+    return "the caller heard: {heard}"
+end
+
+function main()
+    uses clock, console, files, network, random
+    const certificate = files.read("tests/tls/cert.pem") else ""
+    const key = files.read("tests/tls/key.pem") else ""
+    const listener = network.listen("localhost", port: 0) else return
+    var said: List<Text> = []
+    together
+        start server(listener, certificate: certificate, key: key)
+        start caller(listener.port(), trusted: certificate)
+    end into said
+    console.print(said[0])
+    console.print(said[1])
+end
+--- run
+--- prints
+the server heard: good day
+the caller heard: and to you

@@ -1,0 +1,238 @@
+// The functions of `primer.files` that work on a part of a file, or on the file as a thing in its folder:
+// `size`, `read_part`, `write_part`, `append`, `append_bytes`, `shorten`, `sync`, `remove` and `rename`.
+// tests/cases/files.cases runs this program in an empty folder that has a folder `inside` in it.
+module file_parts
+
+import primer.console
+import primer.environment
+import primer.files
+
+record Stop
+    why: Text
+end
+
+function show(path: Text)
+    uses console, files
+    const size = files.size(path) else
+        console.print("{path}: {error.message}")
+        return
+    end
+    const all = files.read_bytes(path) else []
+    console.print("{path} has {size}: {all}")
+end
+
+function plain() fails FileError
+    uses console, files
+    const path = "plain.data"
+    try files.append(path, contents: "hello")               // makes the file
+    try files.append_bytes(path, contents: [32, 119, 111, 114, 108, 100])
+    show(path)
+    try files.write_part(path, at: 0, contents: [72])
+    try files.write_part(path, at: 13, contents: [33, 33])  // past the end: zeros fill the gap
+    show(path)
+    console.print("{try files.read_part(path, from: 6, length: 5)}")
+    console.print("{try files.read_part(path, from: 13, length: 100)}")
+    console.print("{try files.read_part(path, from: 15, length: 100)}")
+    console.print("{try files.read_part(path, from: 4000, length: 1)}")
+    console.print("{try files.read_part(path, from: 0, length: 0)}")
+    try files.shorten(path, to: 5)
+    try files.shorten(path, to: 50)                         // it is shorter than that already
+    show(path)
+    try files.sync(path)
+    try files.sync(".")
+    try files.rename(path, to: "other.data")
+    show(path)
+    try files.append("other.data", contents: " again")
+    show("other.data")
+    try files.write("taken.data", contents: "in the way")
+    try files.rename("other.data", to: "taken.data")        // takes the place of the file that was there
+    show("taken.data")
+    try files.remove("taken.data")
+    console.print("{files.exists("taken.data")} {files.exists("other.data")}")
+
+    var large: Bytes = []
+    for number in range(0, to: 9999)
+        large.add((number % 251).to_byte() else 0)
+    end
+    try files.write_bytes("large.data", contents: large)
+    const middle = try files.read_part("large.data", from: 5000, length: 4500)
+    console.print("{try files.size("large.data")} {middle.length()} {middle[0]} {middle[4499]} {middle == large.slice(5000, length: 4500)}")
+    try files.remove("large.data")
+end
+
+function sized(path: Text) returns Text
+    uses files
+    const size = files.size(path) else return error.message.copy()
+    return "{size}"
+end
+
+function partly(path: Text) returns Text
+    uses files
+    const part = files.read_part(path, from: 0, length: 1) else return error.message.copy()
+    return "{part}"
+end
+
+// What each of them says about a file that is not there, and about a folder.
+function refused(path: Text)
+    uses console, files
+    console.print(sized(path))
+    console.print(partly(path))
+    files.write_part(path, at: 0, contents: [1]) else console.print(error.message)
+    files.shorten(path, to: 0) else console.print(error.message)
+    files.sync(path) else console.print(error.message)
+    files.remove(path) else console.print(error.message)
+    files.rename(path, to: "missing/elsewhere") else console.print(error.message)
+    if path == "inside"
+        files.append(path, contents: "x") else console.print(error.message)
+        files.append_bytes(path, contents: [1]) else console.print(error.message)
+    end
+end
+
+// A function that may only touch one folder.
+function scoped(path: Text, other: Text)
+    uses console
+    uses files under "inside/"
+    console.print("scoped {path} {other}")
+    files.append(path, contents: "a") else console.print(error.message)
+    files.append_bytes(path, contents: [98]) else console.print(error.message)
+    files.write_part(path, at: 0, contents: [65]) else console.print(error.message)
+    files.shorten(path, to: 1) else console.print(error.message)
+    files.sync(path) else console.print(error.message)
+    const size = files.size(path) else -1
+    console.print("size {size}")
+    console.print("part {partly(path)}")
+    files.rename(path, to: other) else console.print(error.message)
+    files.rename(other, to: path) else console.print(error.message)
+    files.remove(path) else console.print(error.message)
+end
+
+// A function with no scope of its own: the scope of its caller comes with the call.
+function helper(path: Text, other: Text)
+    uses console, files
+    files.append(path, contents: "a") else console.print(error.message)
+    files.sync(path) else console.print(error.message)
+    files.rename(path, to: other) else console.print(error.message)
+    files.rename(other, to: path) else console.print(error.message)
+    const size = files.size(path) else -1
+    console.print("size {size}")
+    files.shorten(path, to: 0) else console.print(error.message)
+    files.remove(path) else console.print(error.message)
+end
+
+function carries(path: Text, other: Text)
+    uses console
+    uses files under "inside/"
+    console.print("carries {path} {other}")
+    helper(path, other: other)
+end
+
+// Inside `atomically`, a change to a part of a file is held back like a whole file that is written.
+function held(path: Text, stop: Boolean) fails Stop
+    uses console, files
+    try atomically
+        files.append(path, contents: "one") else fail Stop(why: error.message.copy())
+        files.append_bytes(path, contents: [33]) else fail Stop(why: error.message.copy())
+        files.write_part(path, at: 6, contents: [1, 2]) else fail Stop(why: error.message.copy())
+        const size = files.size(path) else fail Stop(why: error.message.copy())
+        const part = files.read_part(path, from: 2, length: 3) else fail Stop(why: error.message.copy())
+        console.print("inside: {size} {part}")
+        files.shorten(path, to: 7) else fail Stop(why: error.message.copy())
+        files.append("held.new", contents: "new") else fail Stop(why: error.message.copy())
+        const other = files.size("held.new") else fail Stop(why: error.message.copy())
+        console.print("new inside: {other} {files.exists("held.new")}")
+        if stop
+            fail Stop(why: "stopped")
+        end
+    end
+end
+
+function blocks()
+    uses console, files
+    files.write("held.data", contents: "ab") else return
+    held("held.data", stop: true) else console.print("failed: {error.why}")
+    show("held.data")
+    show("held.new")
+    held("held.data", stop: false) else console.print("failed: {error.why}")
+    show("held.data")
+    show("held.new")
+    held("missing/x", stop: false) else console.print("failed: {error.why}")
+    held("inside", stop: false) else console.print("failed: {error.why}")
+    atomically
+        files.write_part("never.made", at: 0, contents: [1]) else fail Stop(why: error.message.copy())
+    end else
+        console.print("failed: {error.why}")
+        return
+    end
+end
+
+// The checker cannot see what a function that is passed in does. One that does what a block cannot hold
+// back stops the program.
+function with_block(action: function() returns Integer) returns Integer
+    uses files
+    var made = 0
+    atomically
+        files.write("block.data", contents: "never kept") else return 0
+        made = action()
+    end
+    return made
+end
+
+function stops(what: Text)
+    uses console, files
+    files.write("there.data", contents: "there") else return
+    if what == "sync"
+        const made = with_block(function()
+            files.sync("there.data") else return 0
+            return 1
+        end)
+        console.print("made {made}")
+    else if what == "remove"
+        const made = with_block(function()
+            files.remove("there.data") else return 0
+            return 1
+        end)
+        console.print("made {made}")
+    else if what == "rename"
+        const made = with_block(function()
+            files.rename("there.data", to: "moved.data") else return 0
+            return 1
+        end)
+        console.print("made {made}")
+    else if what == "from"
+        const part = files.read_part("there.data", from: -1, length: 1) else return
+    else if what == "length"
+        const part = files.read_part("there.data", from: 0, length: -2) else return
+    else if what == "at"
+        files.write_part("there.data", at: -3, contents: [1]) else return
+    else if what == "to"
+        files.shorten("there.data", to: -4) else return
+    else if what == "at in a block"
+        atomically
+            files.write_part("there.data", at: -5, contents: [1]) else return
+        end
+    end
+    console.print("not stopped")
+end
+
+function main()
+    uses console, environment, files
+    const arguments = environment.arguments()
+    if arguments.length() > 0
+        stops(arguments[0])
+        return
+    end
+    plain() else
+        console.print("failed: {error.message}")
+        return
+    end
+    refused("no.such")
+    refused("inside")
+    scoped("inside/a", other: "inside/b")
+    scoped("outside", other: "inside/b")
+    scoped("inside/a", other: "outside")
+    scoped("inside/../outside", other: "inside/b")
+    carries("inside/a", other: "inside/b")
+    carries("outside", other: "inside/b")
+    carries("inside/a", other: "outside")
+    blocks()
+end

@@ -1,0 +1,264 @@
+// Tried by the cases of tests/cases/network.cases, beside tests/peers/network_peer.primer: a small server
+// on this machine for it to talk to.
+// The arguments are what to try, and the port the server listens on.
+module network_program
+
+import primer.clock
+import primer.console
+import primer.environment
+import primer.network
+
+// Everything the other side sends, until it closes the connection.
+function read_all(connection: network.Connection) returns Text fails NetError
+    var reply = "".to_bytes()
+    while true
+        if const chunk = try connection.read()
+            reply.add_all(chunk)
+        else
+            break
+        end
+    end
+    return reply.to_text() else "(not text)"
+end
+
+function send(connection: network.Connection, line: Text) fails NetError
+    try connection.write("{line}\n".to_bytes())
+end
+
+// Opens a connection, sends one line, and gives back all of the reply.
+function ask(port: Integer, question: Text) returns Text fails NetError
+    uses network
+    const connection = try network.connect("localhost", port: port)
+    try send(connection, line: question)
+    return (try read_all(connection)).trim()
+end
+
+function opened(port: Integer, name: Text) returns network.Connection fails NetError
+    uses network
+    const connection = try network.connect("localhost", port: port)
+    try send(connection, line: "hold {name}")
+    const answer = try connection.read()  // the server says that it has the connection
+    return connection
+end
+
+// The connection is given to this function, so it is closed when the function ends.
+function finish(move connection: network.Connection, word: Text) fails NetError
+    try send(connection, line: word)
+end
+
+function only_local(host: Text, port: Integer) returns Text fails NetError
+    uses network to "localhost", "*.example.com"
+    const connection = try network.connect(host, port: port)
+    try send(connection, line: "echo scoped")
+    return (try read_all(connection)).trim()
+end
+
+// These have no scope. Called from a function that has one, they are held to it.
+function call_any(host: Text, port: Integer) returns Text fails NetError
+    uses network
+    const connection = try network.connect(host, port: port)
+    try send(connection, line: "echo carried")
+    return (try read_all(connection)).trim()
+end
+
+function listen_any(host: Text) returns Text fails NetError
+    uses network
+    const listener = try network.listen(host, port: 0)
+    return "listening on {host}: {listener.port() > 0}"
+end
+
+function local_only(port: Integer)
+    uses console
+    uses network to "localhost"
+    console.print(call_any("localhost", port: port) else error.message)
+    console.print(call_any("127.0.0.1", port: port) else error.message)
+    console.print(listen_any("localhost") else error.message)
+    console.print(listen_any("127.0.0.1") else error.message)
+end
+
+function wait_for(connection: network.Connection) returns Text fails NetError
+    return try read_all(connection)
+end
+
+function closes_with_its_block(port: Integer) fails NetError
+    uses console, network
+    if port > 0
+        const inside = try opened(port, name: "block")
+        console.print("opened")
+    end
+    console.print("after the block: {try ask(port, question: "closed? block")}")
+    var kept = try opened(port, name: "first")
+    kept = try opened(port, name: "second")
+    console.print("after another is stored: {try ask(port, question: "closed? first")}")
+    console.print("the one that is kept: {try ask(port, question: "closed? second")}")
+    try finish(move kept, word: "bye")
+    console.print("after it was given away: {try ask(port, question: "closed? second")}")
+    const returned = try opened(port, name: "returned")
+    try send(returned, line: "still here")
+    console.print("one that was returned: {try ask(port, question: "closed? returned")}")
+end
+
+function many_at_once(port: Integer) fails NetError
+    uses clock, console, network
+    const before = clock.now()
+    var replies: List<Text> = []
+    try together
+        for number in range(1, to: 8)
+            start ask(port, question: "slow {number}")
+        end
+    end into replies
+    console.print(replies.join(" "))
+    console.print(if_quick(clock.now() - before))
+end
+
+function if_quick(seconds: Float) returns Text
+    if seconds < 1.5
+        return "at the same time"
+    end
+    return "one after the other"
+end
+
+function gives_up(port: Integer) returns Text fails NetError
+    uses clock, network
+    var replies: List<Text> = []
+    try together within 0.3
+        start ask(port, question: "hold quiet")
+    end into replies timeout return "gave up"
+    return replies[0].copy()
+end
+
+function lends(port: Integer) fails NetError
+    uses console, network
+    const connection = try network.connect("localhost", port: port)
+    try send(connection, line: "twice")
+    var parts: List<Text> = []
+    try together
+        start wait_for(connection)
+    end into parts
+    console.print(parts[0].trim())
+end
+
+function listen_here(host: Text, port: Integer) returns Text fails NetError
+    uses network to "localhost", "127.0.0.1"
+    const listener = try network.listen(host, port: port)
+    if port == 0 and listener.port() > 0 and listener.port() < 65536
+        return "listening on a port that the system chose"
+    end
+    return "listening on port {listener.port()}"
+end
+
+function next_caller(listener: network.Listener) returns Text fails NetError
+    const caller = try listener.accept()
+    return "someone called"
+end
+
+function nobody_calls() returns Text fails NetError
+    uses clock, network
+    const listener = try network.listen("localhost", port: 0)
+    var callers: List<Text> = []
+    try together within 0.2
+        start next_caller(listener)
+    end into callers timeout return "nobody called"
+    return callers[0].copy()
+end
+
+function listens(taken: Integer) fails NetError
+    uses clock, console, network
+    console.print(try listen_here("localhost", port: 0))
+    console.print(listen_here("127.0.0.1", port: taken) else error.message)
+    console.print(listen_here("0.0.0.0", port: 0) else error.message)
+    console.print(listen_here("localhost", port: -1) else error.message)
+    console.print(listen_here("localhost", port: 65536) else error.message)
+    console.print(try nobody_calls())
+end
+
+function large(port: Integer) fails NetError
+    uses console, network
+    var data = "".to_bytes()
+    for number in range(1, to: 300000)
+        data.add((number % 251).to_byte() else 0)
+    end
+    const connection = try network.connect("localhost", port: port)
+    try send(connection, line: "large {data.length()}")
+    try connection.write(data)
+    var back = "".to_bytes()
+    while true
+        if const chunk = try connection.read()
+            back.add_all(chunk)
+        else
+            break
+        end
+    end
+    var same = back.length() == data.length()
+    if same
+        for index in range(0, to: data.length() - 1)
+            if back[index] != data[data.length() - 1 - index]
+                same = false
+            end
+        end
+    end
+    console.print("{back.length()} bytes came back, {if_same(same)}")
+end
+
+function if_same(same: Boolean) returns Text
+    if same
+        return "in the other order"
+    end
+    return "and they are wrong"
+end
+
+function main()
+    uses clock, console, environment, network
+    const arguments = environment.arguments()
+    const what = arguments[0]
+    const port = arguments[1].to_integer() else 0
+    if what == "ask"
+        console.print(ask(port, question: "echo hello") else error.message)
+    else if what == "nobody"
+        console.print(ask(port, question: "echo hello") else error.message)
+    else if what == "port"
+        const connection = network.connect("localhost", port: 70000) else
+            console.print(error.message)
+            return
+        end
+    else if what == "name"
+        const connection = network.connect("", port: port) else
+            console.print(error.message)
+            return
+        end
+    else if what == "scope"
+        console.print(only_local("LocalHost", port: port) else error.message)
+        console.print(only_local("example.com", port: port) else error.message)
+        console.print(only_local("Sub.Example.com", port: 0) else error.message)
+    else if what == "carried"
+        local_only(port)
+        console.print(call_any("127.0.0.1", port: port) else error.message)
+    else if what == "closes"
+        closes_with_its_block(port) else console.print(error.message)
+    else if what == "tasks"
+        many_at_once(port) else console.print(error.message)
+    else if what == "timeout"
+        console.print(gives_up(port) else error.message)
+        console.print("after the time was up: {ask(port, question: "closed? quiet") else error.message}")
+    else if what == "lends"
+        lends(port) else console.print(error.message)
+    else if what == "listens"
+        listens(port) else console.print(error.message)
+    else if what == "large"
+        large(port) else console.print(error.message)
+    else if what == "hangs up"
+        const connection = network.connect("localhost", port: port) else return
+        send(connection, line: "hang up") else return
+        clock.sleep(0.2)
+        var data = "".to_bytes()
+        for number in range(1, to: 200000)
+            data.add(1)
+        end
+        // The first of these may still be taken by the system. One of them fails.
+        connection.write(data) else
+            console.print(error.message)
+            return
+        end
+        connection.write(data) else console.print(error.message)
+    end
+end

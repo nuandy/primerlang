@@ -1,0 +1,2538 @@
+=== bit: a result that is not an integer stops the program
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ console.print("{4.shifted_left(61)}")
+end
+--- run
+--- stops 6
+Integer overflow.
+=== bit: a result that is not an integer stops the program (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ console.print("{1.shifted_left(63)}")
+end
+--- run
+--- stops 6
+Integer overflow.
+=== bit: a result that is not an integer stops the program (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most = 9223372036854775807
+ console.print("{most.bit_not()}")
+end
+--- run
+--- stops 7
+Integer overflow.
+=== bit: a result that is not an integer stops the program (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least = -9223372036854775807
+ console.print("{least.bit_xor(1)}")
+end
+--- run
+--- stops 7
+Integer overflow.
+=== bit: a result that is not an integer stops the program (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ console.print("{1.shifted_left(64)}")
+end
+--- run
+--- stops 6
+A shift is by 0 to 63 bits, but this one is by 64.
+=== bit: a result that is not an integer stops the program (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ console.print("{1.shifted_right(-1)}")
+end
+--- run
+--- stops 6
+A shift is by 0 to 63 bits, but this one is by -1.
+=== bit: on bytes
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const low: Byte = 0x0F
+ const high: Byte = 0xF0
+ console.print("{low.bit_and(high)} {low.bit_or(high)} {low.bit_xor(0xFF)}")
+ const flipped: Byte = low.bit_not()
+ console.print("{flipped}")
+end
+--- run
+--- prints
+0 255 240
+240
+=== bit: on integers
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ console.print("{12.bit_and(10)} {12.bit_or(10)} {12.bit_xor(10)} {12.bit_not()}")
+ console.print("{3.shifted_left(4)} {(-3).shifted_left(4)} {48.shifted_right(4)}")
+ console.print("{(-1).bit_and(0xFF)} {(-9).shifted_right(1)}")
+end
+--- run
+--- prints
+8 14 6 -13
+48 -48 3
+255 -5
+=== bit: the types do not mix
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Integer
+ const mask: Byte = 1
+ return 5.bit_and(mask)
+end
+--- check
+--- problems
+main.primer:6:19 `bit_and` expects Integer for `other`, but this is Byte.
+=== bit: the types do not mix (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Integer
+ return 5.bit_or(1.5)
+end
+--- check
+--- problems
+main.primer:5:18 `bit_or` expects Integer for `other`, but this is Decimal.
+=== bit: the types do not mix (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Integer
+ return 5.shifted_left("1")
+end
+--- check
+--- problems
+main.primer:5:24 `shifted_left` expects Integer for `by`, but this is Text.
+=== bit: the types do not mix (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(b: Byte) returns Byte
+ return b.shifted_left(b)
+end
+--- check
+--- problems
+main.primer:5:24 `shifted_left` expects Integer for `by`, but this is Byte.
+=== low level checker: a byte is calculated with like the other whole numbers
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Byte = 7
+ console.print("{a + a} {a * 36} {a - 7} {250 % a}")
+end
+--- run
+--- prints
+14 252 0 5
+=== low level checker: a byte is calculated with like the other whole numbers (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Byte = 7
+ console.print("{a * 37}")
+end
+--- run
+--- stops 7
+Byte overflow.
+=== low level checker: a byte is calculated with like the other whole numbers (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Byte = 7
+ const n = 1
+ console.print("{a + n}")
+end
+--- check
+--- problems
+main.primer:8:20 `+` needs both sides to be the same type, but these are Byte and Integer. Convert the Byte with `.to_integer()`.
+=== low level checker: a byte is calculated with like the other whole numbers (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Byte = 7
+ const n = 1
+ console.print("{a == n}")
+end
+--- check
+--- problems
+main.primer:8:20 Cannot compare Byte with Integer.
+=== low level checker: a byte is calculated with like the other whole numbers (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a = 7.to_byte()
+ console.print("{a}")
+end
+--- check
+--- problems
+main.primer:6:14 `to_byte` can fail with ConversionError. Handle it with `else`, or pass it on with `try`.
+=== low level checker: a byte is from 0 to 255
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Byte = 256
+ console.print("{a}")
+end
+--- check
+--- problems
+main.primer:6:18 A Byte is a whole number from 0 to 255, and this is 256.
+=== low level checker: a byte is from 0 to 255 (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Byte = -1
+ console.print("{a}")
+end
+--- check
+--- problems
+main.primer:6:18 A Byte is a whole number from 0 to 255, so it cannot be negative.
+=== low level checker: a byte is from 0 to 255 (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const n = 7
+ const a: Byte = n
+ console.print("{a}")
+end
+--- check
+--- problems
+main.primer:7:18 `a` is declared as Byte, but this value is Integer.
+=== low level checker: a number too large to write
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Float = 10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000.0
+ console.print("{a}")
+end
+--- check
+--- problems
+main.primer:6:19 This number is too large for a Float.
+=== low level checker: a number with a point is a float where one is expected
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record P
+ x: Float
+end
+function half(x: Float) returns Float
+ return x / 2.0
+end
+function main()
+ uses console
+ const a: Float = 1.5
+ const b = a * 2.0 + 0.5 - half(3.0)
+ const c = 2.0 * a
+ const p = P(x: -0.5)
+ const list: List<Float> = [1.0, 2.5]
+ const maybe: Float? = 0.25
+ var sum: Float = 0.0
+ sum = sum + 1.5
+ console.print("{a} {b} {c} {p} {list} {maybe} {sum} {a < 2.0} {a == 1.5}")
+end
+--- check
+=== low level checker: a whole number is a byte where one is expected
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Byte = 65
+ const list: List<Byte> = [0, 255]
+ var counts: Map<Byte, Integer> = [:]
+ counts.set(a, value: 1)
+ console.print("{a} {list} {counts} {a == 65} {a < 66} {65 == a} {list.sort()}")
+end
+--- check
+=== low level checker: bytes are written like a list
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ var data: Bytes = [72, 105]
+ const none: Bytes = []
+ data.add(33)
+ data[0] = 74
+ data.add_all(none)
+ for byte in data
+   console.print("{byte.to_integer() + 1}")
+ end
+ console.print("{data} {data[1]} {data == [74, 105, 33]} {data.copy() == none}")
+end
+--- check
+=== low level checker: bytes follow the ownership rules
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const data: Bytes = [1]
+ data.add(2)
+ console.print("{data}")
+end
+--- check
+--- problems
+main.primer:7:7 `data` is a const, so it cannot be changed. Declare it with `var` to allow changes.
+=== low level checker: bytes follow the ownership rules (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const data: Bytes = [1]
+ const both: List<Bytes> = [data]
+ console.print("{both}")
+end
+--- check
+--- problems
+main.primer:7:29 This would give `data` away. Write `move data` to hand it over, or `data.copy()` to keep it.
+=== low level checker: bytes follow the ownership rules (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ var data: Bytes = [1]
+ for byte in data
+   data.add(byte)
+ end
+ console.print("{data}")
+end
+--- check
+--- problems
+main.primer:8:9 `data` cannot be changed while `byte` is still reading it.
+=== low level checker: files of bytes need the files effect
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const data = files.read_bytes("x") else []
+ console.print("{data}")
+end
+--- check
+--- problems
+main.primer:6:21 `files.read_bytes` uses `files`, but function `main` does not declare it. Add `uses files` under its signature.
+=== low level checker: float and integer do not mix
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Float = 1.5
+ console.print("{a * 2}")
+end
+--- check
+--- problems
+main.primer:7:20 `*` needs both sides to be the same type, but these are Float and Integer. Convert the Integer with `.to_float()`.
+=== low level checker: float and integer do not mix (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Float = 1.5
+ console.print("{2 * a}")
+end
+--- check
+--- problems
+main.primer:7:20 `*` needs both sides to be the same type, but these are Integer and Float. Convert the Integer with `.to_float()`.
+=== low level checker: float and integer do not mix (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Float = 2
+ console.print("{a}")
+end
+--- check
+--- problems
+main.primer:6:19 `a` is declared as Float, but this value is Integer.
+=== low level checker: the items of bytes are bytes
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const n = 5
+ const data: Bytes = [n]
+ console.print("{data}")
+end
+--- check
+--- problems
+main.primer:7:23 Bytes hold Byte values, but this item is Integer. Convert it with `.to_byte()`.
+=== low level checker: the items of bytes are bytes (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const data: Bytes = [300]
+ console.print("{data}")
+end
+--- check
+--- problems
+main.primer:6:23 A Byte is a whole number from 0 to 255, and this is 300.
+=== low level checker: the items of bytes are bytes (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ var data: Bytes = [1]
+ data.add(1000)
+ console.print("{data}")
+end
+--- check
+--- problems
+main.primer:7:11 A Byte is a whole number from 0 to 255, and this is 1000.
+=== low level checker: what a float can and cannot do
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Float = 1.5
+ console.print("{a % 2.0}")
+end
+--- check
+--- problems
+main.primer:7:20 `%` does not work on Float.
+=== low level checker: what a float can and cannot do (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function count(prices: Map<Float, Text>) returns Integer
+ return prices.length()
+end
+function main()
+ uses console
+ console.print("none")
+end
+--- check
+--- problems
+main.primer:4:24 Map keys must be Text or Integer, not Float.
+=== low level checker: what a float can and cannot do (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function biggest<T>(a: T, b: T) returns T
+ where T is Comparable
+ if a > b
+  return a.copy()
+ end
+ return b.copy()
+end
+function main()
+ uses console
+ const a: Float = 1.5
+ const list: List<Float> = [a]
+ console.print("{biggest(a, b: 2.5)} {list.sort()} {list.contains(a)}")
+end
+--- check
+=== low level checker: what bytes cannot do
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const data: Bytes = [1]
+ const list: List<Byte> = data.copy()
+ console.print("{list}")
+end
+--- check
+--- problems
+main.primer:7:32 `list` is declared as List<Byte>, but this value is Bytes.
+=== low level checker: what bytes cannot do (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function count(seen: Map<Bytes, Integer>) returns Integer
+ return seen.length()
+end
+function main()
+ uses console
+ console.print("none")
+end
+--- check
+--- problems
+main.primer:4:22 Map keys must be Text or Integer, not Bytes.
+=== low level checker: what bytes cannot do (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const data: Bytes = [1]
+ console.print("{data.to_text()}")
+end
+--- check
+--- problems
+main.primer:7:23 `to_text` can fail with ConversionError. Handle it with `else`, or pass it on with `try`.
+=== low level checker: without that it is a decimal
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Float = 1.5
+ var sum = 0.0
+ sum = sum + a
+ console.print("{sum}")
+end
+--- check
+--- problems
+main.primer:8:12 `+` needs both sides to be the same type, but these are Decimal and Float. Convert one side with `.to_float()` or `.to_decimal()`. A number written with a point is a Decimal unless a Float is expected, as in `var total: Float = 0.0`.
+=== low level interpreter: a float is always a number
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const x: Float = 1.0
+ const zero: Float = 0.0
+ console.print("{x / zero}")
+end
+--- run
+--- stops 8
+Division by zero.
+=== low level interpreter: a float is always a number (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ var x: Float = 10.0
+ for step in range(1, to: 400)
+   x = x * x
+ end
+ console.print("{x}")
+end
+--- run
+--- stops 8
+The result is too large for a Float.
+=== low level interpreter: a float is always a number (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const x: Float = -1.0
+ console.print("{x.square_root()}")
+end
+--- run
+--- stops 7
+square_root needs a number that is not negative.
+=== low level interpreter: a float is always a number (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ var x: Float = 10.0
+ for step in range(1, to: 5)
+   x = x * x
+ end
+ console.print("{x.to_integer()}")
+end
+--- run
+--- stops 10
+This Float is too large to be an Integer.
+=== low level interpreter: a float is always a number (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const x: Float = 1.0
+ console.print("{x.round(16)}")
+end
+--- run
+--- stops 7
+round on a Float needs between 0 and 15 places.
+=== low level interpreter: bytes
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Byte = 65
+ console.print("{a} {a.to_integer() + 1} {66.to_byte() else 0} {300.to_byte() else 0}")
+ var data: Bytes = [72, 105]
+ data.add(33)
+ data.add_all("é".to_bytes())
+ data[1] = 111
+ console.print("{data} {data.length()} {data[0]} {data.first() else 0} {data.last() else 0}")
+ console.print("{data.to_text() else "?"} {data.slice(1, length: 2)} {data.contains(33)} {data.contains(a)}")
+ const bad: Bytes = [255]
+ const none: Bytes = []
+ console.print("{bad.to_text() else "not text"} {none} {none.is_empty()} {none.first() else 7} {bad == [255]}")
+end
+--- run
+--- prints
+65 66 66 0
+[72, 111, 33, 195, 169] 5 72 72 169
+Ho!é [111, 33] true false
+not text [] true 7 true
+=== low level interpreter: bytes stop outside their length
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const data: Bytes = [1, 2]
+ console.print("{data[2]}")
+end
+--- run
+--- stops 7
+Index 2 is outside the bytes, which have 2 item(s).
+=== low level interpreter: bytes stop outside their length (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ var data: Bytes = [1, 2]
+ data[-1] = 3
+ console.print("{data}")
+end
+--- run
+--- stops 7
+Index -1 is outside the bytes, which have 2 item(s).
+=== low level interpreter: float and decimal
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const x: Float = 0.1
+ const exact = 0.1
+ console.print("{x.to_decimal() + 0.2} {exact.to_float() + 0.2} {(x + 0.2).to_decimal()} {0.1 + 0.2}")
+end
+--- run
+--- prints
+0.3 0.30000000000000004 0.30000000000000004 0.3
+=== low level interpreter: float arithmetic
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const tenth: Float = 0.1
+ const third: Float = 1.0 / 3.0
+ console.print("{tenth + 0.2} {tenth + 0.2 == 0.3} {third} {third * 3.0} {-tenth} {7.to_float() / 2.0}")
+ console.print("{third.round(3)} {(tenth + 0.2).round(2) == 0.3} {(third * 10.0).floor()} {third.ceiling()}")
+end
+--- run
+--- prints
+0.30000000000000004 false 0.3333333333333333 1.0 -0.1 3.5
+0.333 true 3.0 1.0
+=== low level interpreter: float functions
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const x: Float = -2.5
+ const nine: Float = 9.0
+ console.print("{x.absolute()} {nine.square_root()} {x.to_integer()} {x.round(0)} {x.to_text().length()}")
+ console.print("{"3.25".to_float() else 0.0} {"1e3".to_float() else 0.0} {"x".to_float() else -1.0} {"1e999".to_float() else -2.0}")
+end
+--- run
+--- prints
+2.5 3.0 -2 -3.0 4
+3.25 1000.0 -1.0 -2.0
+=== number base: base 16 and base 2
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const mask: Byte = 0xF0
+ console.print("{0xFF} {0xff} {0b1010} {0x7FFF_FFFF} {0b1111_0000} {mask}")
+ console.print("{0x10 + 0b11} {-0x10} {0x7FFFFFFFFFFFFFFF}")
+end
+--- run
+--- prints
+255 255 10 2147483647 240 240
+19 -16 9223372036854775807
+=== number base: digits must follow
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Integer
+ return 0x
+end
+--- check
+--- problems
+main.primer:5:9 A number that starts with `0x` needs digits after it, as in `0xFF`.
+=== number base: digits must follow (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Integer
+ return 0b2
+end
+--- check
+--- problems
+main.primer:5:9 A number that starts with `0b` needs digits after it, as in `0b1010`.
+=== number base: the limits are those of the type
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Integer
+ return 0x8000000000000000
+end
+--- check
+--- problems
+main.primer:5:9 This number is too large for an Integer, which holds whole numbers up to 9223372036854775807.
+=== number base: the limits are those of the type (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Byte
+ const b: Byte = 0x100
+ return b
+end
+--- check
+--- problems
+main.primer:5:18 A Byte is a whole number from 0 to 255, and this is 256.
+=== sized integer: a conversion that fails says why
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const value = 70000.to_uint16() else
+   console.print(error.message)
+   return
+  end
+ console.print("{value}")
+end
+--- run
+--- prints
+70000 is not a UInt16 (0 to 65535)
+=== sized integer: a conversion that fails says why (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const value = (0 - 1).to_uint32() else
+   console.print(error.message)
+   return
+  end
+ console.print("{value}")
+end
+--- run
+--- prints
+-1 is not a UInt32 (0 to 4294967295)
+=== sized integer: a conversion that fails says why (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const value = 128.to_int8() else
+   console.print(error.message)
+   return
+  end
+ console.print("{value}")
+end
+--- run
+--- prints
+128 is not an Int8 (-128 to 127)
+=== sized integer: a conversion that fails says why (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const value = (0 - 40000).to_int16() else
+   console.print(error.message)
+   return
+  end
+ console.print("{value}")
+end
+--- run
+--- prints
+-40000 is not an Int16 (-32768 to 32767)
+=== sized integer: a conversion that fails says why (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const value = 3000000000.to_int32() else
+   console.print(error.message)
+   return
+  end
+ console.print("{value}")
+end
+--- run
+--- prints
+3000000000 is not an Int32 (-2147483648 to 2147483647)
+=== sized integer: a conversion that fails says why (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Int8
+ return 5.to_int8()
+end
+--- check
+--- problems
+main.primer:5:11 `to_int8` can fail with ConversionError. Handle it with `else`, or pass it on with `try`.
+=== sized integer: a conversion that fails says why (7)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Int8) returns Int16
+ return a.to_int16() else 0
+end
+--- check
+--- problems
+main.primer:5:22 `else` handles a call that can fail or a value that may be absent, but this is always a Int16.
+=== sized integer: a conversion that fails says why (8)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Float) returns Int16
+ return a.to_int16() else 0
+end
+--- check
+--- problems
+main.primer:5:11 Float has no function `to_int16`.
+=== sized integer: a number outside the range is refused
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Int8
+ return 128
+end
+--- check
+--- problems
+main.primer:5:9 An Int8 is a whole number from -128 to 127, and this is 128.
+=== sized integer: a number outside the range is refused (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Int8
+ return -129
+end
+--- check
+--- problems
+main.primer:5:9 An Int8 is a whole number from -128 to 127, and this is -129.
+=== sized integer: a number outside the range is refused (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Int16
+ return 32768
+end
+--- check
+--- problems
+main.primer:5:9 An Int16 is a whole number from -32768 to 32767, and this is 32768.
+=== sized integer: a number outside the range is refused (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Int16
+ return -32769
+end
+--- check
+--- problems
+main.primer:5:9 An Int16 is a whole number from -32768 to 32767, and this is -32769.
+=== sized integer: a number outside the range is refused (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Int32
+ return 2147483648
+end
+--- check
+--- problems
+main.primer:5:9 An Int32 is a whole number from -2147483648 to 2147483647, and this is 2147483648.
+=== sized integer: a number outside the range is refused (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Int32
+ return -2147483649
+end
+--- check
+--- problems
+main.primer:5:9 An Int32 is a whole number from -2147483648 to 2147483647, and this is -2147483649.
+=== sized integer: a number outside the range is refused (7)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns UInt16
+ return 65536
+end
+--- check
+--- problems
+main.primer:5:9 A UInt16 is a whole number from 0 to 65535, and this is 65536.
+=== sized integer: a number outside the range is refused (8)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns UInt16
+ return -1
+end
+--- check
+--- problems
+main.primer:5:9 A UInt16 is a whole number from 0 to 65535, so it cannot be negative.
+=== sized integer: a number outside the range is refused (9)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns UInt32
+ return 4294967296
+end
+--- check
+--- problems
+main.primer:5:9 A UInt32 is a whole number from 0 to 4294967295, and this is 4294967296.
+=== sized integer: a number outside the range is refused (10)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns UInt32
+ return -1
+end
+--- check
+--- problems
+main.primer:5:9 A UInt32 is a whole number from 0 to 4294967295, so it cannot be negative.
+=== sized integer: a number outside the range is refused (11)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Int8
+ return 0x80
+end
+--- check
+--- problems
+main.primer:5:9 An Int8 is a whole number from -128 to 127, and this is 128.
+=== sized integer: a number outside the range is refused (12)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns UInt16?
+ return 99999999999999999999
+end
+--- check
+--- problems
+main.primer:5:9 A UInt16 is a whole number from 0 to 65535, and this is 99999999999999999999.
+=== sized integer: a number outside the range is refused (13)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns UInt16
+ return -0
+end
+--- check
+=== sized integer: a number written out is one where one is expected
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const low_Int8: Int8 = -128
+ const high_Int8: Int8 = 127
+ console.print("{low_Int8} {high_Int8}")
+ const low_Int16: Int16 = -32768
+ const high_Int16: Int16 = 32767
+ console.print("{low_Int16} {high_Int16}")
+ const low_Int32: Int32 = -2147483648
+ const high_Int32: Int32 = 2147483647
+ console.print("{low_Int32} {high_Int32}")
+ const low_UInt16: UInt16 = 0
+ const high_UInt16: UInt16 = 65535
+ console.print("{low_UInt16} {high_UInt16}")
+ const low_UInt32: UInt32 = 0
+ const high_UInt32: UInt32 = 4294967295
+ console.print("{low_UInt32} {high_UInt32}")
+end
+--- run
+--- prints
+-128 127
+-32768 32767
+-2147483648 2147483647
+0 65535
+0 4294967295
+=== sized integer: bit operations stay in the type
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const flags: UInt16 = 0xF0F0
+ const mask: UInt16 = 0x0FF0
+ console.print("{flags.bit_and(mask)} {flags.bit_or(mask)} {flags.bit_xor(mask)} {flags.bit_not()}")
+ const wide: UInt32 = 0xFFFF0000
+ console.print("{wide.bit_not()} {wide.bit_xor(0xFFFFFFFF)} {wide.bit_and(0x80000000)}")
+ const small: Int8 = -128
+ const other: Int8 = 127
+ console.print("{small.bit_not()} {small.bit_or(other)} {small.bit_xor(other)} {small.bit_and(other)}")
+ const middle: Int16 = -2
+ const whole: Int32 = 2147483647
+ console.print("{middle.bit_not()} {middle.bit_and(0xFF)} {whole.bit_not()} {whole.bit_xor(-1)}")
+ const kept: UInt16 = flags.bit_and(mask).bit_not()
+ console.print("{kept}")
+end
+--- run
+--- prints
+240 65520 65280 3855
+65535 65535 2147483648
+127 -1 -1 0
+1 254 -2147483648 -2147483648
+65295
+=== sized integer: bit operations stay in the type (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: UInt16, b: UInt32) returns UInt16
+ return a.bit_and(b)
+end
+--- check
+--- problems
+main.primer:5:19 `bit_and` expects UInt16 for `other`, but this is UInt32.
+=== sized integer: bit operations stay in the type (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: UInt16) returns UInt16
+ return a.bit_and(70000)
+end
+--- check
+--- problems
+main.primer:5:19 A UInt16 is a whole number from 0 to 65535, and this is 70000.
+=== sized integer: bit operations stay in the type (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Int8) returns Integer
+ return a.bit_not()
+end
+--- check
+--- problems
+main.primer:5:11 Function `f` returns Integer, but this value is Int8.
+=== sized integer: comparing and ordering
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Packet
+ size: UInt16
+ name: Text
+end
+function size_of(packet: Packet) returns UInt16
+ return packet.size
+end
+function largest<T>(values: List<T>) returns Integer
+ where T is Comparable
+ var best = 0
+ var index = 0
+ for value in values
+  if value > values[best]
+   best = index
+  end
+  index = index + 1
+ end
+ return best
+end
+function main()
+ uses console
+ const low: Int8 = -128
+ const high: Int8 = 127
+ const port: UInt16 = 8080
+ console.print("{low < high} {low == -128} {port != 80} {port >= 8080} {high > 127}")
+ const packets = [Packet(size: 900, name: "b"), Packet(size: 60, name: "a")]
+ console.print("{packets.sort_by(size_of)}")
+ const sizes: List<UInt32> = [4000000000, 7, 65536]
+ console.print("{sizes[largest(sizes)]} {sizes.sort()} {low.to_text() + "!"}")
+end
+--- run
+--- prints
+true true true true false
+[Packet(size: 60, name: "a"), Packet(size: 900, name: "b")]
+4000000000 [7, 65536, 4000000000] -128!
+=== sized integer: converting from and to integer
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const fits_Int8 = (-128).to_int8() else 1
+ const also_Int8 = 127.to_int8() else 1
+ console.print("{fits_Int8} {also_Int8} {128.to_int8() else 1} {(-128 - 1).to_int8() else 1} {also_Int8.to_integer() + 1}")
+ const fits_Int16 = (-32768).to_int16() else 1
+ const also_Int16 = 32767.to_int16() else 1
+ console.print("{fits_Int16} {also_Int16} {32768.to_int16() else 1} {(-32768 - 1).to_int16() else 1} {also_Int16.to_integer() + 1}")
+ const fits_Int32 = (-2147483648).to_int32() else 1
+ const also_Int32 = 2147483647.to_int32() else 1
+ console.print("{fits_Int32} {also_Int32} {2147483648.to_int32() else 1} {(-2147483648 - 1).to_int32() else 1} {also_Int32.to_integer() + 1}")
+ const fits_UInt16 = (0).to_uint16() else 1
+ const also_UInt16 = 65535.to_uint16() else 1
+ console.print("{fits_UInt16} {also_UInt16} {65536.to_uint16() else 1} {(0 - 1).to_uint16() else 1} {also_UInt16.to_integer() + 1}")
+ const fits_UInt32 = (0).to_uint32() else 1
+ const also_UInt32 = 4294967295.to_uint32() else 1
+ console.print("{fits_UInt32} {also_UInt32} {4294967296.to_uint32() else 1} {(0 - 1).to_uint32() else 1} {also_UInt32.to_integer() + 1}")
+end
+--- run
+--- prints
+-128 127 1 1 128
+-32768 32767 1 1 32768
+-2147483648 2147483647 1 1 2147483648
+0 65535 1 1 65536
+0 4294967295 1 1 4294967296
+=== sized integer: in every place a value can be
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Header
+ port: UInt16
+ length: UInt32
+ offset: Int16
+end
+function double_check(port: UInt16, fallback: Int8) returns UInt16
+ return port
+end
+function first_of(values: List<Int32>) returns Int32?
+ return values.sort().first()
+end
+function standard() returns UInt16
+ return 0x1F90
+end
+function main()
+ uses console
+ const header = Header(port: 443, length: 0xFFFF_FFFF, offset: -5)
+ var maybe: Int32? = nothing
+ console.print("{header} {maybe else 7}")
+ maybe = -2147483648
+ var port: UInt16 = 80
+ port = 8080
+ console.print("{maybe else 7} {port} {double_check(22, fallback: -1)} {standard()}")
+ const values: List<Int32> = [5, -3, 2147483647]
+ console.print("{values.sort()} {first_of(values) else 0} {values.contains(-3)} {values[0]}")
+ var names: Map<UInt16, Text> = [:]
+ names.set(80, value: "http")
+ names.set(port, value: "proxy")
+ console.print("{names} {names.get(80) else "?"}")
+ for value in values
+  console.print("{value} {value.to_text()} {value.to_integer() + 1}")
+ end
+end
+--- run
+--- prints
+Header(port: 443, length: 4294967295, offset: -5) 7
+-2147483648 8080 22 8080
+[-3, 5, 2147483647] -3 true 5
+[80: "http", 8080: "proxy"] http
+5 5 6
+-3 -3 -2
+2147483647 2147483647 2147483648
+=== sized integer: the names are taken
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Int8
+ n: Integer
+end
+--- check
+--- problems
+main.primer:4:8 The name `Int8` is already used by a built-in type.
+=== sized integer: the names are taken (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Int16
+ n: Integer
+end
+--- check
+--- problems
+main.primer:4:8 The name `Int16` is already used by a built-in type.
+=== sized integer: the names are taken (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Int32
+ n: Integer
+end
+--- check
+--- problems
+main.primer:4:8 The name `Int32` is already used by a built-in type.
+=== sized integer: the names are taken (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record UInt16
+ n: Integer
+end
+--- check
+--- problems
+main.primer:4:8 The name `UInt16` is already used by a built-in type.
+=== sized integer: the names are taken (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record UInt32
+ n: Integer
+end
+--- check
+--- problems
+main.primer:4:8 The name `UInt32` is already used by a built-in type.
+=== sized integer: the types do not mix
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Int32, b: Integer) returns Boolean
+ return a < b
+end
+--- check
+--- problems
+main.primer:5:11 `<` needs both sides to be the same type, but these are Int32 and Integer. Convert the Int32 with `.to_integer()`.
+=== sized integer: the types do not mix (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Integer, b: UInt16) returns Boolean
+ return a == b
+end
+--- check
+--- problems
+main.primer:5:11 Cannot compare Integer with UInt16.
+=== sized integer: the types do not mix (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Int8, b: Int16) returns Boolean
+ return a <= b
+end
+--- check
+--- problems
+main.primer:5:11 `<=` needs both sides to be the same type, but these are Int8 and Int16.
+=== sized integer: the types do not mix (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Byte) returns UInt16
+ return a
+end
+--- check
+--- problems
+main.primer:5:9 Function `f` returns UInt16, but this value is Byte.
+=== sized integer: the types do not mix (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Integer) returns Int32
+ return a
+end
+--- check
+--- problems
+main.primer:5:9 Function `f` returns Int32, but this value is Integer.
+=== sized integer: the types do not mix (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Int32) returns Integer
+ return a
+end
+--- check
+--- problems
+main.primer:5:9 Function `f` returns Integer, but this value is Int32.
+=== sized integer: the types do not mix (7)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns List<UInt16>
+ return [1, 70000]
+end
+--- check
+--- problems
+main.primer:5:13 A UInt16 is a whole number from 0 to 65535, and this is 70000.
+=== sized integer: the types do not mix (8)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Int8
+ return 1.5
+end
+--- check
+--- problems
+main.primer:5:9 Function `f` returns Int8, but this value is Decimal.
+=== small arithmetic: a result outside the type stops the program
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: Int8 = 127
+ console.print("{most + 1}")
+end
+--- run
+--- stops 7
+Int8 overflow.
+=== small arithmetic: a result outside the type stops the program (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: Int8 = -128
+ console.print("{least - 1}")
+end
+--- run
+--- stops 7
+Int8 overflow.
+=== small arithmetic: a result outside the type stops the program (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: Int8 = 127
+ console.print("{most * 2}")
+end
+--- run
+--- stops 7
+Int8 overflow.
+=== small arithmetic: a result outside the type stops the program (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: Int8 = 127
+ console.print("{most.shifted_left(1)}")
+end
+--- run
+--- stops 7
+Int8 overflow.
+=== small arithmetic: a result outside the type stops the program (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: Int8 = -128
+ console.print("{-least}")
+end
+--- run
+--- stops 7
+Int8 overflow.
+=== small arithmetic: a result outside the type stops the program (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: Int8 = -128
+ console.print("{least.absolute()}")
+end
+--- run
+--- stops 7
+Int8 overflow.
+=== small arithmetic: a result outside the type stops the program (7)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: Int8 = -128
+ console.print("{least.divided_by(-1)}")
+end
+--- run
+--- stops 7
+Int8 overflow.
+=== small arithmetic: a result outside the type stops the program (8)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: Int16 = 32767
+ console.print("{most + 1}")
+end
+--- run
+--- stops 7
+Int16 overflow.
+=== small arithmetic: a result outside the type stops the program (9)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: Int16 = -32768
+ console.print("{least - 1}")
+end
+--- run
+--- stops 7
+Int16 overflow.
+=== small arithmetic: a result outside the type stops the program (10)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: Int16 = 32767
+ console.print("{most * 2}")
+end
+--- run
+--- stops 7
+Int16 overflow.
+=== small arithmetic: a result outside the type stops the program (11)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: Int16 = 32767
+ console.print("{most.shifted_left(1)}")
+end
+--- run
+--- stops 7
+Int16 overflow.
+=== small arithmetic: a result outside the type stops the program (12)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: Int16 = -32768
+ console.print("{-least}")
+end
+--- run
+--- stops 7
+Int16 overflow.
+=== small arithmetic: a result outside the type stops the program (13)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: Int16 = -32768
+ console.print("{least.absolute()}")
+end
+--- run
+--- stops 7
+Int16 overflow.
+=== small arithmetic: a result outside the type stops the program (14)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: Int16 = -32768
+ console.print("{least.divided_by(-1)}")
+end
+--- run
+--- stops 7
+Int16 overflow.
+=== small arithmetic: a result outside the type stops the program (15)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: Int32 = 2147483647
+ console.print("{most + 1}")
+end
+--- run
+--- stops 7
+Int32 overflow.
+=== small arithmetic: a result outside the type stops the program (16)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: Int32 = -2147483648
+ console.print("{least - 1}")
+end
+--- run
+--- stops 7
+Int32 overflow.
+=== small arithmetic: a result outside the type stops the program (17)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: Int32 = 2147483647
+ console.print("{most * 2}")
+end
+--- run
+--- stops 7
+Int32 overflow.
+=== small arithmetic: a result outside the type stops the program (18)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: Int32 = 2147483647
+ console.print("{most.shifted_left(1)}")
+end
+--- run
+--- stops 7
+Int32 overflow.
+=== small arithmetic: a result outside the type stops the program (19)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: Int32 = -2147483648
+ console.print("{-least}")
+end
+--- run
+--- stops 7
+Int32 overflow.
+=== small arithmetic: a result outside the type stops the program (20)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: Int32 = -2147483648
+ console.print("{least.absolute()}")
+end
+--- run
+--- stops 7
+Int32 overflow.
+=== small arithmetic: a result outside the type stops the program (21)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: Int32 = -2147483648
+ console.print("{least.divided_by(-1)}")
+end
+--- run
+--- stops 7
+Int32 overflow.
+=== small arithmetic: a result outside the type stops the program (22)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: UInt16 = 65535
+ console.print("{most + 1}")
+end
+--- run
+--- stops 7
+UInt16 overflow.
+=== small arithmetic: a result outside the type stops the program (23)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: UInt16 = 0
+ console.print("{least - 1}")
+end
+--- run
+--- stops 7
+UInt16 overflow.
+=== small arithmetic: a result outside the type stops the program (24)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: UInt16 = 65535
+ console.print("{most * 2}")
+end
+--- run
+--- stops 7
+UInt16 overflow.
+=== small arithmetic: a result outside the type stops the program (25)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: UInt16 = 65535
+ console.print("{most.shifted_left(1)}")
+end
+--- run
+--- stops 7
+UInt16 overflow.
+=== small arithmetic: a result outside the type stops the program (26)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: UInt32 = 4294967295
+ console.print("{most + 1}")
+end
+--- run
+--- stops 7
+UInt32 overflow.
+=== small arithmetic: a result outside the type stops the program (27)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const least: UInt32 = 0
+ console.print("{least - 1}")
+end
+--- run
+--- stops 7
+UInt32 overflow.
+=== small arithmetic: a result outside the type stops the program (28)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: UInt32 = 4294967295
+ console.print("{most * 2}")
+end
+--- run
+--- stops 7
+UInt32 overflow.
+=== small arithmetic: a result outside the type stops the program (29)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const most: UInt32 = 4294967295
+ console.print("{most.shifted_left(1)}")
+end
+--- run
+--- stops 7
+UInt32 overflow.
+=== small arithmetic: a result outside the type stops the program (30)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Byte = 200
+ console.print("{a + 56}")
+end
+--- run
+--- stops 7
+Byte overflow.
+=== small arithmetic: a result outside the type stops the program (31)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Byte = 0
+ console.print("{a - 1}")
+end
+--- run
+--- stops 7
+Byte overflow.
+=== small arithmetic: a result outside the type stops the program (32)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: UInt16 = 5
+ console.print("{a.divided_by(0)}")
+end
+--- run
+--- stops 7
+Division by zero.
+=== small arithmetic: a result outside the type stops the program (33)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Int8 = 5
+ console.print("{a % 0}")
+end
+--- run
+--- stops 7
+Division by zero.
+=== small arithmetic: arithmetic stays in the type
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: UInt16 = 40000
+ const b: UInt16 = 25000
+ const small: Int8 = -100
+ console.print("{a - b} {b + 535} {b * 2} {a % 7} {a.divided_by(3)} {1 + b} {2 * b - a}")
+ console.print("{small + 27} {-small} {small.absolute()} {small * -1} {small % 7} {small.divided_by(-3)}")
+ const sum: UInt16 = a + b
+ var count: Int32 = 0
+ count = count - 1
+ count = 2 * count * count
+ const total: Byte = 200 + 55
+ const limit: Int8 = -100 - 28
+ const product: UInt32 = 65536 * 65535
+ console.print("{sum} {count} {total} {limit} {product}")
+end
+--- run
+--- prints
+15000 25535 50000 2 13333 25001 10000
+-73 100 100 100 -2 33
+65000 2 255 -128 4294901760
+=== small arithmetic: shifts
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: UInt16 = 40000
+ const small: Int8 = -100
+ const byte: Byte = 200
+ console.print("{a.shifted_right(4)} {a.shifted_right(15)} {small.shifted_right(1)} {small.shifted_right(7)}")
+ console.print("{byte.shifted_right(3)} {byte.shifted_left(0)} {small.shifted_left(0)} {a.shifted_right(0)}")
+ const one: UInt32 = 1
+ console.print("{one.shifted_left(31)} {one.shifted_left(31).shifted_right(31)}")
+end
+--- run
+--- prints
+2500 1 -50 -1
+25 200 -100 40000
+2147483648 1
+=== small arithmetic: shifts (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: UInt16 = 1
+ console.print("{a.shifted_left(16)}")
+end
+--- run
+--- stops 7
+A shift of a UInt16 is by 0 to 15 bits, but this one is by 16.
+=== small arithmetic: shifts (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Int8 = 1
+ console.print("{a.shifted_right(-1)}")
+end
+--- run
+--- stops 7
+A shift of an Int8 is by 0 to 7 bits, but this one is by -1.
+=== small arithmetic: shifts (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Byte = 1
+ console.print("{a.wrapping_shifted_left(8)}")
+end
+--- run
+--- stops 7
+A shift of a Byte is by 0 to 7 bits, but this one is by 8.
+=== small arithmetic: shifts (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Int32 = 1
+ console.print("{a.shifted_left(32)}")
+end
+--- run
+--- stops 7
+A shift of an Int32 is by 0 to 31 bits, but this one is by 32.
+=== small arithmetic: shifts (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: Int8 = 1
+ console.print("{a.shifted_left(7)}")
+end
+--- run
+--- stops 7
+Int8 overflow.
+=== small arithmetic: what the checker refuses
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: UInt16, b: UInt32) returns UInt32
+ return a + b
+end
+--- check
+--- problems
+main.primer:5:11 `+` needs both sides to be the same type, but these are UInt16 and UInt32.
+=== small arithmetic: what the checker refuses (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Int32, b: Integer) returns Integer
+ return a * b
+end
+--- check
+--- problems
+main.primer:5:11 `*` needs both sides to be the same type, but these are Int32 and Integer. Convert the Int32 with `.to_integer()`.
+=== small arithmetic: what the checker refuses (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Int16) returns Int16
+ return a / 2
+end
+--- check
+--- problems
+main.primer:5:11 `/` works on Decimals. For an Int16, use `a.divided_by(b)` for a whole-number result.
+=== small arithmetic: what the checker refuses (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Byte) returns Byte
+ return a / 2
+end
+--- check
+--- problems
+main.primer:5:11 `/` works on Decimals. For a Byte, use `a.divided_by(b)` for a whole-number result.
+=== small arithmetic: what the checker refuses (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: UInt16) returns UInt16
+ return -a
+end
+--- check
+--- problems
+main.primer:5:9 A UInt16 is a whole number from 0 to 65535, so it cannot be negative.
+=== small arithmetic: what the checker refuses (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Byte) returns Byte
+ return -a
+end
+--- check
+--- problems
+main.primer:5:9 A Byte is a whole number from 0 to 255, so it cannot be negative.
+=== small arithmetic: what the checker refuses (7)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: UInt16) returns UInt16
+ return a + 70000
+end
+--- check
+--- problems
+main.primer:5:13 A UInt16 is a whole number from 0 to 65535, and this is 70000.
+=== small arithmetic: what the checker refuses (8)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: UInt32) returns UInt32
+ return a.absolute()
+end
+--- check
+--- problems
+main.primer:5:11 UInt32 has no function `absolute`.
+=== small arithmetic: what the checker refuses (9)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Int8, b: Int16) returns Int8
+ return a.wrapping_add(b)
+end
+--- check
+--- problems
+main.primer:5:24 `wrapping_add` expects Int8 for `other`, but this is Int16.
+=== small arithmetic: what the checker refuses (10)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Int8) returns Int8
+ return a.shifted_left(a)
+end
+--- check
+--- problems
+main.primer:5:24 `shifted_left` expects Integer for `by`, but this is Int8.
+=== small arithmetic: what the checker refuses (11)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Integer) returns Integer
+ return a.wrapping_add(1)
+end
+--- check
+--- problems
+main.primer:5:11 Integer has no function `wrapping_add`.
+=== small arithmetic: what the checker refuses (12)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Int8) returns Integer
+ return a + 1
+end
+--- check
+--- problems
+main.primer:5:11 Function `f` returns Integer, but this value is Int8.
+=== small arithmetic: what the checker refuses (13)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Integer) returns Byte
+ return a + 1
+end
+--- check
+--- problems
+main.primer:5:11 Function `f` returns Byte, but this value is Integer.
+=== small arithmetic: what the checker refuses (14)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(a: Int8) returns Int8
+ return -a + 1 - a.absolute()
+end
+--- check
+=== small arithmetic: wrapping drops what does not fit
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const a: UInt16 = 40000
+ const b: UInt16 = 25000
+ const small: Int8 = -100
+ const byte: Byte = 200
+ console.print("{a.wrapping_add(b)} {a.wrapping_add(a)} {b.wrapping_subtract(a)} {a.wrapping_multiply(a)}")
+ console.print("{small.wrapping_add(small)} {small.wrapping_multiply(3)} {small.wrapping_subtract(100)}")
+ console.print("{byte.wrapping_add(100)} {byte.wrapping_shifted_left(1)} {byte.wrapping_multiply(byte)}")
+ const most: UInt32 = 0xFFFFFFFF
+ const least: Int32 = -2147483648
+ console.print("{most.wrapping_multiply(most)} {most.wrapping_add(1)} {least.wrapping_subtract(1)}")
+ console.print("{least.wrapping_multiply(least)} {most.wrapping_shifted_left(31)} {small.wrapping_shifted_left(2)}")
+end
+--- run
+--- prints
+65000 14464 50536 4096
+56 -44 56
+44 144 64
+1 0 2147483647
+0 2147483648 112
+=== low level interpreter: files of bytes
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console, files
+ const data: Bytes = [0, 255, 10, 13]
+ files.write_bytes("data.bin", contents: data) else
+  console.print(error.message)
+  return
+ end
+ const back = files.read_bytes("data.bin") else []
+ const missing = files.read_bytes("data.bin.none") else []
+ console.print("{back} {back == data} {missing.length()}")
+end
+--- run
+--- prints
+[0, 255, 10, 13] true 0
+--- leaves-bytes data.bin
+00ff0a0d
+=== low level interpreter: how floats are shown
+--- file main.primer
+module test
+import primer.console
+function main()
+ uses console
+ const number0: Float = "0.0".to_float() else 99.0
+ console.print("{number0}")
+ const number1: Float = "-0.0".to_float() else 99.0
+ console.print("{number1}")
+ const number2: Float = "1.0".to_float() else 99.0
+ console.print("{number2}")
+ const number3: Float = "1500.0".to_float() else 99.0
+ console.print("{number3}")
+ const number4: Float = "0.1".to_float() else 99.0
+ console.print("{number4}")
+ const number5: Float = "10000000000000000.0".to_float() else 99.0
+ console.print("{number5}")
+ const number6: Float = "100000000000000000.0".to_float() else 99.0
+ console.print("{number6}")
+ const number7: Float = "1.5e300".to_float() else 99.0
+ console.print("{number7}")
+ const number8: Float = "0.00001".to_float() else 99.0
+ console.print("{number8}")
+ const number9: Float = "0.000001".to_float() else 99.0
+ console.print("{number9}")
+ const number10: Float = "0.000000125".to_float() else 99.0
+ console.print("{number10}")
+ const number11: Float = "123456789.125".to_float() else 99.0
+ console.print("{number11}")
+ const number12: Float = "-0.00000000025".to_float() else 99.0
+ console.print("{number12}")
+ const number13: Float = "5.0e-324".to_float() else 99.0
+ console.print("{number13}")
+ const number14: Float = "1.7976931348623157e308".to_float() else 99.0
+ console.print("{number14}")
+ const number15: Float = "9007199254740992.0".to_float() else 99.0
+ console.print("{number15}")
+end
+--- run
+--- prints
+0.0
+0.0
+1.0
+1500.0
+0.1
+10000000000000000.0
+1.0e17
+1.5e300
+0.00001
+1.0e-6
+1.25e-7
+123456789.125
+-2.5e-10
+5.0e-324
+1.7976931348623157e308
+9007199254740992.0
+=== low level: UInt64 holds every pattern of 64 bits, without a sign
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    const big: UInt64 = 9223372036854775807
+    const bigger = big + 1
+    const top = (0).to_uint64() else 1
+    console.print("{big} {bigger} {top.bit_not()} {bigger > big} {top < bigger}")
+    console.print("{bigger.wrapping_add(bigger)} {top.bit_not().wrapping_add(2)} {top.wrapping_subtract(1)} {bigger.wrapping_multiply(3)}")
+    console.print("{bigger.shifted_right(62)} {bigger.wrapping_shifted_left(1)} {big.shifted_left(1)} {bigger.divided_by(3)} {bigger % 10}")
+    var items: List<UInt64> = [bigger, 3, big, 0]
+    console.print("{items.sort()} {items.length()} {items[0] == bigger}")
+    console.print("{bigger.to_text()} {big.to_integer() else -1} {bigger.to_integer() else -1}")
+end
+--- run
+--- prints
+9223372036854775807 9223372036854775808 18446744073709551615 true true
+0 1 18446744073709551615 9223372036854775808
+2 0 18446744073709551614 3074457345618258602 8
+[0, 3, 9223372036854775807, 9223372036854775808] 4 true
+9223372036854775808 9223372036854775807 -1
+=== low level: UInt64 stops the program when a result does not fit
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    const big: UInt64 = 9223372036854775807
+    console.print("{big * 2}")
+    console.print("{big * 3}")
+end
+--- run
+--- prints
+18446744073709551614
+--- stops 9
+UInt64 overflow.
+=== low level: UInt64 below zero stops the program
+--- file main.primer
+module main
+
+function main()
+    const small: UInt64 = 1
+    const less = small - 2
+end
+--- run
+--- stops 5
+UInt64 overflow.
+=== low level: converting to and from UInt64
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    const big: UInt64 = 9223372036854775807
+    const lost = (big + 1).to_integer() else
+        console.print(error.message)
+        const negative = (-5).to_uint64() else
+            console.print(error.message)
+            return
+        end
+        return
+    end
+end
+--- run
+--- prints
+9223372036854775808 is larger than the largest Integer
+-5 is not a UInt64 (0 to 18446744073709551615)
+=== low level: a UInt64 cannot be absent
+--- file main.primer
+module main
+
+function main()
+    const x: UInt64? = nothing
+    var items: List<UInt64> = [1]
+    const first = items.first()
+end
+--- check
+--- problems
+main.primer:4:14 A UInt64 cannot be absent (`UInt64?`): all of its 64 bits are its value, and none is left over for `nothing`. Check the length of a list before reading an item with `items[i]`.
+main.primer:6:25 A UInt64 cannot be absent (`UInt64?`): all of its 64 bits are its value, and none is left over for `nothing`. Check the length of a list before reading an item with `items[i]`.
+=== low level: widening without a check, and keeping the lowest bits
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    const byte: Byte = 200
+    const half: UInt16 = 60000
+    const word: UInt32 = 4000000000
+    const big: UInt64 = 9223372036854775807
+    console.print("{byte.to_uint16()} {byte.to_uint32()} {byte.to_uint64()} {half.to_uint32()} {half.to_uint64()} {word.to_uint64()}")
+    console.print("{half.wrapping_to_byte()} {word.wrapping_to_byte()} {word.wrapping_to_uint16()} {big.wrapping_to_uint32()} {big.wrapping_to_uint16()} {big.wrapping_to_byte()}")
+end
+--- run
+--- prints
+200 200 200 60000 60000 4000000000
+96 0 10240 4294967295 65535 255
+=== low level: widening is for types without a sign, to more bits
+--- file main.primer
+module main
+
+function main()
+    const word: UInt32 = 5
+    const small: Int16 = 5
+    const a = word.to_uint16()
+    const b = small.to_uint32()
+    const c = word.wrapping_to_uint64()
+end
+--- check
+--- problems
+main.primer:6:20 `to_uint16` can fail with ConversionError. Handle it with `else`, or pass it on with `try`.
+main.primer:7:21 `to_uint32` can fail with ConversionError. Handle it with `else`, or pass it on with `try`.
+main.primer:8:20 UInt32 has no function `wrapping_to_uint64`.
+=== low level: a UInt64 cannot be absent in what is written for any type either
+# The fourth security review, D2. `UInt64?` is refused where it is written, but a function or a record
+# with a type parameter came to one all the same, and then took the value 2^63 for `nothing`: a list that
+# began with it had no first item, and a box that held it was empty. Only the copy that is written for
+# UInt64 shows it, so it is refused when the program is built.
+--- file main.primer
+module main
+
+import primer.console
+
+function has_first<T>(items: List<T>) returns Boolean
+    if const found = items.first()
+        return true
+    end
+    return false
+end
+
+function main()
+    uses console
+    const big: UInt64 = 9223372036854775807
+    var items: List<UInt64> = [big + 1, 3]
+    console.print("{has_first(items)}")
+end
+--- file other.primer
+module other
+
+import primer.console
+
+function first_or<T>(items: List<T>, other: T) returns T
+    return items.first() else other.copy()
+end
+
+function main()
+    uses console
+    var items: List<UInt64> = [5, 3]
+    console.print("{first_or(items, other: 7)}")
+end
+--- file box.primer
+module box
+
+import primer.console
+
+record Box<T>
+    held: T?
+end
+
+function main()
+    uses console
+    const big: UInt64 = 9223372036854775807
+    const box = Box<UInt64>(held: big + 1)
+    console.print("{box}")
+end
+--- file others.primer
+module others
+
+import primer.console
+
+record Box<T>
+    held: T?
+end
+
+function has_first<T>(items: List<T>) returns Boolean
+    if const found = items.first()
+        return true
+    end
+    return false
+end
+
+function main()
+    uses console
+    var small: List<Integer> = [5, 3]
+    var words: List<Text> = []
+    var wide: List<UInt32> = [4000000000]
+    var large: List<UInt64> = [5]
+    console.print("{has_first(small)} {has_first(words)} {has_first(wide)} {large.length()} {Box<Integer>(held: 5)} {Box<UInt32>(held: nothing)}")
+end
+--- run
+--- says
+main.primer:6: error: Function `has_first`, used here with UInt64 for a type parameter, needs a `UInt64?`, and a UInt64 cannot be absent: all of its 64 bits are its value, and none is left over for `nothing`. Use it with another type, such as Integer.
+
+1 error(s). The program was not run.
+--- status 1
+--- primer run other.primer
+--- says
+other.primer:6: error: Function `first_or`, used here with UInt64 for a type parameter, needs a `UInt64?`, and a UInt64 cannot be absent: all of its 64 bits are its value, and none is left over for `nothing`. Use it with another type, such as Integer.
+
+1 error(s). The program was not run.
+--- status 1
+--- primer run box.primer
+--- says
+box.primer:12: error: Something that is written for any type, such as a record with a field `T?`, is used with UInt64 near this line. It needs a `UInt64?`, and a UInt64 cannot be absent: all of its 64 bits are its value, and none is left over for `nothing`. Use it with another type, such as Integer.
+
+1 error(s). The program was not run.
+--- status 1
+--- primer run others.primer
+--- prints
+true false true 1 Box(held: 5) Box(held: nothing)
+=== low level: powers, logarithms and angles on Integer, Float and Decimal, and primer.math
+--- file main.primer
+module main
+
+import primer.console
+import primer.math
+
+function main()
+    uses console
+    console.print("{2.power(10)} {3.power(0)} {(-2).power(3)}")
+    console.print("{12.gcd(18)} {(-12).gcd(18)} {4.lcm(6)} {0.lcm(5)} {3.minimum(7)} {3.maximum(7)}")
+    const x: Float = 2.0
+    const eight: Float = 8.0
+    const thousand: Float = 1000.0
+    const one: Float = 1.0
+    console.print("{x.power(0.5).round(6)} {x.exp().round(6)} {x.log().round(6)} {eight.log2()} {thousand.log10()}")
+    const half_turn = math.pi()
+    console.print("{half_turn.sin().round(6)} {half_turn.cos()} {(half_turn / 4.0).tan().round(6)}")
+    console.print("{one.asin().round(6)} {one.acos()} {one.atan().round(6)} {x.minimum(3.0)} {x.maximum(3.0)}")
+    const price: Decimal = 1.10
+    console.print("{price.power(2)} {price.power(0)} {2.0.power(-2)} {price.minimum(0.99)} {price.maximum(0.99)}")
+    console.print("{math.angle(1.0, x: -1.0).round(6)} {math.distance(3.0, y: 4.0)} {math.e().round(6)}")
+end
+--- run
+--- prints
+1024 1 -8
+6 6 12 0 3 7
+1.414214 7.389056 0.693147 3.0 3.0
+0.0 -1.0 1.0
+1.570796 0.0 0.785398 2.0 3.0
+1.2100 1.0 0.25 0.99 1.10
+2.356194 5.0 2.718282
+=== low level: powers, logarithms and angles stop the program (a negative exponent of an Integer)
+--- file main.primer
+module test
+import primer.console
+function main()
+ uses console
+ const n = 2
+ console.print("{n.power(-1)}")
+end
+--- run
+--- stops 6
+power of an Integer needs an exponent of 0 or more: a negative one makes a fraction, which a Float or a Decimal can hold.
+=== low level: powers, logarithms and angles stop the program (an Integer power too large)
+--- file main.primer
+module test
+import primer.console
+function main()
+ uses console
+ const n = 10
+ console.print("{n.power(19)}")
+end
+--- run
+--- stops 6
+Integer overflow.
+=== low level: powers, logarithms and angles stop the program (log of a negative number)
+--- file main.primer
+module test
+import primer.console
+function main()
+ uses console
+ const x: Float = -1.0
+ console.print("{x.log()}")
+end
+--- run
+--- stops 6
+log needs a number above zero.
+=== low level: powers, logarithms and angles stop the program (acos outside -1 to 1)
+--- file main.primer
+module test
+import primer.console
+function main()
+ uses console
+ const x: Float = 2.0
+ console.print("{x.acos()}")
+end
+--- run
+--- stops 6
+acos needs a number from -1 to 1.
+=== low level: powers, logarithms and angles stop the program (a fractional power of a negative number)
+--- file main.primer
+module test
+import primer.console
+function main()
+ uses console
+ const x: Float = -8.0
+ console.print("{x.power(0.5)}")
+end
+--- run
+--- stops 6
+power of a negative number needs a whole exponent: the result would not be a number.
+=== low level: powers, logarithms and angles stop the program (a Float power too large)
+--- file main.primer
+module test
+import primer.console
+function main()
+ uses console
+ const x: Float = 10.0
+ console.print("{x.power(400.0)}")
+end
+--- run
+--- stops 6
+The result is too large for a Float.
+=== low level: logarithms and angles are Float's, and the checker says how to get one
+--- file main.primer
+module main
+import primer.console
+function main()
+    uses console
+    const d: Decimal = 2.0
+    console.print("{d.log()} {d.gcd(4)} {d.power(0.5)}")
+end
+--- check
+--- problems
+main.primer:6:23 Decimal has no function `log`. A Decimal keeps exact digits, and the result of `log` rarely has them: `.to_float().log()` works it out as a Float.
+main.primer:6:33 Decimal has no function `gcd`. An Integer has it: `.to_integer().gcd()`.
+main.primer:6:50 `power` expects Integer for `exponent`, but this is Decimal.

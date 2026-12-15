@@ -1,0 +1,271 @@
+// Channels: tasks that talk to each other while they run. Nothing here depends on timing.
+module channels
+
+import primer.console
+import primer.files
+
+record Job
+    id: Integer
+    words: List<Text>
+end
+
+record Done
+    id: Integer
+    text: Text
+end
+
+record Problem
+    what: Text
+end
+
+interface Shape
+    function area(self) returns Integer
+end
+
+record Square implements Shape
+    side: Integer
+end
+
+function area(self: Square) returns Integer
+    return self.side * self.side
+end
+
+// ----- one sender, one receiver -----
+
+function count_to(limit: Integer, numbers: Channel<Integer>)
+    var n = 1
+    while n <= limit
+        numbers.send(n)
+        n = n + 1
+    end
+    numbers.close()
+end
+
+function total(numbers: Channel<Integer>) returns Integer
+    var sum = 0
+    for n in numbers
+        sum = sum + n
+    end
+    return sum
+end
+
+// ----- several workers share one channel of jobs -----
+
+function work(jobs: Channel<Job>, results: Channel<Done>)
+    for job in jobs
+        results.send(Done(id: job.id, text: job.words.join(" ")))
+    end
+end
+
+function collect(results: Channel<Done>) returns List<Text>
+    var texts: List<Text> = []
+    for done in results
+        texts.add("{done.id}: {done.text}")
+    end
+    return texts.sort()
+end
+
+// ----- a pipeline: each stage is a task -----
+
+function squares(numbers: Channel<Integer>, into: Channel<Integer>)
+    for n in numbers
+        into.send(n * n)
+    end
+    into.close()
+end
+
+function evens(numbers: Channel<Integer>, into: Channel<Integer>)
+    for n in numbers
+        if n % 2 == 0
+            into.send(n)
+        end
+    end
+    into.close()
+end
+
+// ----- written for a channel of anything -----
+
+function drain<T>(values: Channel<T>) returns Integer
+    var count = 0
+    for value in values
+        count = count + 1
+    end
+    return count
+end
+
+function relay<T>(from: Channel<T>, to: Channel<T>)
+    for value in from
+        to.send(move value)
+    end
+    to.close()
+end
+
+// ----- a task that owns a channel, or makes one -----
+
+function fill(move words: Channel<Text>) returns Integer
+    words.send("left")
+    words.send("behind")
+    return 2
+end
+
+function made_here(count: Integer) returns List<Integer>
+    const local = Channel<Integer>(capacity: count)
+    var n = 0
+    while n < count
+        local.send(n * 10)
+        n = n + 1
+    end
+    local.close()
+    var all: List<Integer> = []
+    for value in local
+        all.add(value)
+    end
+    return all
+end
+
+function open(capacity: Integer) returns Channel<Text>
+    const made = Channel<Text>(capacity: capacity)
+    made.send("first")
+    return made
+end
+
+// ----- failures: tasks that are waiting for a channel are stopped -----
+
+function wait_for(numbers: Channel<Integer>) returns Integer fails Problem
+    const n = numbers.receive() else -1
+    return n
+end
+
+function push(numbers: Channel<Integer>) returns Integer fails Problem
+    var held: List<Text> = []
+    var n = 0
+    while n < 1000
+        held.add("held {n}")
+        numbers.send(n)
+        n = n + 1
+    end
+    return n
+end
+
+// Fills a channel of its own, and one that belongs to the caller, and then waits for ever.
+function hoard(never: Channel<Integer>, shared: Channel<Job>) returns Integer fails Problem
+    const local = Channel<Job>(capacity: 3)
+    local.send(Job(id: 1, words: ["kept", "in", "a", "channel"]))
+    local.send(Job(id: 2, words: ["of", "a", "stopped", "task"]))
+    shared.send(Job(id: 3, words: ["sent", "before", "it", "was", "stopped"]))
+    return never.receive() else -1
+end
+
+function give_up(after: Integer) returns Integer fails Problem
+    uses files
+    var n = 0
+    while n < after
+        if files.exists("no such file")
+            return 0
+        end
+        n = n + 1
+    end
+    fail Problem(what: "gave up")
+end
+
+function stuck(receivers: Integer) returns Text
+    uses files
+    const never = Channel<Integer>(capacity: 0)
+    const full = Channel<Integer>(capacity: 1)
+    const shared = Channel<Job>(capacity: 2)
+    full.send(1)
+    var got: List<Integer> = []
+    together
+        for n in range(1, to: receivers)
+            start wait_for(never)
+        end
+        start push(full)
+        start hoard(never, shared: shared)
+        start give_up(20)
+    end into got else return error.what.copy()
+    return "finished"  // what `hoard` sent, if it got that far, is freed with `shared`
+end
+
+function main()
+    uses console, files
+    const numbers = Channel<Integer>(capacity: 0)
+    var sums: List<Integer> = []
+    together
+        start total(numbers)
+        count_to(100, numbers: numbers)
+    end into sums
+    console.print("{sums}")
+
+    // more workers than this machine has cores, all waiting for the same channel
+    const jobs = Channel<Job>(capacity: 2)
+    const results = Channel<Done>(capacity: 0)
+    var collected: List<List<Text>> = []
+    together
+        start collect(results)
+        together
+            for worker in range(1, to: 12)
+                start work(jobs, results: results)
+            end
+            for id in range(1, to: 30)
+                jobs.send(Job(id: id, words: ["job", "number", "{id}"]))
+            end
+            jobs.close()
+        end
+        results.close()
+    end into collected
+    console.print("{collected[0].length()} {collected[0][0]} {collected[0][29]}")
+
+    // a pipeline
+    const source = Channel<Integer>(capacity: 0)
+    const squared = Channel<Integer>(capacity: 3)
+    const even = Channel<Integer>(capacity: 0)
+    together
+        start evens(squared, into: even)
+        start squares(source, into: squared)
+        start count_to(50, numbers: source)
+        sums.add(total(even))  // the block's own code is the last stage
+    end
+    console.print("{sums}")
+
+    // values that are not plain numbers, and channels of any type
+    const shapes = Channel<Shape>(capacity: 4)
+    const passed = Channel<Shape>(capacity: 0)
+    var counts: List<Integer> = []
+    together
+        start relay(shapes, to: passed)
+        shapes.send(Square(side: 2))
+        const kept = Square(side: 3)
+        shapes.send(move kept)
+        shapes.close()
+        counts.add(drain(passed))
+    end
+    const texts = Channel<List<Text>>(capacity: 2)
+    texts.send(["a", "b"])
+    texts.send(["c"])
+    texts.close()
+    console.print("{counts} {texts.receive() else []} {drain(texts)} {texts.receive() else ["closed"]}")
+
+    // a channel can be given away, made inside a task, and returned
+    const words = Channel<Text>(capacity: 5)
+    words.send("mine")
+    var lists: List<List<Integer>> = []
+    together
+        start fill(move words)
+    end into counts
+    together
+        start made_here(3)
+        start made_here(0)
+    end into lists
+    const opened = open(2)
+    opened.send("second")
+    opened.close()
+    console.print("{counts} {lists} {opened.receive() else "-"} {drain(opened)}")
+
+    // a value left in a channel is freed with it
+    const unread = Channel<Job>(capacity: 3)
+    unread.send(Job(id: 1, words: ["never", "read"]))
+    unread.send(Job(id: 2, words: []))
+
+    // a failure stops tasks that wait for a channel, however many there are
+    console.print("{stuck(1)} {stuck(40)}")
+end

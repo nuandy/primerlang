@@ -1,0 +1,596 @@
+=== stopped: a task that stops ends its block, and the program goes on
+--- file main.primer
+module main
+import primer.console
+
+function share(total: Integer, among: Integer) returns Integer
+    return total.divided_by(among)
+end
+
+function careful(total: Integer, among: Integer) returns Integer
+    uses console
+    var shares: List<Integer> = []
+    together
+        start share(total, among: among)
+        start share(total * 2, among: among)
+    end into shares stopped
+        console.print("could not share {total} among {among}: {error.message} (line {error.line})")
+        return 0
+    end
+    return shares[0] + shares[1]
+end
+
+function main()
+    uses console
+    console.print("{careful(10, among: 2)}")
+    console.print("{careful(10, among: 0)}")
+    console.print("{careful(9, among: 3)}")
+    var items = [1, 2, 3]
+    console.print("{items[5]}")
+end
+--- run
+--- prints
+15
+could not share 10 among 0: Division by zero. (line 5)
+0
+9
+--- stops 27
+Index 5 is outside the list, which has 3 item(s).
+--- run no-waiting
+--- prints
+15
+could not share 10 among 0: Division by zero. (line 5)
+0
+9
+--- stops 27
+Index 5 is outside the list, which has 3 item(s).
+=== stopped: the other tasks of the block are cancelled, asleep or waiting, and a block without the clause lets the stop through
+--- file main.primer
+module main
+import primer.clock
+import primer.console
+
+record Refused
+    why: Text
+end
+
+function pick(items: List<Text>, at: Integer) returns Text
+    return items[at].copy()
+end
+
+function slow(seconds: Float) returns Text
+    uses clock
+    clock.sleep(seconds)
+    return "slept"
+end
+
+function waits(queue: Channel<Text>) returns Text
+    const word = queue.receive() else "closed"
+    return word
+end
+
+function deep(level: Integer) returns Integer
+    return deep(level + 1) + 1
+end
+
+function deeply() returns Text
+    return "{deep(0)}"
+end
+
+function refuses(word: Text) returns Text fails Refused
+    if word == "no"
+        fail Refused(why: "it said no")
+    end
+    return word.copy()
+end
+
+// A stop that goes out through a block with no clause of its own.
+function inner(items: List<Text>) returns Text
+    var found: List<Text> = []
+    together
+        start pick(items, at: 9)
+    end into found
+    return found[0].copy()
+end
+
+function main()
+    uses clock, console
+    const items = ["a", "b", "c"]
+    const queue = Channel<Text>(capacity: 0)
+    var found: List<Text> = []
+
+    // the others are cancelled: one asleep, one waiting for a channel
+    var stops = 0
+    for at in [7, 9]
+        together
+            start pick(items, at: at)
+            start slow(30.0)
+            start waits(queue)
+            start slow(0.0)
+        end into found stopped
+            console.print("at {at}: {error.message} (line {error.line})")
+            stops = stops + 1
+            continue
+        end
+    end
+    console.print("{found.length()} found, {stops} stop(s)")
+
+    // through a block with no clause
+    together
+        start inner(items)
+    end into found stopped
+        console.print("inner: {error.message}")
+        return
+    end
+    console.print("after inner: {found.length()}")
+end
+--- run
+--- prints
+at 7: Index 7 is outside the list, which has 3 item(s). (line 10)
+at 9: Index 9 is outside the list, which has 3 item(s). (line 10)
+0 found, 2 stop(s)
+inner: Index 9 is outside the list, which has 3 item(s).
+--- run no-waiting
+--- prints
+at 7: Index 7 is outside the list, which has 3 item(s). (line 10)
+at 9: Index 9 is outside the list, which has 3 item(s). (line 10)
+0 found, 2 stop(s)
+inner: Index 9 is outside the list, which has 3 item(s).
+=== stopped: a failure and a stop are told apart, too many calls are a stop like another, and a block's own lines are not its tasks
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+record Refused
+    why: Text
+end
+
+function deep(level: Integer) returns Integer
+    return deep(level + 1) + 1
+end
+
+function deeply() returns Text
+    return "{deep(0)}"
+end
+
+function refuses(word: Text) returns Text fails Refused
+    if word == "no"
+        fail Refused(why: "it said no")
+    else if word == "stop"
+        const numbers = [1]
+        return "{numbers[3]}"
+    end
+    return word.copy()
+end
+
+function tried(word: Text) returns Text
+    var found: List<Text> = []
+    together
+        start refuses(word)
+    end into found else return "failed: {error.why}" stopped return "stopped: {error.message}"
+    return found[0].copy()
+end
+
+function too_deep() returns Text
+    var found: List<Text> = []
+    together
+        start deeply()
+    end into found stopped
+        return error.message.slice(0, length: 37)
+    end
+    return found[0].copy()
+end
+
+// What a task writes inside a block of its own is not kept when the task stops.
+function writes(path: Text, among: Integer) returns Integer
+    uses files
+    atomically
+        files.write(path, contents: "written") else return 0
+        return 10.divided_by(among)
+    end
+end
+
+function written(path: Text, among: Integer) returns Text
+    uses files
+    var found: List<Integer> = []
+    together
+        start writes(path, among: among)
+    end into found stopped return "stopped, and the file is there: {files.exists(path)}"
+    return "{found[0]}, and the file is there: {files.exists(path)}"
+end
+
+// The block's own lines are not a task of the block.
+function own_lines(among: Integer) returns Text
+    var found: List<Text> = []
+    together
+        start refuses("yes")
+        const share = 10.divided_by(among)
+    end into found else return "failed" stopped return "stopped in a task"
+    return "fine"
+end
+
+function outer(among: Integer) returns Text
+    var found: List<Text> = []
+    together
+        start own_lines(among)
+    end into found stopped return "the block around took it: {error.message}"
+    return found[0].copy()
+end
+
+function main()
+    uses console, files
+    console.print(tried("yes"))
+    console.print(tried("no"))
+    console.print(tried("stop"))
+    console.print(too_deep())
+    console.print(too_deep())
+    console.print(written("one.txt", among: 2))
+    console.print(written("two.txt", among: 0))
+    console.print(outer(5))
+    console.print(outer(0))
+    console.print(own_lines(0))
+end
+--- run
+--- prints
+yes
+failed: it said no
+stopped: Index 3 is outside the list, which has 1 item(s).
+There is no room left to call `deep`:
+There is no room left to call `deep`:
+5, and the file is there: true
+stopped, and the file is there: false
+fine
+the block around took it: Division by zero.
+--- stops 68
+Division by zero.
+=== stopped: the clause in every form, beside `else` and `timeout`
+--- file main.primer
+module main
+import primer.clock
+import primer.console
+
+record Refused
+    why: Text
+end
+
+function work(n: Integer) returns Integer fails Refused
+    uses clock
+    if n == 2
+        fail Refused(why: "two")
+    else if n == 3
+        clock.sleep(60.0)
+    end
+    return 100.divided_by(n)
+end
+
+function all_three(n: Integer) returns Text fails Refused
+    uses clock
+    var found: List<Integer> = []
+    together within 5.0
+        start work(n)
+    end into found else return "failed: {error.why}" stopped return "stopped: {error.message}" timeout return "out of time"
+    return "{found[0]}"
+end
+
+function passes_on(n: Integer) returns Text fails Refused
+    uses clock
+    var found: List<Integer> = []
+    try together
+        start work(n)
+    end into found stopped fail Refused(why: "stopped at line {error.line}")
+    return "{found[0]}"
+end
+
+function describe(why: Stopped) returns Text
+    return "{why.message} on line {why.line}"
+end
+
+function blocks(n: Integer) returns Text
+    uses clock
+    var found: List<Integer> = []
+    together within 5.0
+        start work(n)
+    end into found else
+        return "failed: {error.why}"
+    end stopped
+        return describe(error)
+    end timeout
+        return "out of time"
+    end
+    return "{found[0]}"
+end
+
+function main()
+    uses clock, console
+    for n in [1, 2, 0, 3]
+        console.print("{all_three(n) else "?"} | {passes_on(n % 3) else error.why.copy()} | {blocks(n)}")
+    end
+end
+--- run no-waiting
+--- prints
+100 | 100 | 100
+failed: two | two | failed: two
+stopped: Division by zero. | stopped at line 16 | Division by zero. on line 16
+out of time | stopped at line 16 | out of time
+--- primer format --check main.primer
+=== stopped: a stop in a call of C code or of a standard module, recorded and replayed
+--- file main.primer
+module main
+import primer.console
+import primer.files
+
+foreign function shout(word: Text) returns Text
+    uses foreign "c"
+
+foreign function broken() returns Text
+    uses foreign "c"
+
+function loud(word: Text) returns Text
+    uses foreign "c"
+    return shout(word)
+end
+
+function unreadable() returns Text
+    uses foreign "c"
+    return broken()
+end
+
+function part(from: Integer) returns Text
+    uses files
+    const bytes = files.read_part("note.txt", from: from, length: 3) else return "cannot read"
+    return bytes.to_text() else "not text"
+end
+
+function asked(word: Text) returns Text
+    uses foreign "c"
+    var found: List<Text> = []
+    together
+        start loud(word)
+    end into found stopped return "stopped: {error.message}"
+    return found[0].copy()
+end
+
+function main()
+    uses console, files
+    uses foreign "c"
+    console.print(asked("hello"))
+    const odd: Bytes = [104, 0, 105]
+    console.print(asked(odd.to_text() else "not text"))
+    console.print(asked("again"))
+    var found: List<Text> = []
+    together
+        start unreadable()
+    end stopped
+        console.print("stopped: {error.message}")
+    end
+    console.print(asked("and again"))
+    files.write("note.txt", contents: "abcdefgh") else return
+    for from in [2, -1, 4]
+        together
+            start part(from)
+        end into found stopped
+            console.print("stopped: {error.message}")
+            continue
+        end
+        console.print(found[found.length() - 1])
+    end
+end
+--- file main.c
+#include <ctype.h>
+#include <string.h>
+static char kept[64];
+const char *shout(const char *word) {
+    size_t i = 0;
+    for (; word[i] != '\0' && i < 63; i++) kept[i] = (char)toupper((unsigned char)word[i]);
+    kept[i] = '\0';
+    return kept;
+}
+const char *broken(void) { return "\xff\xfe"; }
+--- run
+--- prints
+HELLO
+stopped: A text given to `main.shout` has a zero byte in it, and for C code a text ends there.
+AGAIN
+stopped: `main.broken` gave a text that is not UTF-8.
+AND AGAIN
+cde
+stopped: files.read_part needs `from` (-1) to be 0 or more.
+efg
+--- primer run --record run.trace main.primer
+--- prints
+HELLO
+stopped: A text given to `main.shout` has a zero byte in it, and for C code a text ends there.
+AGAIN
+stopped: `main.broken` gave a text that is not UTF-8.
+AND AGAIN
+cde
+stopped: files.read_part needs `from` (-1) to be 0 or more.
+efg
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+HELLO
+stopped: A text given to `main.shout` has a zero byte in it, and for C code a text ends there.
+AGAIN
+stopped: `main.broken` gave a text that is not UTF-8.
+AND AGAIN
+cde
+stopped: files.read_part needs `from` (-1) to be 0 or more.
+efg
+--- says
+The replay did what was recorded.
+=== stopped: what the checker says
+--- file main.primer
+module main
+import primer.console
+
+record Stopped
+    why: Text
+end
+
+function half(n: Integer) returns Integer
+    return 10.divided_by(n)
+end
+
+function main()
+    uses console
+    var found: List<Integer> = []
+    together
+        start half(0)
+    end into found stopped
+        console.print("{error.code} {error.line + "x"}")
+    end
+    together
+        start half(0)
+    end
+    const stopped = 3
+    console.print("{stopped}")
+end
+--- check
+--- problems
+main.primer:4:8 The name `Stopped` is already used by a built-in record.
+main.primer:18:9 This `stopped` block must leave: end it with `return`, `fail`, `break` or `continue`. The list after `into` was given nothing, and the lines after the block would go on as if it had been.
+main.primer:18:31 Record `Stopped` has no field `code`. Its fields are: message, line.
+main.primer:18:49 `+` needs both sides to be the same type, but these are Integer and Text.
+=== stopped: tasks that wait for their turn never begin, and a size that does not fit ends only its task
+--- file main.primer
+module main
+import primer.console
+
+function numbered(count: Integer) returns Integer
+    uses console
+    console.print("making {count}")
+    const numbers = range(1, to: count)
+    return numbers.length()
+end
+
+function main()
+    uses console
+    var lengths: List<Integer> = []
+    together at most 1
+        for count in [3, 2305843009213693952, 4, 5]
+            start numbered(count)
+        end
+    end into lengths stopped
+        console.print("stopped: {error.message}")
+        console.print("{lengths.length()} lengths")
+        return
+    end
+    console.print("not reached")
+end
+--- run
+--- prints
+making 3
+making 2305843009213693952
+stopped: range(1, to: 2305843009213693952) has more numbers than any machine has room for.
+0 lengths
+--- run no-waiting
+--- prints
+making 3
+making 2305843009213693952
+stopped: range(1, to: 2305843009213693952) has more numbers than any machine has room for.
+0 lengths
+=== stopped: a stop prints a stack trace of user functions
+--- file main.primer
+module main
+
+import primer.console
+
+function leaf(items: List<Integer>, at: Integer) returns Integer
+    var total = 0
+    for n in items
+        total = total + n
+    end
+    return items[at] + total
+end
+
+function middle(items: List<Integer>, at: Integer) returns Integer
+    var sum = 0
+    for n in items
+        sum = sum + n
+    end
+    return leaf(items, at: at) + sum
+end
+
+function main()
+    uses console
+    const xs = [10, 20]
+    console.print("{middle(xs, at: 5)}")
+end
+--- run
+--- status 2
+--- says
+The program stopped at line 10: Index 5 is outside the list, which has 2 item(s).
+  in leaf (line 5)
+  in middle (line 13)
+  in main (line 21)
+=== process: `process.exit` flushes output and exits with the given status
+--- file main.primer
+module main
+
+import primer.console
+import primer.process
+
+function main()
+    uses console, process
+    console.print("before exit")
+    process.exit(7)
+    console.print("never printed")
+end
+--- run
+--- status 7
+--- prints
+before exit
+=== clock: `clock.monotonic` advances forward
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+
+function main()
+    uses clock, console
+    const start = clock.monotonic()
+    clock.sleep(0.02)
+    const elapsed = clock.monotonic() - start
+    console.print("{elapsed >= 0.01}")
+end
+--- run
+--- prints
+true
+=== process: `watch_signals`, `take_signal`, and `wait_signal` catch OS signals cleanly
+--- file main.primer
+module main
+
+import primer.console
+import primer.process
+
+function try_watch(names: List<Text>) returns Text
+    uses process
+    process.watch_signals(names) else
+        return "bad: {error.message}"
+    end
+    return "ok"
+end
+
+function main()
+    uses console, process
+    console.print(try_watch(["BOGUS"]))
+    const ok = try_watch(["USR1", "TERM"])
+    const none = process.take_signal() else "none"
+    console.print("watch: {ok} before: {none}")
+    const sent = process.run("sh", arguments: ["-c", "kill -USR1 $PPID"]) else
+        console.print("run failed: {error.message}")
+        return
+    end
+    const got = process.wait_signal()
+    const after = process.take_signal() else "none"
+    console.print("got: {got} after: {after} code: {sent.exit_code}")
+end
+--- run
+--- prints
+bad: Unknown signal: BOGUS. Expected INT, TERM, HUP, USR1, or USR2.
+watch: ok before: none
+got: USR1 after: none code: 0

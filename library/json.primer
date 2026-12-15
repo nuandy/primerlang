@@ -1,0 +1,748 @@
+// JSON: reading it into a value that can be taken apart, and writing such a value as text.
+//
+//     import primer.json
+//
+//     const order = try json.parse('{"id": 7, "items": ["tea", "milk"]}')
+//     const id = order.get("id").as_integer() else 0
+//     console.print(json.write(order))
+module json
+
+// One value of JSON. An object keeps its fields in the order they were written.
+public variant Value
+    null
+    boolean(value: Boolean)
+    integer(value: Integer)  // a number written with no fraction, that fits an Integer
+    float(value: Float)      // any other number
+    text(value: Text)
+    list(items: List<Value>)
+    object(fields: Map<Text, Value>)
+end
+
+public record JsonError
+    message: Text  // says where in the text the trouble is
+end
+
+// How deep lists and objects may be inside one another. Deeper text is refused, so that text from
+// outside cannot make the program run out of room.
+function deepest() returns Integer
+    return 200
+end
+
+// ----- taking a value apart -----
+
+// The field of an object with this name. `nothing` if there is no such field, or this is not an object.
+// It can be asked of a value that may be absent, so `order.get("buyer").get("name")` needs no checks
+// in between.
+public function get(self: Value?, name: Text) returns Value?
+    example (parse('{"a": {"b": 2}}') else Value.null).get("a").get("b").as_integer() == 2
+    example (parse('{"a": 1}') else Value.null).get("b").get("c").is_absent()
+
+    if const value = self
+        match value
+            case object(held)
+                if const found = held.get(name)
+                    return found.copy()
+                end
+                return nothing
+            else
+                return nothing
+        end
+    end
+    return nothing
+end
+
+// The item of a list at this position, counting from 0. `nothing` if there is none, or this is not a list.
+public function item(self: Value?, index: Integer) returns Value?
+    example (parse("[10, 20]") else Value.null).item(1).as_integer() == 20
+    example (parse("[10, 20]") else Value.null).item(2).is_absent()
+
+    if const value = self
+        match value
+            case list(held)
+                if const found = held.at(index)
+                    return found.copy()
+                end
+                return nothing
+            else
+                return nothing
+        end
+    end
+    return nothing
+end
+
+// True if there is no value here: a field that an object does not have, or JSON's own `null`.
+public function is_absent(self: Value?) returns Boolean
+    if const value = self
+        return value == Value.null
+    end
+    return true
+end
+
+public function as_text(self: Value?) returns Text?
+    example (parse("\"tea\"") else Value.null).as_text() == "tea"
+    example (parse("7") else Value.null).as_text() == nothing
+
+    if const value = self
+        match value
+            case text(written)
+                return written.copy()
+            else
+                return nothing
+        end
+    end
+    return nothing
+end
+
+public function as_integer(self: Value?) returns Integer?
+    example (parse("7") else Value.null).as_integer() == 7
+    example (parse("7.5") else Value.null).as_integer() == nothing
+
+    if const value = self
+        match value
+            case integer(number)
+                return number
+            else
+                return nothing
+        end
+    end
+    return nothing
+end
+
+// A number as a Float. A number that was written with no fraction is given as a Float too.
+public function as_float(self: Value?) returns Float?
+    example (parse("7.5") else Value.null).as_float() == 7.5
+    example (parse("7") else Value.null).as_float() == 7.0
+
+    if const value = self
+        match value
+            case float(number)
+                return number
+            case integer(number)
+                return number.to_float()
+            else
+                return nothing
+        end
+    end
+    return nothing
+end
+
+public function as_boolean(self: Value?) returns Boolean?
+    example (parse("true") else Value.null).as_boolean() == true
+    example (parse("1") else Value.null).as_boolean() == nothing
+
+    if const value = self
+        match value
+            case boolean(truth)
+                return truth
+            else
+                return nothing
+        end
+    end
+    return nothing
+end
+
+// The items of a list. An empty list if this is not a list.
+public function items(self: Value?) returns List<Value>
+    example (parse("[1, 2, 3]") else Value.null).items().length() == 3
+    example (parse("7") else Value.null).items().is_empty()
+
+    if const value = self
+        match value
+            case list(held)
+                return held.copy()
+            else
+                return []
+        end
+    end
+    return []
+end
+
+// The fields of an object. An empty map if this is not an object.
+public function fields(self: Value?) returns Map<Text, Value>
+    example (parse('{"a": 1, "b": 2}') else Value.null).fields().keys() == ["a", "b"]
+
+    if const value = self
+        match value
+            case object(held)
+                return held.copy()
+            else
+                return [:]
+        end
+    end
+    return [:]
+end
+
+// True if this value is a JSON object containing the key `name` (even if its value is `null`).
+public function has_key(self: Value?, name: Text) returns Boolean
+    example (parse('{"a": null}') else Value.null).has_key("a")
+    example not (parse('{"a": null}') else Value.null).has_key("b")
+    example not (parse("[1]") else Value.null).has_key("0")
+
+    if const value = self
+        match value
+            case object(held)
+                return held.has(name)
+            else
+                return false
+        end
+    end
+    return false
+end
+
+// Navigates a dot-separated path of object keys and list indices, such as `"users.0.name"`.
+// Returns `nothing` if any step is missing or has the wrong kind.
+public function at_path(self: Value?, path: Text) returns Value?
+    example (parse('{"users": [{"name": "Ada"}, {"name": "Grace"}]}') else Value.null).at_path("users.1.name").as_text() == "Grace"
+    example (parse('{"a": {"b": 3}}') else Value.null).at_path("a.b").as_integer() == 3
+    example (parse('{"a": 1}') else Value.null).at_path("a.b").is_absent()
+
+    var current = self.copy()
+    if path.is_empty()
+        return current
+    end
+    for segment in path.split(".")
+        var next: Value? = nothing
+        if const cur = current
+            match cur
+                case object(held)
+                    if const found = held.get(segment)
+                        next = found.copy()
+                    else
+                        return nothing
+                    end
+                case list(held)
+                    const idx = segment.to_integer() else return nothing
+                    if const found = held.at(idx)
+                        next = found.copy()
+                    else
+                        return nothing
+                    end
+                else
+                    return nothing
+            end
+        else
+            return nothing
+        end
+        current = move next
+    end
+    return current
+end
+
+// Deep-merges `with` into `base`: when both are JSON objects, keys from `with` override or
+// recursively merge into `base`; otherwise returns a copy of `with`.
+public function merge(base: Value, with: Value) returns Value
+    example write(merge(parse('{"a": 1, "b": {"x": 1, "y": 2}}') else Value.null, with: parse('{"b": {"y": 9, "z": 3}, "c": 4}') else Value.null)) == '{"a":1,"b":{"x":1,"y":9,"z":3},"c":4}'
+
+    match base
+        case object(left)
+            match with
+                case object(right)
+                    var combined = left.copy()
+                    for k, rv in right
+                        if const lv = combined.get(k)
+                            combined.set(k.copy(), value: merge(lv, with: rv))
+                        else
+                            combined.set(k.copy(), value: rv.copy())
+                        end
+                    end
+                    return Value.object(fields: move combined)
+                else
+                    return with.copy()
+            end
+        else
+            return with.copy()
+    end
+end
+
+// Convenience constructors for building JSON values concisely.
+public function of_text(value: Text) returns Value
+    return Value.text(value: value.copy())
+end
+
+public function of_integer(value: Integer) returns Value
+    return Value.integer(value: value)
+end
+
+public function of_float(value: Float) returns Value
+    return Value.float(value: value)
+end
+
+public function of_boolean(value: Boolean) returns Value
+    return Value.boolean(value: value)
+end
+
+public function of_list(move values: List<Value>) returns Value
+    return Value.list(items: move values)
+end
+
+public function of_object(move entries: Map<Text, Value>) returns Value
+    return Value.object(fields: move entries)
+end
+
+// ----- writing -----
+
+// The value as JSON on one line.
+public function write(value: Value) returns Text
+    example write(Value.object(fields: ["id": Value.integer(value: 7), "tags": Value.list(items: [Value.text(value: "a\"b"), Value.null, Value.boolean(value: true)])])) == '{"id":7,"tags":["a\"b",null,true]}'
+    example write(Value.float(value: 0.5)) == "0.5"
+    example write(Value.text(value: "line\nend\ttab é")) == "\"line\\nend\\ttab é\""
+
+    var written: Bytes = []
+    write_into(change written, value: value, indent: -1)
+    return written.to_text() else ""
+end
+
+// The value as JSON for a person to read: one field or item on each line, four spaces deeper each time.
+public function write_lines(value: Value) returns Text
+    example write_lines(Value.object(fields: ["id": Value.integer(value: 7), "tags": Value.list(items: [Value.text(value: "a")]), "none": Value.list(items: [])])) == "\{\n    \"id\": 7,\n    \"tags\": [\n        \"a\"\n    ],\n    \"none\": []\n\}"
+
+    var written: Bytes = []
+    write_into(change written, value: value, indent: 0)
+    return written.to_text() else ""
+end
+
+// A new line and the spaces that begin it. Nothing when everything goes on one line (`indent` below 0).
+function new_line(change written: Bytes, indent: Integer)
+    if indent < 0
+        return
+    end
+    written.add(10)
+    for space in range(1, to: indent * 4)
+        written.add(32)
+    end
+end
+
+function write_into(change written: Bytes, value: Value, indent: Integer)
+    var deeper = indent
+    if indent >= 0
+        deeper = indent + 1
+    end
+    match value
+        case null
+            written.add_all("null".to_bytes())
+        case boolean(truth)
+            written.add_all("{truth}".to_bytes())
+        case integer(number)
+            written.add_all("{number}".to_bytes())
+        case float(number)
+            write_float(change written, number: number)
+        case text(held)
+            write_text(change written, text: held)
+        case list(held)
+            written.add(91)
+            var first = true
+            for one in held
+                if not first
+                    written.add(44)
+                end
+                first = false
+                new_line(change written, indent: deeper)
+                write_into(change written, value: one, indent: deeper)
+            end
+            if not held.is_empty()
+                new_line(change written, indent: indent)
+            end
+            written.add(93)
+        case object(held)
+            written.add(123)
+            var first = true
+            for name in held.keys()
+                if not first
+                    written.add(44)
+                end
+                first = false
+                new_line(change written, indent: deeper)
+                write_text(change written, text: name)
+                written.add(58)
+                if indent >= 0
+                    written.add(32)
+                end
+                if const one = held.get(name)
+                    write_into(change written, value: one, indent: deeper)
+                end
+            end
+            if not held.is_empty()
+                new_line(change written, indent: indent)
+            end
+            written.add(125)
+    end
+end
+
+// A Float is always a number in Primer, so there is always a way to write it.
+function write_float(change written: Bytes, number: Float)
+    written.add_all("{number}".to_bytes())
+end
+
+function write_text(change written: Bytes, text: Text)
+    const digits = "0123456789abcdef".to_bytes()
+    written.add(34)
+    for code in text.to_bytes()
+        if code == 34
+            written.add_all("\\\"".to_bytes())
+        else if code == 92
+            written.add_all("\\\\".to_bytes())
+        else if code == 10
+            written.add_all("\\n".to_bytes())
+        else if code == 13
+            written.add_all("\\r".to_bytes())
+        else if code == 9
+            written.add_all("\\t".to_bytes())
+        else if code < 32
+            written.add_all("\\u00".to_bytes())
+            written.add(digits[code.to_integer().shifted_right(4)])
+            written.add(digits[code.to_integer().bit_and(0x0F)])
+        else
+            written.add(code)
+        end
+    end
+    written.add(34)
+end
+
+// ----- reading -----
+
+// The text being read, and how far the reading has come.
+record Reader
+    data: Bytes
+    position: Integer
+end
+
+// Reads a text of JSON. Anything but spaces after the value is a failure.
+public function parse(text: Text) returns Value fails JsonError
+    example (parse(' [1, -2.5, "x", true, false, null, {}] ') else Value.null) == Value.list(items: [Value.integer(value: 1), Value.float(value: -2.5), Value.text(value: "x"), Value.boolean(value: true), Value.boolean(value: false), Value.null, Value.object(fields: [:])])
+    example (parse("\"\\u00e9\\ud83d\\ude00\\n\"") else Value.null) == Value.text(value: "é😀\n")
+    example (parse("1e3") else Value.null) == Value.float(value: 1000.0)
+    example write(parse("123456789012345678901234567890") else Value.null) == "1.2345678901234568e29"
+    example trouble("") == "line 1, column 1: the text ends where a value should begin"
+    example trouble("[1, 2") == "line 1, column 6: the text ends inside a list: expected `,` or `]`"
+    example trouble("\{\"a\": 1,\n \"b\" 2\}") == "line 2, column 6: expected `:` after the name of a field, but found `2`"
+    example trouble("[1] x") == "line 1, column 5: expected the end of the text, but found `x`"
+    example trouble("01") == "line 1, column 2: expected the end of the text, but found `1`"
+    example trouble("\"a\tb\"") == "line 1, column 3: a tab or a line end inside text is written \\t or \\n"
+    example trouble("nul") == "line 1, column 1: expected a value, but found `n`"
+    example trouble("1e999") == "line 1, column 6: the number 1e999 is too large for a Float"
+
+    var reader = Reader(data: text.to_bytes(), position: 0)
+    const value = try parse_value(change reader, depth: 0)
+    skip_spaces(change reader)
+    if reader.position < reader.data.length()
+        fail problem(reader, what: "expected the end of the text, but found {found_at(reader)}")
+    end
+    return value
+end
+
+// The message of the failure that reading a text gives, or "" if it can be read. For examples.
+function trouble(text: Text) returns Text
+    const value = parse(text) else return error.message.copy()
+    return ""
+end
+
+// A failure that says where the reader is: the line, and the character in that line, counting from 1.
+function problem(reader: Reader, what: Text) returns JsonError
+    var line = 1
+    var column = 1
+    var index = 0
+    while index < reader.position and index < reader.data.length()
+        if reader.data[index] == 10
+            line = line + 1
+            column = 1
+        else if reader.data[index].bit_and(0xC0) != 0x80  // a byte that begins a character
+            column = column + 1
+        end
+        index = index + 1
+    end
+    return JsonError(message: "line {line}, column {column}: {what}")
+end
+
+// The character the reader is at, as a message shows it.
+function found_at(reader: Reader) returns Text
+    var length = 1
+    while reader.position + length < reader.data.length() and reader.data[reader.position + length].bit_and(0xC0) == 0x80
+        length = length + 1
+    end
+    const character = reader.data.slice(reader.position, length: length).to_text() else "?"
+    return "`{character}`"
+end
+
+function skip_spaces(change reader: Reader)
+    while reader.position < reader.data.length()
+        const code = reader.data[reader.position]
+        if code != 32 and code != 10 and code != 13 and code != 9
+            return
+        end
+        reader.position = reader.position + 1
+    end
+end
+
+// True, and steps over it, if the text goes on with `word` here.
+function takes(change reader: Reader, word: Text) returns Boolean
+    const wanted = word.to_bytes()
+    if reader.position + wanted.length() > reader.data.length()
+        return false
+    end
+    var index = 0
+    for code in wanted
+        if reader.data[reader.position + index] != code
+            return false
+        end
+        index = index + 1
+    end
+    reader.position = reader.position + wanted.length()
+    return true
+end
+
+function parse_value(change reader: Reader, depth: Integer) returns Value fails JsonError
+    skip_spaces(change reader)
+    if reader.position >= reader.data.length()
+        fail problem(reader, what: "the text ends where a value should begin")
+    end
+    const code = reader.data[reader.position]
+    if code == 123
+        return try parse_object(change reader, depth: depth + 1)
+    else if code == 91
+        return try parse_list(change reader, depth: depth + 1)
+    else if code == 34
+        return Value.text(value: try parse_text(change reader))
+    else if code == 45 or (code >= 48 and code <= 57)
+        return try parse_number(change reader)
+    else if takes(change reader, word: "true")
+        return Value.boolean(value: true)
+    else if takes(change reader, word: "false")
+        return Value.boolean(value: false)
+    else if takes(change reader, word: "null")
+        return Value.null
+    end
+    fail problem(reader, what: "expected a value, but found {found_at(reader)}")
+end
+
+function parse_list(change reader: Reader, depth: Integer) returns Value fails JsonError
+    if depth > deepest()
+        fail problem(reader, what: "lists and objects are more than {deepest()} deep")
+    end
+    reader.position = reader.position + 1
+    var held: List<Value> = []
+    skip_spaces(change reader)
+    if takes(change reader, word: "]")
+        return Value.list(items: move held)
+    end
+    var more = true
+    while more
+        const one = try parse_value(change reader, depth: depth)
+        held.add(move one)
+        skip_spaces(change reader)
+        if reader.position >= reader.data.length()
+            fail problem(reader, what: "the text ends inside a list: expected `,` or `]`")
+        end
+        if takes(change reader, word: "]")
+            more = false
+        else if not takes(change reader, word: ",")
+            fail problem(reader, what: "expected `,` or `]` in a list, but found {found_at(reader)}")
+        end
+    end
+    return Value.list(items: move held)
+end
+
+function parse_object(change reader: Reader, depth: Integer) returns Value fails JsonError
+    if depth > deepest()
+        fail problem(reader, what: "lists and objects are more than {deepest()} deep")
+    end
+    reader.position = reader.position + 1
+    var held: Map<Text, Value> = [:]
+    skip_spaces(change reader)
+    if takes(change reader, word: "\}")
+        return Value.object(fields: move held)
+    end
+    var more = true
+    while more
+        skip_spaces(change reader)
+        if reader.position >= reader.data.length()
+            fail problem(reader, what: "the text ends inside an object: expected the name of a field")
+        end
+        if reader.data[reader.position] != 34
+            fail problem(reader, what: "expected the name of a field in double quotes, but found {found_at(reader)}")
+        end
+        const name = try parse_text(change reader)
+        skip_spaces(change reader)
+        if reader.position >= reader.data.length()
+            fail problem(reader, what: "the text ends inside an object: expected `:`")
+        end
+        if not takes(change reader, word: ":")
+            fail problem(reader, what: "expected `:` after the name of a field, but found {found_at(reader)}")
+        end
+        const one = try parse_value(change reader, depth: depth)
+        held.set(move name, value: move one)  // a name that comes twice keeps its last value
+        skip_spaces(change reader)
+        if reader.position >= reader.data.length()
+            fail problem(reader, what: "the text ends inside an object: expected `,` or `\}`")
+        end
+        if takes(change reader, word: "\}")
+            more = false
+        else if not takes(change reader, word: ",")
+            fail problem(reader, what: "expected `,` or `\}` in an object, but found {found_at(reader)}")
+        end
+    end
+    return Value.object(fields: move held)
+end
+
+// A number: an Integer if it is written with no fraction and no power of ten, and fits. Otherwise a Float.
+function parse_number(change reader: Reader) returns Value fails JsonError
+    const start = reader.position
+    var whole = true
+    if reader.data[reader.position] == 45
+        reader.position = reader.position + 1
+    end
+    if reader.position < reader.data.length() and reader.data[reader.position] == 48
+        reader.position = reader.position + 1  // a number that begins with 0 has no more digits before the point
+    else if skip_digits(change reader) == 0
+        fail problem(reader, what: "expected a digit after `-`")
+    end
+    if reader.position < reader.data.length() and reader.data[reader.position] == 46
+        whole = false
+        reader.position = reader.position + 1
+        if skip_digits(change reader) == 0
+            fail problem(reader, what: "expected a digit after the point of a number")
+        end
+    end
+    if reader.position < reader.data.length() and (reader.data[reader.position] == 101 or reader.data[reader.position] == 69)
+        whole = false
+        reader.position = reader.position + 1
+        if reader.position < reader.data.length() and (reader.data[reader.position] == 43 or reader.data[reader.position] == 45)
+            reader.position = reader.position + 1
+        end
+        if skip_digits(change reader) == 0
+            fail problem(reader, what: "expected a digit after the `e` of a number")
+        end
+    end
+    const written = reader.data.slice(start, length: reader.position - start).to_text() else ""
+    if whole
+        if const number = whole_number(written)
+            return Value.integer(value: number)
+        end
+    end
+    const number = written.to_float() else fail problem(reader, what: "the number {written} is too large for a Float")
+    return Value.float(value: number)
+end
+
+// The number, if it fits an Integer.
+function whole_number(written: Text) returns Integer?
+    const number = written.to_integer() else return nothing
+    return number
+end
+
+// Steps over digits and says how many there were.
+function skip_digits(change reader: Reader) returns Integer
+    var count = 0
+    while reader.position < reader.data.length() and reader.data[reader.position] >= 48 and reader.data[reader.position] <= 57
+        reader.position = reader.position + 1
+        count = count + 1
+    end
+    return count
+end
+
+// Four digits in base 16, as after `\u`.
+function parse_four(change reader: Reader) returns Integer fails JsonError
+    if reader.position + 4 > reader.data.length()
+        fail problem(reader, what: "expected four digits in base 16 after `\\u`")
+    end
+    var number = 0
+    for place in range(0, to: 3)
+        const value = hex_value(reader.data[reader.position + place])
+        if value < 0
+            fail problem(reader, what: "expected four digits in base 16 after `\\u`")
+        end
+        number = number * 16 + value
+    end
+    reader.position = reader.position + 4
+    return number
+end
+
+function hex_value(code: Byte) returns Integer
+    const value = code.to_integer()
+    if value >= 48 and value <= 57
+        return value - 48
+    else if value >= 97 and value <= 102
+        return value - 87
+    else if value >= 65 and value <= 70
+        return value - 55
+    end
+    return -1
+end
+
+// Adds one character, given by its number, as the bytes of UTF-8.
+function add_character(change read: Bytes, number: Integer)
+    if number < 0x80
+        read.add(number.to_byte() else 0)
+    else if number < 0x800
+        read.add((0xC0 + number.shifted_right(6)).to_byte() else 0)
+        read.add((0x80 + number.bit_and(0x3F)).to_byte() else 0)
+    else if number < 0x10000
+        read.add((0xE0 + number.shifted_right(12)).to_byte() else 0)
+        read.add((0x80 + number.shifted_right(6).bit_and(0x3F)).to_byte() else 0)
+        read.add((0x80 + number.bit_and(0x3F)).to_byte() else 0)
+    else
+        read.add((0xF0 + number.shifted_right(18)).to_byte() else 0)
+        read.add((0x80 + number.shifted_right(12).bit_and(0x3F)).to_byte() else 0)
+        read.add((0x80 + number.shifted_right(6).bit_and(0x3F)).to_byte() else 0)
+        read.add((0x80 + number.bit_and(0x3F)).to_byte() else 0)
+    end
+end
+
+// A text in double quotes, with what follows each `\` worked out.
+function parse_text(change reader: Reader) returns Text fails JsonError
+    reader.position = reader.position + 1
+    var read: Bytes = []
+    var open = true
+    while open
+        if reader.position >= reader.data.length()
+            fail problem(reader, what: "the text ends inside double quotes")
+        end
+        const code = reader.data[reader.position]
+        if code == 34
+            open = false
+            reader.position = reader.position + 1
+        else if code < 32
+            fail problem(reader, what: "a tab or a line end inside text is written \\t or \\n")
+        else if code != 92
+            read.add(code)
+            reader.position = reader.position + 1
+        else
+            reader.position = reader.position + 1
+            if reader.position >= reader.data.length()
+                fail problem(reader, what: "the text ends inside double quotes")
+            end
+            const escape = reader.data[reader.position]
+            reader.position = reader.position + 1
+            if escape == 34 or escape == 92 or escape == 47
+                read.add(escape)
+            else if escape == 110
+                read.add(10)
+            else if escape == 116
+                read.add(9)
+            else if escape == 114
+                read.add(13)
+            else if escape == 98
+                read.add(8)
+            else if escape == 102
+                read.add(12)
+            else if escape == 117
+                var number = try parse_four(change reader)
+                if number >= 0xD800 and number < 0xDC00  // the first half of a character that takes two
+                    if not takes(change reader, word: "\\u")
+                        fail problem(reader, what: "half a character: `\\u` and four digits must follow")
+                    end
+                    const second = try parse_four(change reader)
+                    if second < 0xDC00 or second > 0xDFFF
+                        fail problem(reader, what: "half a character: its second half must follow")
+                    end
+                    number = 0x10000 + (number - 0xD800) * 1024 + (second - 0xDC00)
+                else if number >= 0xDC00 and number <= 0xDFFF
+                    fail problem(reader, what: "half a character: its first half must come before it")
+                end
+                add_character(change read, number: number)
+            else
+                reader.position = reader.position - 1
+                fail problem(reader, what: "`\\` cannot be followed by {found_at(reader)}")
+            end
+        end
+    end
+    return read.to_text() else fail problem(reader, what: "the text in double quotes is not UTF-8")
+end

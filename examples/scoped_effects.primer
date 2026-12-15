@@ -1,0 +1,71 @@
+// Scoped effects: a function says not only that it uses files, but which ones.
+//
+// `uses files under "examples/notes/"` lets a function read and write only inside that folder.
+// The checker makes sure that every function it calls stays inside that too, and the running program
+// refuses any path that leads outside, even through `..` or a link.
+//
+// Run from the top folder of Primer, where `examples/notes/today.txt` is:
+//     ./primer run examples/scoped_effects.primer
+// See what the whole program can touch:  ./primer check --effects examples/scoped_effects.primer
+module scoped_effects
+
+import primer.console
+import primer.files
+import primer.environment
+
+// Reads a note. The name comes from outside, so it cannot be trusted.
+function read_note(name: Text) returns Text fails FileError
+    uses files under "examples/notes/"
+    return try files.read("examples/notes/{name}")
+end
+
+// May touch less than its caller, which is always allowed.
+function note_exists(name: Text) returns Boolean
+    uses files under "examples/notes/"
+    return files.exists("examples/notes/{name}")
+end
+
+function describe(name: Text) returns Text
+    uses files under "examples/notes/"
+    if not note_exists(name)
+        return "{name}: no such note"
+    end
+    const text = read_note(name) else return "{name}: {error.message}"
+    return "{name}: {text.length()} characters"
+end
+
+// This one has no scope, so any program can use it for any file. Called from a function that has a
+// scope, it is held to that scope: the scope goes with the call.
+function count_lines(path: Text) returns Integer fails FileError
+    uses files
+    const text = try files.read(path)
+    return text.trim().split("\n").length()
+end
+
+function lines_of(name: Text) returns Text
+    uses files under "examples/notes/"
+    const count = count_lines("examples/notes/{name}") else return "{name}: {error.message}"
+    return "{name}: {count} lines"
+end
+
+// Only this one variable can be read here. Any other looks as if it is not set.
+function author() returns Text
+    uses environment only "NOTES_AUTHOR"
+    return environment.variable("NOTES_AUTHOR") else "someone"
+end
+
+function main()
+    uses console
+    uses files under "examples/"
+    uses environment only "NOTES_AUTHOR"
+    console.print("Notes of {author()}")
+    console.print(describe("today.txt"))
+    // `examples/stock.csv` is a real file, but it is outside the folder of notes. To `note_exists` it
+    // looks as if it is not there, and `read_note` fails.
+    console.print(describe("../stock.csv"))
+    const stolen = read_note("../stock.csv") else "Refused. {error.message}"
+    console.print(stolen)
+    // `count_lines` could read any file, but not when `lines_of` calls it.
+    console.print(lines_of("today.txt"))
+    console.print(lines_of("../stock.csv"))
+end

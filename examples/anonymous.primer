@@ -1,0 +1,91 @@
+// Anonymous functions: short functions written at the place they are used.
+module anonymous
+
+import primer.console
+
+record Order
+    customer: Text
+    pence: Integer
+    paid: Boolean
+end
+
+record Unreadable
+    line: Text
+end
+
+// A function of the program's own that takes a function. `test` says which orders count.
+function total_where(orders: List<Order>, test: function(Order) returns Boolean) returns Integer
+    var total = 0
+    for order in orders
+        if test(order)
+            total = total + order.pence
+        end
+    end
+    return total
+end
+
+// A generic one: the types `A` and `B` are worked out from the function it is given.
+function convert<A, B>(items: List<A>, with: function(A) returns B) returns List<B>
+    var result: List<B> = []
+    for item in items
+        result.add(with(item))
+    end
+    return result
+end
+
+// The function it is given is called once for each order. It may print, so `each` itself needs no effect.
+function each(orders: List<Order>, do: function(Order))
+    for order in orders
+        do(order)
+    end
+end
+
+function parse_order(line: Text) returns Order fails Unreadable
+    const parts = line.split(",")
+    if parts.length() != 3
+        fail Unreadable(line: line.copy())
+    end
+    const pence = parts[1].to_integer() else fail Unreadable(line: line.copy())
+    return Order(customer: parts[0].copy(), pence: pence, paid: parts[2] == "paid")
+end
+
+function pounds(pence: Integer) returns Text
+    const rest = pence % 100
+    if rest < 10
+        return "£{pence.divided_by(100)}.0{rest}"
+    end
+    return "£{pence.divided_by(100)}.{rest}"
+end
+
+function main()
+    uses console
+    const lines = ["Ada,1250,paid", "Grace,480,due", "not an order", "Linus,9900,due", "Edsger,305,paid"]
+
+    // An anonymous function cannot fail, so a failure is handled inside it.
+    const orders = lines.map(function(line)
+        const order = parse_order(line) else
+            return Order(customer: "(unreadable)", pence: 0, paid: true)
+        end
+        return order
+    end).filter(function(order) order.pence > 0)
+
+    // One line: the parameters, then the value it gives back. `limit` is read from the code around it.
+    const limit = 1000
+    const large = orders.filter(function(order) order.pence >= limit)
+    console.print("Large orders: {large.map(function(order) order.customer.copy())}")
+    console.print("By size: {orders.sort_by(function(order) order.pence).map(function(order) pounds(order.pence))}")
+
+    // Given to functions of the program's own.
+    console.print("Paid: {pounds(total_where(orders, test: function(order) order.paid))}")
+    console.print("Still due: {pounds(total_where(orders, test: function(order) not order.paid))}")
+    console.print("Name lengths: {convert(orders, with: function(order) order.customer.length())}")
+
+    // Several lines, closed by `end`. It uses `console` because `main` does.
+    each(orders, do: function(order)
+        if order.paid
+            console.print("  {order.customer}: paid {pounds(order.pence)}")
+        else
+            console.print("  {order.customer}: owes {pounds(order.pence)}")
+        end
+    end)
+end

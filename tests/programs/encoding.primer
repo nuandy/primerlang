@@ -1,0 +1,64 @@
+// `primer.encoding`, a standard module that is written in Primer: every length, every byte, and every
+// way a text can be refused.
+module encoding_program
+
+import primer.console
+import primer.encoding
+
+function show(text: Text)
+    uses console
+    const data = text.to_bytes()
+    console.print("{encoding.to_hex(data)} {encoding.to_base64(data)}")
+end
+
+function refused(text: Text)
+    uses console
+    const from_16 = encoding.from_hex(text) else
+        console.print("\"{text}\" in base 16: {error.message}")
+        return
+    end
+    console.print("\"{text}\" in base 16: {from_16}")
+end
+
+function refused_64(text: Text)
+    uses console
+    const from_64 = encoding.from_base64(text) else
+        console.print("\"{text}\" in base 64: {error.message}")
+        return
+    end
+    console.print("\"{text}\" in base 64: {from_64}")
+end
+
+function main()
+    uses console
+    for text in ["", "f", "fo", "foo", "foob", "fooba", "foobar", "Primer is written in Primer.", "żółw 🐢"]
+        show(text)
+    end
+
+    // every byte, in runs of every length from 0 to 40, there and back
+    var every: Bytes = []
+    for number in range(0, to: 256)
+        every.add(number.to_byte() else 0)
+    end
+    var wrong = 0
+    for length in range(0, to: 41)
+        for start in [0, 100, 215]
+            const piece = every.slice(start, length: length)
+            const from_16 = encoding.from_hex(encoding.to_hex(piece)) else []
+            const from_64 = encoding.from_base64(encoding.to_base64(piece)) else []
+            if from_16 != piece or from_64 != piece
+                wrong = wrong + 1
+            end
+        end
+    end
+    console.print("{encoding.to_hex(every).length()} {encoding.to_base64(every).length()} {wrong}")
+    console.print(encoding.to_base64(every.slice(246, length: 10)))
+    console.print("{encoding.from_hex("00fFAb") else []}")
+
+    for text in ["4", "4g", "g4", "48 69", "ż4", "48ż4", "486"]
+        refused(text)
+    end
+    for text in ["SGk", "SGk=SGk=", "S===", "====", "SG k", "SGl=", "SH==", "SGk-", "żółw", "SGkhżółw", "SGkh", "+/+/"]
+        refused_64(text)
+    end
+end

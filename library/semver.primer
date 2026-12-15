@@ -1,0 +1,286 @@
+// Semantic Versioning 2.0.0: parsing, ordering (`Comparable`), and version requirement matching.
+//
+//     import primer.semver
+//
+//     const v = try semver.parse("1.4.2-beta.1+build.9")
+//     try v.satisfies(">=1.0.0, <2.0.0")
+//     (try semver.parse("1.5.0")) > (try semver.parse("1.4.9"))
+//
+// Nothing here touches the outside world.
+module semver
+
+public record SemverError
+    message: Text
+end
+
+public record Version implements Comparable
+    major: Integer
+    minor: Integer
+    patch: Integer
+    prerelease: List<Text>
+    build: Text
+end
+
+function is_all_digits(s: Text) returns Boolean
+    if s.is_empty()
+        return false
+    end
+    for ch in s.characters()
+        if not ch.is_digit()
+            return false
+        end
+    end
+    return true
+end
+
+function is_ident_char(ch: Text) returns Boolean
+    return ch.is_letter() or ch.is_digit() or ch == "-"
+end
+
+function parse_part(part: Text, whole: Text) returns Integer fails SemverError
+    if not is_all_digits(part)
+        fail SemverError(message: "`{whole}` is not a valid SemVer version: `{part}` is not a non-negative integer")
+    end
+    if part.length() > 1 and part.starts_with("0")
+        fail SemverError(message: "`{whole}` is not a valid SemVer version: leading zero in `{part}`")
+    end
+    return part.to_integer() else fail SemverError(message: "`{whole}` is not a valid SemVer version: `{part}` is too large")
+end
+
+// Parses a SemVer 2.0.0 version string such as `"1.2.3"`, `"2.0.0-alpha.1"`, or `"1.0.0+2026"`.
+public function parse(text: Text) returns Version fails SemverError
+    example (parse("1.2.3") else Version(major: 0, minor: 0, patch: 0, prerelease: [], build: "")).to_text() == "1.2.3"
+    example (parse("1.2.3-rc.1+exp.sha") else Version(major: 0, minor: 0, patch: 0, prerelease: [], build: "")).to_text() == "1.2.3-rc.1+exp.sha"
+
+    var rest = text.copy()
+    var build = ""
+    if const plus = rest.index_of("+")
+        build = rest.slice(plus + 1, length: rest.length() - plus - 1)
+        rest = rest.slice(0, length: plus)
+        if build.is_empty()
+            fail SemverError(message: "`{text}` has an empty build metadata suffix")
+        end
+        for seg in build.split(".")
+            if seg.is_empty()
+                fail SemverError(message: "`{text}` has an empty build metadata identifier")
+            end
+            for ch in seg.characters()
+                if not is_ident_char(ch)
+                    fail SemverError(message: "`{text}` has invalid character `{ch}` in build metadata")
+                end
+            end
+        end
+    end
+    var pre: List<Text> = []
+    if const dash = rest.index_of("-")
+        const pre_raw = rest.slice(dash + 1, length: rest.length() - dash - 1)
+        rest = rest.slice(0, length: dash)
+        if pre_raw.is_empty()
+            fail SemverError(message: "`{text}` has an empty prerelease suffix")
+        end
+        for seg in pre_raw.split(".")
+            if seg.is_empty()
+                fail SemverError(message: "`{text}` has an empty prerelease identifier")
+            end
+            if is_all_digits(seg) and seg.length() > 1 and seg.starts_with("0")
+                fail SemverError(message: "`{text}` has a leading zero in numeric prerelease `{seg}`")
+            end
+            for ch in seg.characters()
+                if not is_ident_char(ch)
+                    fail SemverError(message: "`{text}` has invalid character `{ch}` in prerelease")
+                end
+            end
+            pre.add(seg.copy())
+        end
+    end
+    const nums = rest.split(".")
+    if nums.length() != 3
+        fail SemverError(message: "`{text}` must have MAJOR.MINOR.PATCH")
+    end
+    const maj = try parse_part(nums[0], whole: text)
+    const min = try parse_part(nums[1], whole: text)
+    const pat = try parse_part(nums[2], whole: text)
+    return Version(major: maj, minor: min, patch: pat, prerelease: move pre, build: move build)
+end
+
+// Formats the version as canonical SemVer text (`MAJOR.MINOR.PATCH[-pre][+build]`).
+public function to_text(self: Version) returns Text
+    var out = "{self.major}.{self.minor}.{self.patch}"
+    if not self.prerelease.is_empty()
+        out = "{out}-{self.prerelease.join(".")}"
+    end
+    if not self.build.is_empty()
+        out = "{out}+{self.build}"
+    end
+    return out
+end
+
+// True if this version carries prerelease identifiers.
+public function is_prerelease(self: Version) returns Boolean
+    return not self.prerelease.is_empty()
+end
+
+public function next_major(self: Version) returns Version
+    return Version(major: self.major + 1, minor: 0, patch: 0, prerelease: [], build: "")
+end
+
+public function next_minor(self: Version) returns Version
+    return Version(major: self.major, minor: self.minor + 1, patch: 0, prerelease: [], build: "")
+end
+
+public function next_patch(self: Version) returns Version
+    return Version(major: self.major, minor: self.minor, patch: self.patch + 1, prerelease: [], build: "")
+end
+
+// SemVer 2.0.0 precedence comparison (build metadata is ignored).
+public function compare(self: Version, other: Version) returns Integer
+    if self.major != other.major
+        if self.major < other.major
+            return -1
+        end
+        return 1
+    end
+    if self.minor != other.minor
+        if self.minor < other.minor
+            return -1
+        end
+        return 1
+    end
+    if self.patch != other.patch
+        if self.patch < other.patch
+            return -1
+        end
+        return 1
+    end
+    const a_empty = self.prerelease.is_empty()
+    const b_empty = other.prerelease.is_empty()
+    if a_empty and b_empty
+        return 0
+    else if a_empty
+        return 1  // release > prerelease
+    else if b_empty
+        return -1
+    end
+    var i = 0
+    while i < self.prerelease.length() and i < other.prerelease.length()
+        const sa = self.prerelease[i]
+        const sb = other.prerelease[i]
+        if sa != sb
+            const na = is_all_digits(sa)
+            const nb = is_all_digits(sb)
+            if na and nb
+                const ia = sa.to_integer() else 0
+                const ib = sb.to_integer() else 0
+                if ia < ib
+                    return -1
+                end
+                return 1
+            else if na
+                return -1  // numeric identifiers always have lower precedence than non-numeric
+            else if nb
+                return 1
+            else if sa < sb
+                return -1
+            end
+            return 1
+        end
+        i = i + 1
+    end
+    if self.prerelease.length() < other.prerelease.length()
+        return -1
+    else if self.prerelease.length() > other.prerelease.length()
+        return 1
+    end
+    return 0
+end
+
+function parse_partial(text: Text) returns List<Integer> fails SemverError
+    var out: List<Integer> = []
+    for part in text.split(".")
+        if part == "*" or part == "x" or part == "X"
+            break
+        end
+        out.add(try parse_part(part, whole: text))
+    end
+    return out
+end
+
+function satisfies_one(v: Version, clause: Text) returns Boolean fails SemverError
+    const c = clause.trim()
+    if c.is_empty() or c == "*"
+        return true
+    end
+    if c.starts_with(">=")
+        const rhs = try parse(c.slice(2, length: c.length() - 2).trim())
+        return v.compare(rhs) >= 0
+    else if c.starts_with("<=")
+        const rhs = try parse(c.slice(2, length: c.length() - 2).trim())
+        return v.compare(rhs) <= 0
+    else if c.starts_with(">")
+        const rhs = try parse(c.slice(1, length: c.length() - 1).trim())
+        return v.compare(rhs) > 0
+    else if c.starts_with("<")
+        const rhs = try parse(c.slice(1, length: c.length() - 1).trim())
+        return v.compare(rhs) < 0
+    else if c.starts_with("=")
+        const rhs = try parse(c.slice(1, length: c.length() - 1).trim())
+        return v.compare(rhs) == 0
+    else if c.starts_with("^")
+        const rhs = try parse(c.slice(1, length: c.length() - 1).trim())
+        if v.compare(rhs) < 0
+            return false
+        end
+        var upper = Version(major: rhs.major + 1, minor: 0, patch: 0, prerelease: [], build: "")
+        if rhs.major == 0 and rhs.minor > 0
+            upper = Version(major: 0, minor: rhs.minor + 1, patch: 0, prerelease: [], build: "")
+        else if rhs.major == 0 and rhs.minor == 0
+            upper = Version(major: 0, minor: 0, patch: rhs.patch + 1, prerelease: [], build: "")
+        end
+        return v.compare(upper) < 0
+    else if c.starts_with("~")
+        const raw = c.slice(1, length: c.length() - 1).trim()
+        const parts = try parse_partial(raw)
+        if parts.length() == 1
+            const lo = Version(major: parts[0], minor: 0, patch: 0, prerelease: [], build: "")
+            const hi = Version(major: parts[0] + 1, minor: 0, patch: 0, prerelease: [], build: "")
+            return v.compare(lo) >= 0 and v.compare(hi) < 0
+        else if parts.length() == 2
+            const lo = Version(major: parts[0], minor: parts[1], patch: 0, prerelease: [], build: "")
+            const hi = Version(major: parts[0], minor: parts[1] + 1, patch: 0, prerelease: [], build: "")
+            return v.compare(lo) >= 0 and v.compare(hi) < 0
+        end
+        const rhs = try parse(raw)
+        const hi = Version(major: rhs.major, minor: rhs.minor + 1, patch: 0, prerelease: [], build: "")
+        return v.compare(rhs) >= 0 and v.compare(hi) < 0
+    else if c.contains("*") or c.contains("x") or c.contains("X")
+        const parts = try parse_partial(c)
+        if parts.is_empty()
+            return true
+        else if parts.length() == 1
+            return v.major == parts[0]
+        else if parts.length() == 2
+            return v.major == parts[0] and v.minor == parts[1]
+        end
+        return v.major == parts[0] and v.minor == parts[1] and v.patch == parts[2]
+    end
+    const rhs = try parse(c)
+    return v.compare(rhs) == 0
+end
+
+// True if `self` satisfies a comma-separated list of version constraints such as
+// `"^1.2.0"`, `"~1.4.2"`, `">=1.0.0, <2.0.0"`, or `"1.2.*"`.
+public function satisfies(self: Version, requirement: Text) returns Boolean fails SemverError
+    example (parse("1.4.0") else Version(major: 0, minor: 0, patch: 0, prerelease: [], build: "")).satisfies("^1.2.3") else false
+    example not ((parse("2.0.0") else Version(major: 0, minor: 0, patch: 0, prerelease: [], build: "")).satisfies("^1.2.3") else true)
+    example (parse("1.2.9") else Version(major: 0, minor: 0, patch: 0, prerelease: [], build: "")).satisfies("~1.2.3") else false
+    example not ((parse("1.3.0") else Version(major: 0, minor: 0, patch: 0, prerelease: [], build: "")).satisfies("~1.2.3") else true)
+    example (parse("1.5.0") else Version(major: 0, minor: 0, patch: 0, prerelease: [], build: "")).satisfies(">=1.2.0, <2.0.0") else false
+    example (parse("1.2.7") else Version(major: 0, minor: 0, patch: 0, prerelease: [], build: "")).satisfies("1.2.*") else false
+
+    for clause in requirement.split(",")
+        if not (try satisfies_one(self, clause: clause))
+            return false
+        end
+    end
+    return true
+end

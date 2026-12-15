@@ -1,0 +1,223 @@
+=== io: open file create, write, seek, position, size, read, append and close
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function main() fails FileError
+    uses console, files
+    const path = try files.temporary_file()
+
+    const out = try files.create(path)
+    try out.write_text("hello ")
+    try out.write("world".to_bytes())
+    try out.flush()
+    console.print("pos={try out.position()} size={try out.size()}")
+    out.close()
+    out.close()  // idempotent
+
+    // Writing to a closed file fails cleanly with FileError
+    out.write_text("nope") else console.print("closed:{error.message}")
+
+    const app = try files.open_append(path)
+    try app.write_text("!")
+    app.close()
+
+    const rw = try files.open_read_write(path)
+    try rw.seek(6)
+    try rw.write_text("PRIMER")
+    try rw.seek(0)
+    const first = try rw.read(5)
+    const rest = try rw.read(64)
+    const eof = try rw.read(64)
+    if const b1 = first
+        console.print(b1.to_text() else "bad")
+    end
+    if const b2 = rest
+        console.print(b2.to_text() else "bad")
+    end
+    console.print("eof={eof == nothing}")
+    rw.close()
+
+    try files.remove(path)
+end
+--- run
+--- prints
+pos=11 size=11
+closed:This file is already closed.
+hello
+ PRIMER
+eof=true
+=== io: open file respects scoped files permission
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function open_inside(path: Text) returns Text fails FileError
+    uses files under "allowed/"
+    const f = try files.open(path)
+    const chunk = try f.read(32)
+    if const b = chunk
+        return b.to_text() else ""
+    end
+    return ""
+end
+
+function main() fails FileError
+    uses console, files
+    try files.make_folder("allowed")
+    try files.write("allowed/ok.txt", contents: "yes")
+    try files.write("outside.txt", contents: "no")
+    console.print(try open_inside("allowed/ok.txt"))
+    const blocked = open_inside("outside.txt") else "blocked"
+    console.print(blocked)
+end
+--- run
+--- prints
+yes
+blocked
+=== io: file handles inside records and lists, and non-copyable checks
+--- file main.primer
+module main
+
+import primer.files
+
+record OpenLog
+    name: Text
+    handle: files.File
+end
+
+function main() fails FileError
+    uses files
+    const path = try files.temporary_file()
+    var list: List<files.File> = []
+    list.add(try files.create(path))
+    const log = OpenLog(name: "app", handle: try files.open(path))
+    const bad = log.copy()
+    const bad2 = list[0].copy()
+end
+--- check
+--- problems
+main.primer:16:21 `OpenLog` holds a file, so it cannot be copied. Lend it to the functions that use it, or give it away with `move`.
+main.primer:17:26 A file cannot be copied. It has one owner: lend it to the functions that use it, or give it away with `move`.
+=== io: Reader and Writer interfaces with copy, copy_chunked, copy_limit, read_all, read_exact
+--- file main.primer
+module main
+
+import primer.console
+import primer.io
+
+function main() fails Failure
+    uses console
+    var r1 = io.text_reader("abcdefghij")
+    var w1 = io.byte_writer()
+    const n1 = try io.copy_chunked(change r1, to: change w1, chunk_size: 3)
+    console.print("n1={n1} text={try w1.to_text()} end={r1.is_at_end()}")
+
+    var r1b = io.text_reader("stream-ok")
+    var w1b = io.byte_writer()
+    const n1b = try io.copy_stream(change r1b, to: change w1b)
+    console.print("n1b={n1b} text={try w1b.to_text()}")
+
+    var r2 = io.text_reader("0123456789")
+    var w2 = io.byte_writer()
+    const n2 = try io.copy_limit(change r2, to: change w2, limit: 4)
+    console.print("n2={n2} text={try w2.to_text()} rem={r2.remaining()}")
+
+    const exact = try io.read_exact(change r2, count: 3)
+    console.print("exact={try exact.to_text()}")
+
+    const short = io.read_exact(change r2, count: 10) else "".to_bytes()
+    console.print("short={short.length()}")
+    const tail = try io.read_all(change r2)
+    console.print("tail={tail.length()}")
+end
+--- run
+--- prints
+n1=10 text=abcdefghij end=true
+n1b=9 text=stream-ok
+n2=4 text=0123 rem=6
+exact=456
+short=0
+tail=0
+=== io: streaming file copy, buffered writer, line reader, and closure stream_copy
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.io
+
+function main() fails Failure
+    uses console, files
+    const src_path = try files.temporary_file()
+    const dst_path = try files.temporary_file()
+
+    // Write multi-line content through BufferedWriter (small capacity forces multiple flushes)
+    const out = try files.create(src_path)
+    var bw = io.buffered_writer(16)
+    try bw.write_text_to_file("first line\n", to: out)
+    try bw.write_text_to_file("second line\r\n", to: out)
+    try bw.write_text_to_file("third line without newline", to: out)
+    try bw.flush_file(out)
+    out.close()
+
+    // Stream copy file -> file
+    const src = try files.open(src_path)
+    const dst = try files.create(dst_path)
+    const copied = try io.copy_file(src, to: dst)
+    src.close()
+    dst.close()
+    console.print("copied={copied}")
+
+    // Read lines with tiny 5-byte chunks crossing newline and CRLF boundaries
+    const rf = try files.open(dst_path)
+    var lr = io.line_reader_chunked(5)
+    var lines: List<Text> = []
+    while true
+        const next = try lr.next_line_from_file(rf)
+        if const line = next
+            lines.add(line.copy())
+        else
+            break
+        end
+    end
+    rf.close()
+    console.print("{lines}")
+
+    // read_lines helper with callback
+    const rf2 = try files.open(dst_path)
+    try io.read_lines(rf2, on_line: function(line)
+        console.print("L:{line}")
+    end)
+    rf2.close()
+
+    // LineReader over Reader interface
+    const raw = try files.read_bytes(dst_path)
+    var lr2 = io.line_reader_chunked(4)
+    var br = io.byte_reader(move raw)
+    var lines2: List<Text> = []
+    while true
+        const next = try lr2.next_line(change br)
+        if const line = next
+            lines2.add(line.copy())
+        else
+            break
+        end
+    end
+    console.print("iface_lines={lines2.length()}")
+
+    try files.remove(src_path)
+    try files.remove(dst_path)
+end
+--- run
+--- prints
+copied=50
+["first line", "second line", "third line without newline"]
+L:first line
+L:second line
+L:third line without newline
+iface_lines=3

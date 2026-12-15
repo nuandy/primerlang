@@ -1,0 +1,22 @@
+// The Primer compiler, written in Primer: the whole `primer` command, which the script `primer` starts as
+//
+//     primerc command HOME WORK CC ARGUMENTS...
+//
+// See command.primer.
+module primerc
+
+import primer.console
+import primer.environment
+import command
+
+// Gives back the status the compiler ends with: that of the command, or 0.
+function main() returns Integer
+    uses clock, console, environment, files, process, random
+
+    const arguments = environment.arguments()
+    if arguments.length() > 0 and arguments[0] == "command"
+        return command.start(arguments.slice(1, length: arguments.length() - 1))
+    end
+    console.print_error("Usage: primerc command HOME WORK CC ARGUMENTS...")
+    return 64
+end

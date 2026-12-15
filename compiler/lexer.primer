@@ -1,0 +1,532 @@
+// Turns Primer source text into tokens. This is Primer's own lexer, written in Primer.
+// tests/cases/syntax.cases holds the tokens of awkward sources.
+module lexer
+
+public variant Kind
+    name
+    keyword
+    operator
+    integer
+    decimal
+    text
+    newline
+    end_of_file
+    comment  // only among the tokens of `tokenize_with_comments`
+end
+
+// One piece of a text literal: plain characters, or the source of a {...} expression.
+public record Part
+    is_code: Boolean
+    content: Text
+    line: Integer
+    column: Integer
+end
+
+public record Token
+    kind: Kind
+    content: Text      // the word, number or symbol; empty for a text literal
+    parts: List<Part>  // the pieces of a text literal; empty for every other token
+    line: Integer
+    column: Integer
+    depth: Integer     // how many brackets are open here (recorded for words and line ends)
+end
+
+public record LexError
+    message: Text
+    line: Integer
+    column: Integer
+end
+
+// What reading a text literal gives back: its pieces, and the position just past it.
+record TextRead
+    parts: List<Part>
+    next: Integer
+end
+
+public function is_keyword(word: Text) returns Boolean
+    // Asked of every word of every file, so without a list made for each: compared one by one.
+    return word == "module" or word == "import" or word == "record" or word == "function" or word == "returns" or word == "fails" or word == "uses" or word == "end" or word == "const" or word == "var" or word == "if" or word == "else" or word == "for" or word == "in" or word == "while" or word == "return" or word == "fail" or word == "and" or word == "or" or word == "not" or word == "true" or word == "false" or word == "nothing" or word == "error" or word == "example" or word == "variant" or word == "match" or word == "case" or word == "change" or word == "move" or word == "break" or word == "continue" or word == "try"
+end
+
+// The number of a character in Unicode, worked out from its bytes.
+function code_of(character: Text) returns Integer
+    example code_of("a") == 97
+    example code_of("ż") == 380
+    example code_of("語") == 35486
+
+    const bytes = character.to_bytes()
+    if bytes.is_empty()
+        return 0
+    end
+    const first = bytes[0].to_integer()
+    if first < 128
+        return first
+    end
+    var code = first.bit_and(31)
+    if first >= 240
+        code = first.bit_and(7)
+    else if first >= 224
+        code = first.bit_and(15)
+    end
+    var index = 1
+    while index < bytes.length()
+        code = code * 64 + bytes[index].to_integer().bit_and(63)
+        index = index + 1
+    end
+    return code
+end
+
+// The characters after the first 128 that a name may have, as pairs: the first and the last of a run.
+// They are the letters of the world's writing, and the marks that are written on a letter. What is not
+// here cannot be in a name: spaces, signs, pictures, and every character that cannot be seen, such as
+// the ones that join two characters or turn the direction of the text around.
+function runs_of_letters() returns List<Integer>
+    return [0xAA, 0xAA, 0xB5, 0xB5, 0xBA, 0xBA, 0xC0, 0xD6, 0xD8, 0xF6, 0xF8, 0x2C1,
+        0x300, 0x34E, 0x350, 0x36F, 0x370, 0x374, 0x376, 0x37D, 0x386, 0x386, 0x388, 0x3FF,
+        0x400, 0x481, 0x483, 0x487, 0x48A, 0x52F, 0x531, 0x556, 0x561, 0x587, 0x5D0, 0x5EA,
+        0x620, 0x669, 0x66E, 0x6D3, 0x6D5, 0x6D5, 0x6EE, 0x6FC, 0x900, 0x963, 0x966, 0x96F,
+        0x971, 0xDFF, 0xE01, 0xE3A, 0xE40, 0xE4E, 0xE50, 0xE59, 0xE81, 0xEDF, 0xF40, 0xFBC,
+        0x1000, 0x1049, 0x1050, 0x109D, 0x10A0, 0x10FA, 0x10FC, 0x10FF, 0x1100, 0x115E,
+        0x1161, 0x11FF, 0x1200, 0x135F, 0x1380, 0x139F, 0x13A0, 0x13FF, 0x1401, 0x166C,
+        0x1780, 0x17B3, 0x17B6, 0x17D3, 0x1820, 0x18AA, 0x1E00, 0x1FFF, 0x2C00, 0x2DFF,
+        0x3005, 0x3007, 0x3041, 0x3096, 0x3099, 0x309A, 0x309D, 0x309F, 0x30A1, 0x30FA,
+        0x30FC, 0x30FF, 0x3105, 0x312F, 0x3131, 0x3163, 0x3165, 0x318E, 0x3400, 0x4DBF,
+        0x4E00, 0xA48C, 0xA4D0, 0xA4FD, 0xA500, 0xA60C, 0xA640, 0xA69F, 0xA720, 0xABFF,
+        0xAC00, 0xD7A3, 0xF900, 0xFAFF, 0xFB00, 0xFB06, 0xFB13, 0xFB17, 0xFB1D, 0xFB4F,
+        0xFB50, 0xFBB1, 0xFBD3, 0xFD3D, 0xFD50, 0xFDFB, 0xFE70, 0xFEFC, 0xFF10, 0xFF19,
+        0xFF21, 0xFF3A, 0xFF41, 0xFF5A, 0xFF66, 0xFF9F, 0xFFA1, 0xFFDC, 0x10000, 0x1342F,
+        0x13440, 0x1BC9F, 0x1D400, 0x1D7FF, 0x1E000, 0x1EEFF, 0x20000, 0x323AF]
+end
+
+// True if a name may have this character. Of the first 128 these are the letters, and `is_word_character`
+// adds the digits and `_`.
+function is_name_letter(character: Text) returns Boolean
+    example is_name_letter("a")
+    example is_name_letter("ż")
+    example is_name_letter("語")
+    example not is_name_letter("7")
+    example not is_name_letter("×")
+    example not is_name_letter("→")
+
+    if not character.is_letter()
+        return false
+    end
+    const code = code_of(character)
+    if code < 128
+        return true
+    end
+    const runs = runs_of_letters()
+    var index = 0
+    while index < runs.length()
+        if code < runs[index]
+            return false
+        end
+        if code <= runs[index + 1]
+            return true
+        end
+        index = index + 2
+    end
+    return false
+end
+
+function is_word_character(character: Text) returns Boolean
+    return is_name_letter(character) or character.is_digit() or character == "_"
+end
+
+// The characters that turn the direction of the text around, each as a text. With one of them, what an
+// editor or a terminal shows of a line is not what the compiler reads: a comment can look like code, and
+// code like a comment. They are built from their bytes, because no file of a program may have one.
+function turning() returns List<Text>
+    var all: List<Text> = []
+    for last in [170, 171, 172, 173, 174]  // U+202A to U+202E
+        const bytes: Bytes = [226, 128, last.to_byte() else 0]
+        all.add(bytes.to_text() else "")
+    end
+    for last in [166, 167, 168, 169]  // U+2066 to U+2069
+        const bytes: Bytes = [226, 129, last.to_byte() else 0]
+        all.add(bytes.to_text() else "")
+    end
+    return all
+end
+
+// Fails if the source has a character that turns the direction of the text around, wherever it is: in
+// code, in a comment or in a text.
+function check_direction(source: Text, first_line: Integer, first_column: Integer) fails LexError
+    for one in turning()
+        if const found = source.index_of(one)
+            const before = source.slice(0, length: found).split("\n")
+            var column = before[before.length() - 1].length() + 1
+            if before.length() == 1
+                column = column + first_column - 1
+            end
+            fail LexError(message: "This line has a character that turns the direction of the text around (U+{in_base_16(code_of(one))}). An editor may show such a line differently from what is written, so a file of a program cannot have one. A text that needs it is built from its bytes.", line: first_line + before.length() - 1, column: column)
+        end
+    end
+end
+
+// A number in base 16, with capital letters.
+function in_base_16(number: Integer) returns Text
+    example in_base_16(8238) == "202E"
+    example in_base_16(0) == "0"
+
+    const digits = "0123456789ABCDEF".characters()
+    var left = number
+    var written = ""
+    while left > 0
+        written = digits[left.bit_and(15)] + written
+        left = left.shifted_right(4)
+    end
+    if written.is_empty()
+        return "0"
+    end
+    return written
+end
+
+// How a character that is not expected is named in a message: as it is, and by its number when it
+// cannot be seen or could be taken for another.
+function named_character(character: Text) returns Text
+    const code = code_of(character)
+    if code < 128
+        return "`{character}`"
+    end
+    return "`{character}` (U+{in_base_16(code)})"
+end
+
+function simple(move kind: Kind, move content: Text, line: Integer, column: Integer) returns Token
+    return Token(kind: move kind, content: move content, parts: [], line: line, column: column, depth: 0)
+end
+
+function inside(move kind: Kind, move content: Text, line: Integer, column: Integer, depth: Integer) returns Token
+    return Token(kind: move kind, content: move content, parts: [], line: line, column: column, depth: depth)
+end
+
+function needs_newline(tokens: List<Token>) returns Boolean
+    if tokens.is_empty()
+        return false
+    end
+    return tokens[tokens.length() - 1].kind != Kind.newline
+end
+
+// The operator that starts at `position`, or empty text if there is none.
+function operator_at(characters: List<Text>, position: Integer) returns Text
+    const one = characters[position]
+    if position + 1 < characters.length()
+        const two = one + characters[position + 1]
+        if ["==", "!=", "<=", ">="].contains(two)
+            return two
+        end
+    end
+    if "+-*/%<>=()[],:.?".contains(one)
+        return one.copy()
+    end
+    return ""
+end
+
+// `start` is at an opening quote. Returns the position just past the closing quote.
+function skip_text(characters: List<Text>, start: Integer, line: Integer, column: Integer) returns Integer fails LexError
+    var position = start + 1
+    while position < characters.length()
+        const character = characters[position]
+        if character == "\\"
+            position = position + 2
+        else if character == "\{"
+            const close = try skip_code(characters, start: position, line: line, column: column + position - start)
+            position = close + 1
+        else if character == "\""
+            return position + 1
+        else if character == "\n"
+            break
+        else
+            position = position + 1
+        end
+    end
+    fail LexError(message: "This text is missing its closing `\"`.", line: line, column: column)
+end
+
+// `start` is at an opening `'`. Returns the position just past the closing one. Inside, `''` is one `'`.
+// With `lines`, the text may run over several lines, whose ends are part of it; inside the `{...}` of a
+// text in `"..."`, which ends on its line, it may not.
+function skip_plain(characters: List<Text>, start: Integer, line: Integer, column: Integer, lines: Boolean) returns Integer fails LexError
+    var position = start + 1
+    while position < characters.length()
+        const character = characters[position]
+        if character == "\n" and not lines
+            break
+        else if character != "'"
+            position = position + 1
+        else if position + 1 < characters.length() and characters[position + 1] == "'"
+            position = position + 2
+        else
+            return position + 1
+        end
+    end
+    fail LexError(message: "This text is missing its closing `'`.", line: line, column: column)
+end
+
+// `start` is at a `\{` inside a text literal. Returns the position of the matching `\}`.
+function skip_code(characters: List<Text>, start: Integer, line: Integer, column: Integer) returns Integer fails LexError
+    var depth = 0
+    var position = start
+    while position < characters.length()
+        const character = characters[position]
+        if character == "\""
+            position = try skip_text(characters, start: position, line: line, column: column + position - start)
+            continue
+        end
+        if character == "'"
+            position = try skip_plain(characters, start: position, line: line, column: column + position - start, lines: false)
+            continue
+        end
+        if character == "\{"
+            depth = depth + 1
+        else if character == "\}"
+            depth = depth - 1
+            if depth == 0
+                return position
+            end
+        else if character == "\n"
+            break
+        end
+        position = position + 1
+    end
+    fail LexError(message: "This `\{` inside a text is missing its closing `\}`.", line: line, column: column)
+end
+
+// The character that a backslash followed by `character` stands for.
+function unescape(character: Text) returns Text?
+    if character == "n"
+        return "\n"
+    else if character == "t"
+        return "\t"
+    else if character == "r"
+        return "\r"
+    else if character == "\"" or character == "\\" or character == "\{" or character == "\}"
+        return character.copy()
+    end
+    return nothing
+end
+
+// `start` is at an opening quote. Splits the literal into plain pieces and {...} pieces.
+function read_text(characters: List<Text>, start: Integer, line: Integer, column: Integer) returns TextRead fails LexError
+    const finish = try skip_text(characters, start: start, line: line, column: column)
+    var parts: List<Part> = []
+    var pieces: List<Text> = []  // the plain text read so far: joined once, so that a long text takes no longer for each character
+    var position = start + 1
+    while position < finish - 1
+        const character = characters[position]
+        const here = column + position - start
+        if character == "\\"
+            const escaped = unescape(characters[position + 1]) else fail LexError(message: "Unknown escape `\\{characters[position + 1]}` in text.", line: line, column: here)
+            pieces.add(move escaped)
+            position = position + 2
+        else if character == "\{"
+            const close = try skip_code(characters, start: position, line: line, column: here)
+            if not pieces.is_empty()
+                parts.add(Part(is_code: false, content: pieces.join(""), line: line, column: column))
+                pieces = []
+            end
+            const code = characters.slice(position + 1, length: close - position - 1).join("")
+            parts.add(Part(is_code: true, content: move code, line: line, column: here + 1))
+            position = close + 1
+        else if character == "\}"
+            fail LexError(message: "A `\}` in text must be written `\\\}`.", line: line, column: here)
+        else
+            pieces.add(character.copy())
+            position = position + 1
+        end
+    end
+    if not pieces.is_empty() or parts.is_empty()
+        parts.add(Part(is_code: false, content: pieces.join(""), line: line, column: column))
+    end
+    return TextRead(parts: move parts, next: finish)
+end
+
+// A number written in base 16 or base 2, as its decimal digits. It is worked out digit by digit, so that a
+// number too large for an Integer still arrives whole and the checker can say so.
+function in_decimal(written: Text, base: Integer) returns Text
+    var figures = [0]  // the lowest digit first
+    for character in written.characters()
+        var carry = "0123456789abcdef".index_of(character.to_lower()) else 0
+        var place = 0
+        while place < figures.length()
+            const total = figures[place] * base + carry
+            figures[place] = total % 10
+            carry = total.divided_by(10)
+            place = place + 1
+        end
+        while carry > 0
+            figures.add(carry % 10)
+            carry = carry.divided_by(10)
+        end
+    end
+    var shown = ""
+    var index = figures.length() - 1
+    while index >= 0
+        shown = shown + "{figures[index]}"
+        index = index - 1
+    end
+    return shown
+end
+
+public function tokenize(source: Text) returns List<Token> fails LexError
+    return try tokenize_from(source, first_line: 1, first_column: 1, soft: false)
+end
+
+// The tokens the parser reads: line ends inside brackets are kept, each with how deep it is, because
+// the body of an anonymous function is written inside a call's brackets.
+public function tokenize_soft(source: Text) returns List<Token> fails LexError
+    return try tokenize_from(source, first_line: 1, first_column: 1, soft: true)
+end
+
+// The tokens with the comments among them, each from its `//` to the end of its line. For the tools that
+// keep comments: `primer format` puts them back, and the documentation of a function is read from them.
+public function tokenize_with_comments(source: Text) returns List<Token> fails LexError
+    return try tokenize_as(source, first_line: 1, first_column: 1, soft: false, comments: true)
+end
+
+// Tokenizes text that begins at a known place in a file, such as the inside of a {...} in a text literal.
+// A line end inside brackets is left out, unless `soft` is set.
+public function tokenize_from(source: Text, first_line: Integer, first_column: Integer, soft: Boolean) returns List<Token> fails LexError
+    return try tokenize_as(source, first_line: first_line, first_column: first_column, soft: soft, comments: false)
+end
+
+function tokenize_as(source: Text, first_line: Integer, first_column: Integer, soft: Boolean, comments: Boolean) returns List<Token> fails LexError
+    try check_direction(source, first_line: first_line, first_column: first_column)
+    const characters = source.characters()
+    const count = characters.length()
+    var tokens: List<Token> = []
+    var position = 0
+    var line = first_line
+    var column = first_column
+    var depth = 0  // how many ( and [ are open: line ends inside them do not count
+    while position < count
+        const character = characters[position]
+        if character == "\n"
+            if (depth == 0 or soft) and needs_newline(tokens)
+                tokens.add(inside(Kind.newline, content: "\n", line: line, column: column, depth: depth))
+            end
+            position = position + 1
+            line = line + 1
+            column = 1
+            continue
+        end
+        if character == " " or character == "\t" or character == "\r"
+            position = position + 1
+            column = column + 1
+            continue
+        end
+        if character == "/" and position + 1 < count and characters[position + 1] == "/"
+            const start = position
+            while position < count and characters[position] != "\n"
+                position = position + 1
+            end
+            if comments
+                tokens.add(simple(Kind.comment, content: characters.slice(start, length: position - start).join(""), line: line, column: column))
+            end
+            continue
+        end
+        var based = false  // base 16 or base 2, as in `0xFF` and `0b1010`
+        if character == "0" and position + 1 < count
+            based = characters[position + 1] == "x" or characters[position + 1] == "b"
+        end
+        if based
+            const start = position
+            var base = 2
+            var allowed = "01"
+            var sample = "0b1010"
+            if characters[position + 1] == "x"
+                base = 16
+                allowed = "0123456789abcdefABCDEF"
+                sample = "0xFF"
+            end
+            position = position + 2
+            while position < count and (allowed.contains(characters[position]) or characters[position] == "_")
+                position = position + 1
+            end
+            const digits = characters.slice(start + 2, length: position - start - 2).join("").replace("_", with: "")
+            if digits.is_empty()
+                fail LexError(message: "A number that starts with `{characters.slice(start, length: 2).join("")}` needs digits after it, as in `{sample}`.", line: line, column: column)
+            end
+            tokens.add(simple(Kind.integer, content: in_decimal(digits, base: base), line: line, column: column))
+            column = column + position - start
+            continue
+        end
+        if character.is_digit()
+            const start = position
+            while position < count and (characters[position].is_digit() or characters[position] == "_")
+                position = position + 1
+            end
+            var kind = Kind.integer
+            if position + 1 < count and characters[position] == "." and characters[position + 1].is_digit()
+                kind = Kind.decimal
+                position = position + 1
+                while position < count and characters[position].is_digit()
+                    position = position + 1
+                end
+            end
+            const digits = characters.slice(start, length: position - start).join("").replace("_", with: "")
+            tokens.add(simple(move kind, content: move digits, line: line, column: column))
+            column = column + position - start
+            continue
+        end
+        if is_name_letter(character) or character == "_"
+            const start = position
+            while position < count and is_word_character(characters[position])
+                position = position + 1
+            end
+            const word = characters.slice(start, length: position - start).join("")
+            if is_keyword(word)
+                tokens.add(inside(Kind.keyword, content: move word, line: line, column: column, depth: depth))
+            else
+                tokens.add(inside(Kind.name, content: move word, line: line, column: column, depth: depth))
+            end
+            column = column + position - start
+            continue
+        end
+        if character == "\""
+            const read = try read_text(characters, start: position, line: line, column: column)
+            tokens.add(Token(kind: Kind.text, content: "", parts: move read.parts, line: line, column: column, depth: 0))
+            column = column + read.next - position
+            position = read.next
+            continue
+        end
+        if character == "'"  // a text written as it is: no `\\` and no `\{...\}` inside, and it may run over lines
+            const finish = try skip_plain(characters, start: position, line: line, column: column, lines: true)
+            const written = characters.slice(position + 1, length: finish - position - 2).join("").replace("''", with: "'")
+            tokens.add(Token(kind: Kind.text, content: "", parts: [Part(is_code: false, content: move written, line: line, column: column)], line: line, column: column, depth: 0))
+            var at = position  // where the next token is: after the lines the text ran over
+            while at < finish
+                if characters[at] == "\n"
+                    line = line + 1
+                    column = 1
+                else
+                    column = column + 1
+                end
+                at = at + 1
+            end
+            position = finish
+            continue
+        end
+        const symbol = operator_at(characters, position: position)
+        if symbol.is_empty()
+            if character.to_bytes().length() > 1
+                fail LexError(message: "Unexpected character {named_character(character)}. A name is made of letters, digits and `_`, and this is none of them.", line: line, column: column)
+            end
+            fail LexError(message: "Unexpected character `{character}`.", line: line, column: column)
+        end
+        if symbol == "(" or symbol == "["
+            depth = depth + 1
+        else if (symbol == ")" or symbol == "]") and depth > 0
+            depth = depth - 1
+        end
+        const width = symbol.length()
+        tokens.add(simple(Kind.operator, content: move symbol, line: line, column: column))
+        position = position + width
+        column = column + width
+    end
+    if needs_newline(tokens)
+        tokens.add(simple(Kind.newline, content: "\n", line: line, column: column))
+    end
+    tokens.add(simple(Kind.end_of_file, content: "", line: line, column: column))
+    return tokens
+end

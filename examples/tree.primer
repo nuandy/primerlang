@@ -1,0 +1,71 @@
+// What is in a folder: `primer.files` lists it, and `primer.paths` takes the names apart.
+//
+//     ./primer run examples/tree.primer              what is in the folder `examples`
+//     ./primer run examples/tree.primer compiler     ... or in another folder
+//
+// `files.list` gives the names in a folder, in the same order every time. `files.is_folder` says
+// whether a name is a folder, and `paths.join` puts a folder and a name together. The functions of
+// `primer.paths` only look at the text of a path, so they need no `uses`.
+module tree
+
+import primer.console
+import primer.environment
+import primer.files
+import primer.paths
+
+// How many files have one extension, and how large they are together.
+record Count
+    files: Integer
+    bytes: Integer
+end
+
+// What a file is counted under: its extension, or its whole name if it has none.
+function kind_of(name: Text) returns Text
+    example kind_of("tree.primer") == ".primer"
+    example kind_of("backup.tar.gz") == ".gz"
+    example kind_of("README") == "README"
+
+    const extension = paths.extension(name)
+    if extension.is_empty()
+        return name.copy()
+    end
+    return ".{extension}"
+end
+
+// Prints what is in the folder, each folder before what is in it, and counts the files.
+function show(folder: Text, indent: Text, change counts: Map<Text, Count>) fails FileError
+    uses console, files
+    for name in try files.list(folder)
+        const path = paths.join(folder, with: name)
+        if files.is_folder(path)
+            console.print("{indent}{name}/")
+            try show(path, indent: "{indent}    ", counts: change counts)
+        else
+            const size = try files.size(path)
+            console.print("{indent}{name}  {size}")
+            const kind = kind_of(name)
+            const before = counts.get(kind) else Count(files: 0, bytes: 0)
+            counts.set(move kind, value: Count(files: before.files + 1, bytes: before.bytes + size))
+        end
+    end
+end
+
+function main()
+    uses console, environment, files
+    const folder = environment.arguments().first() else "examples"
+    if not files.is_folder(folder)
+        console.print("{folder} is not a folder.")
+        return
+    end
+    console.print("{files.absolute(folder) else folder.copy()}/")
+    var counts: Map<Text, Count> = [:]
+    show(folder, indent: "    ", counts: change counts) else
+        console.print(error.message)
+        return
+    end
+    console.print("")
+    for kind in counts.keys().sort()
+        const count = counts.get(kind) else Count(files: 0, bytes: 0)
+        console.print("{count.files.to_text(width: 4)} file(s), {count.bytes.to_text(width: 8)} bytes: {kind}")
+    end
+end

@@ -1,0 +1,386 @@
+// Tasks: `together` and `start`. Nothing here depends on which task finishes first.
+module tasks
+
+import primer.console
+import primer.files
+
+record Page
+    url: Text
+    size: Integer
+end
+
+record NoPage
+    url: Text
+end
+
+record Problem
+    what: Text
+end
+
+interface Shape
+    function area(self) returns Integer
+    function name(self) returns Text
+end
+
+interface Job
+    function run(move self) returns Text
+    function size(self) returns Integer
+end
+
+record Square implements Shape
+    side: Integer
+end
+
+record Strip implements Shape
+    length: Integer
+    label: Text
+end
+
+record Report implements Job
+    lines: List<Text>
+end
+
+function area(self: Square) returns Integer
+    return self.side * self.side
+end
+
+function name(self: Square) returns Text
+    return "square {self.side}"
+end
+
+function area(self: Strip) returns Integer
+    return self.length
+end
+
+function name(self: Strip) returns Text
+    return "strip {self.label}"
+end
+
+function run(move self: Report) returns Text
+    return self.lines.join("/")
+end
+
+function size(self: Report) returns Integer
+    return self.lines.length()
+end
+
+function fetch(url: Text) returns Page fails NoPage
+    if url.starts_with("bad")
+        fail NoPage(url: url.copy())
+    end
+    return Page(url: url.copy(), size: url.length() * 100)
+end
+
+function fetch_all(urls: List<Text>) returns List<Page> fails NoPage
+    var pages: List<Page> = []
+    try together
+        for url in urls
+            start fetch(url)
+        end
+    end into pages
+    return pages
+end
+
+function sizes_of(urls: List<Text>) returns Integer fails Problem
+    var pages: List<Page> = []
+    together
+        for url in urls
+            start fetch(url)
+        end
+    end into pages else fail Problem(what: "no page at {error.url}")
+    var sum = 0
+    for page in pages
+        sum = sum + page.size
+    end
+    return sum
+end
+
+function count_pages(urls: List<Text>) returns Integer
+    var pages: List<Page> = []
+    together
+        for url in urls
+            start fetch(url)
+        end
+    end into pages else return -1
+    return pages.length()
+end
+
+function square(n: Integer) returns Integer
+    return n * n
+end
+
+function describe(shape: Shape) returns Text
+    return "{shape.name()} has area {shape.area()}"
+end
+
+function make(side: Integer) returns Square
+    return Square(side: side)
+end
+
+function shape_of(side: Integer) returns Shape
+    return Square(side: side)
+end
+
+function join_all(move words: List<Text>, with: Text) returns Text
+    return words.join(with)
+end
+
+function longest(words: List<Text>) returns Text
+    var best = ""
+    for word in words
+        if word.length() > best.length()
+            best = word.copy()
+        end
+    end
+    return best
+end
+
+function largest<T>(items: List<T>) returns T
+    where T is Comparable
+    var best = items[0].copy()
+    for item in items
+        if item > best
+            best = item.copy()
+        end
+    end
+    return best
+end
+
+function half(n: Integer) returns Integer?
+    if n % 2 == 0
+        return n.divided_by(2)
+    end
+    return nothing
+end
+
+// A task that starts tasks of its own.
+function sum_range(from: Integer, to: Integer) returns Integer
+    if to - from < 50
+        var sum = 0
+        var at = from
+        while at <= to
+            sum = sum + at
+            at = at + 1
+        end
+        return sum
+    end
+    const middle = from + (to - from).divided_by(2)
+    var parts: List<Integer> = []
+    together
+        start sum_range(from, to: middle)
+        start sum_range(middle + 1, to: to)
+    end into parts
+    return parts[0] + parts[1]
+end
+
+function glue(move words: List<Text>, extra: Text) returns Text
+    return words.join(" ") + extra
+end
+
+function wrap(move words: List<Text>) returns List<Text>
+    var inner: List<Text> = []
+    together
+        start glue(move words, extra: "!")
+    end into inner
+    return inner
+end
+
+function careful(n: Integer) returns Text fails Problem
+    if n < 0
+        fail Problem(what: "below zero")
+    end
+    return "ok {n}"
+end
+
+// Makes plenty of values, passes a point where a cancelled task stops, and starts tasks of its own.
+function busy(n: Integer) returns List<Text> fails Problem
+    uses files
+    var made: List<Text> = []
+    var at = 0
+    while at < 200
+        made.add("line {at} of {n}")
+        at = at + 1
+    end
+    if n == 3
+        fail Problem(what: "three gave up")
+    end
+    if files.exists("no such file")
+        made.add("found")
+    end
+    var parts: List<Text> = []
+    try together
+        start careful(n)
+        start careful(n + 100)
+    end into parts
+    made.add(parts[0].copy())
+    return made
+end
+
+function many(count: Integer) returns Integer fails Problem
+    uses files
+    var all: List<List<Text>> = []
+    try together
+        for n in range(0, to: count)
+            start busy(n)
+        end
+    end into all
+    return all.length()
+end
+
+function note(text: Text)
+    uses files
+    if files.exists("no such file")
+        return
+    end
+end
+
+function main()
+    uses console, files
+    // results come back in the order the tasks were started
+    var squares: List<Integer> = []
+    together
+        for n in range(1, to: 10)
+            start square(n)
+        end
+    end into squares
+    console.print("{squares}")
+
+    // `into` adds to what the list already holds
+    together
+        start square(11)
+    end into squares
+    console.print("{squares.length()} {squares[10]}")
+
+    // a block may start no tasks at all, and tasks need not return anything
+    var none: List<Integer> = []
+    together
+        for n in none
+            start square(n)
+        end
+    end into none
+    together
+        start note("one")
+        start note("two")
+    end
+    console.print("{none}")
+
+    // failures: passed on with `try`, turned into another failure, or into a value
+    const pages = fetch_all(["a.example", "bb.example"]) else []
+    console.print("{pages}")
+    const missing = fetch_all(["a.example", "bad.example", "c.example"]) else []
+    console.print("{missing}")
+    const sizes = sizes_of(["a", "bb"]) else -1
+    console.print("{sizes}")
+    var what = ""
+    const failed = sizes_of(["a", "bad"]) else -2
+    console.print("{failed} {count_pages(["a", "b", "c"])} {count_pages(["bad"])}")
+
+    // values that are lent, moved, made for the call, and in a box
+    const shapes: List<Shape> = [Square(side: 3), Strip(length: 9, label: "long")]
+    var lines: List<Text> = []
+    together
+        for shape in shapes
+            start describe(shape)
+        end
+        start describe(Square(side: 5))
+        start describe(make(6))
+        const kept = Strip(length: 2, label: "kept")
+        start describe(kept.copy())
+    end into lines
+    console.print(lines.join("; "))
+
+    var names: List<Text> = []
+    var areas: List<Integer> = []
+    together
+        for shape in shapes
+            start shape.name()
+        end
+    end into names
+    together
+        for shape in shapes
+            start shape.area()
+        end
+    end into areas
+    console.print("{names} {areas}")
+
+    var made: List<Shape> = []
+    together
+        start shape_of(2)
+        start shape_of(4)
+    end into made
+    console.print("{made.length()} {made[1].name()}")
+
+    const jobs: List<Job> = [Report(lines: ["a", "b"]), Report(lines: ["c"])]
+    var counts: List<Integer> = []
+    together
+        for job in jobs
+            start job.size()
+        end
+    end into counts
+    const last: Job = Report(lines: ["x", "y", "z"])
+    const own = Report(lines: ["p", "q"])
+    var texts: List<Text> = []
+    together
+        start last.run()
+        start own.run()
+    end into texts
+    console.print("{counts} {texts}")
+
+    var words = ["one", "two", "three"]
+    together
+        start join_all(move words, with: "+")
+        start join_all(["a", "b"], with: "-")
+        start longest(["aa", "bbbb", "c"])
+        start longest("x yy zzz".split(" "))
+    end into texts
+    console.print("{texts}")
+
+    // generic functions, values that may be absent, and `start` inside `while` and `if`
+    var bests: List<Integer> = []
+    together
+        start largest([3, 9, 2])
+        start largest([4])
+    end into bests
+    var best_words: List<Text> = []
+    together
+        start largest(["pear", "apple"])
+    end into best_words
+    var halves: List<Integer?> = []
+    var n = 0
+    together
+        while n < 6
+            if n != 3
+                start half(n)
+            end
+            n = n + 1
+        end
+    end into halves
+    console.print("{bests} {best_words} {halves}")
+
+    // tasks inside tasks, and inside an anonymous function
+    console.print("{sum_range(1, to: 20000)}")
+    var wrapped: List<List<Text>> = []
+    together
+        start wrap(["deep", "inside"])
+        start wrap(["again"])
+    end into wrapped
+    const sums = [10, 20].map(function(m)
+        var both: List<Integer> = []
+        together
+            start square(m)
+            start square(m + 1)
+        end into both
+        return both[0] + both[1]
+    end)
+    console.print("{wrapped} {sums}")
+
+    // one failure stops forty tasks, some before they start and some part way
+    const fine = many(2) else -1
+    console.print("{fine}")
+    const count = many(40) else
+        what = error.what.copy()
+        console.print("stopped: {what}")
+        return
+    end
+    console.print("{count}")
+end

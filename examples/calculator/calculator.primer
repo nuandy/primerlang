@@ -1,0 +1,70 @@
+// A calculator: turns text such as "1 + 2 * (3 - 4)" into a tree, then works out its value.
+// It is a small version of what a Primer compiler written in Primer will need:
+// reading characters (lexer.primer), building a tree (parser.primer), and walking that tree (here).
+module calculator
+
+import primer.console
+import primer.environment
+import lexer
+import parser
+
+record CalculatorError
+    message: Text
+end
+
+function evaluate(expr: parser.Expr) returns Integer fails CalculatorError
+    match expr
+        case literal(value)
+            return value
+        case negate(operand)
+            const inner = try evaluate(operand)
+            return -inner
+        case add(left, right)
+            const a = try evaluate(left)
+            const b = try evaluate(right)
+            return a + b
+        case subtract(left, right)
+            const a = try evaluate(left)
+            const b = try evaluate(right)
+            return a - b
+        case multiply(left, right)
+            const a = try evaluate(left)
+            const b = try evaluate(right)
+            return a * b
+        case divide(left, right)
+            const a = try evaluate(left)
+            const b = try evaluate(right)
+            if b == 0
+                fail CalculatorError(message: "Division by zero")
+            end
+            return a.divided_by(b)
+    end
+end
+
+function calculate(source: Text) returns Integer fails CalculatorError
+    example (calculate("1 + 2 * 3") else 0) == 7
+    example (calculate("(1 + 2) * 3") else 0) == 9
+    example (calculate("-(4 - 10) / 2") else 0) == 3
+    example (calculate("1 +") else -1) == -1
+    example (calculate("5 / 0") else -1) == -1
+
+    const tokens = lexer.tokenize(source) else fail CalculatorError(message: error.message)
+    const tree = parser.parse(tokens) else fail CalculatorError(message: error.message)
+    return try evaluate(tree)
+end
+
+function main()
+    uses console, environment
+
+    const arguments = environment.arguments()
+    if arguments.is_empty()
+        console.print("Usage: primer run examples/calculator/calculator.primer \"1 + 2 * 3\"")
+        return
+    end
+    const source = arguments.join(" ")
+    const result = calculate(source) else
+        console.print("Cannot work out {source}: {error.message}")
+        return
+    end
+    console.print("{source} = {result}")
+end

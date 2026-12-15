@@ -1,0 +1,64 @@
+// Channels: tasks that talk to each other while they run.
+//
+// A channel carries values from the tasks that send to the tasks that receive. A value that is sent
+// is given away, so it is never in two tasks at once.
+//
+// Run with:  ./primer run examples/channels.primer
+module channels
+
+import primer.console
+
+record Order
+    number: Integer
+    items: List<Text>
+end
+
+record Parcel
+    number: Integer
+    label: Text
+end
+
+// A worker takes orders until the channel is closed and empty. Several workers can share `orders`:
+// each order goes to exactly one of them.
+function pack(orders: Channel<Order>, parcels: Channel<Parcel>)
+    for order in orders
+        parcels.send(Parcel(number: order.number, label: order.items.join(", ")))
+    end
+end
+
+// Receives until `parcels` is closed, and puts what came in order.
+function collect(parcels: Channel<Parcel>) returns List<Text>
+    var labels: List<Text> = []
+    for parcel in parcels
+        labels.add("parcel {parcel.number}: {parcel.label}")
+    end
+    return labels.sort()
+end
+
+function main()
+    uses console
+    // `capacity` is how many values can wait in the channel. With 0, `send` waits for a receiver.
+    const orders = Channel<Order>(capacity: 2)
+    const parcels = Channel<Parcel>(capacity: 0)
+    var collected: List<List<Text>> = []
+
+    together
+        start collect(parcels)
+        together
+            start pack(orders, parcels: parcels)
+            start pack(orders, parcels: parcels)
+            start pack(orders, parcels: parcels)
+            // The block's own code sends the orders while the workers run.
+            orders.send(Order(number: 1, items: ["tea", "cups"]))
+            orders.send(Order(number: 2, items: ["nails"]))
+            orders.send(Order(number: 3, items: ["paper", "ink", "pens"]))
+            orders.send(Order(number: 4, items: ["rope"]))
+            orders.close()  // the workers' loops end once the orders are used up
+        end
+        parcels.close()  // every worker has finished, so nothing more will come
+    end into collected
+
+    for label in collected[0]
+        console.print(label)
+    end
+end

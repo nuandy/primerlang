@@ -1,0 +1,62 @@
+// `primer.log`: saying what a program does, for whoever runs it.
+//
+// A line of the log has a level (`debug`, `info`, `warning` or `error`), a message and fields. It goes to
+// the error output, apart from what the program prints. Whoever runs the program chooses how much of the
+// log is shown, and in which form:
+//
+//     ./primer run examples/log.primer                           info and above
+//     PRIMER_LOG_LEVEL=debug ./primer run examples/log.primer    everything
+//     PRIMER_LOG_LEVEL=off ./primer run examples/log.primer      nothing
+//     PRIMER_LOG_FORMAT=json ./primer run examples/log.primer    each line as JSON, for another program
+module log_example
+
+import primer.console
+import primer.log
+
+record Order
+    item: Text
+    quantity: Integer
+    price: Decimal
+end
+
+record Refused
+    why: Text
+end
+
+// What an order costs. Logging is an effect: `uses log` says that this function writes to the log, and
+// every function that calls it says so too. An `example` may still call it.
+function cost_of(order: Order) returns Decimal fails Refused
+    uses log
+    example (cost_of(Order(item: "tea", quantity: 2, price: 1.50)) else 0.00) == 3.00
+
+    log.debug("pricing", fields: ["item": order.item, "quantity": order.quantity])
+    if order.quantity < 1
+        fail Refused(why: "nothing was ordered")
+    end
+    if order.quantity > 100
+        log.warning("a very large order", fields: ["item": order.item, "quantity": order.quantity])
+    end
+    return order.price * order.quantity.to_decimal()
+end
+
+function main()
+    uses console, log
+
+    log.info("the shop opens")
+    const orders = [
+        Order(item: "tea", quantity: 2, price: 1.50),
+        Order(item: "milk", quantity: 0, price: 0.90),
+        Order(item: "sugar cubes", quantity: 250, price: 0.02)
+    ]
+    var taken = 0.00
+    for order in orders
+        const cost = cost_of(order) else
+            log.error("could not take an order", fields: ["item": order.item, "why": error.why])
+            continue
+        end
+        taken = taken + cost
+        console.print("{order.quantity} x {order.item}: {cost}")
+    end
+    log.info("the shop closes", fields: ["orders": orders.length(), "taken": taken])
+    console.print("Taken: {taken}")
+end

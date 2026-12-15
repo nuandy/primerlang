@@ -1,0 +1,132 @@
+// Deterministic seeded pseudo-random number generator (xoshiro256** seeded via SplitMix64).
+// Pure Primer: needs no effects and produces identical sequences across platforms, ideal for
+// simulations, games, and reproducible tests.
+//
+//     import primer.rng
+//
+//     var gen = rng.from_seed(42)
+//     const roll = gen.integer(1, to: 6)
+//     const unit = gen.float()
+//     var deck = [1, 2, 3, 4, 5]
+//     gen.shuffle(change deck)
+module rng
+
+public record Rng
+    s0: UInt64
+    s1: UInt64
+    s2: UInt64
+    s3: UInt64
+end
+
+function u64(high: Integer, low: Integer) returns UInt64
+    const h: UInt64 = high.to_uint64() else 0
+    const l: UInt64 = low.to_uint64() else 0
+    return h.wrapping_shifted_left(32).bit_or(l)
+end
+
+function splitmix64(change state: UInt64) returns UInt64
+    const inc = u64(2654435769, low: 2135587861)  // 0x9e3779b97f4a7c15
+    const m1 = u64(3210233709, low: 484763065)    // 0xbf58476d1ce4e5b9
+    const m2 = u64(2496678331, low: 321982955)    // 0x94d049bb133111eb
+    state = state.wrapping_add(inc)
+    var z = state
+    z = z.bit_xor(z.shifted_right(30)).wrapping_multiply(m1)
+    z = z.bit_xor(z.shifted_right(27)).wrapping_multiply(m2)
+    return z.bit_xor(z.shifted_right(31))
+end
+
+function rotl(x: UInt64, by: Integer) returns UInt64
+    return x.wrapping_shifted_left(by).bit_or(x.shifted_right(64 - by))
+end
+
+// Creates a deterministic generator from any 64-bit integer seed.
+public function from_seed(seed: Integer) returns Rng
+    var sm: UInt64 = 0
+    if seed >= 0
+        sm = seed.to_uint64() else 0
+    else
+        const neg: UInt64 = (0 - (seed + 1)).to_uint64() else 0
+        sm = neg.bit_not()
+    end
+    const s0 = splitmix64(change sm)
+    const s1 = splitmix64(change sm)
+    const s2 = splitmix64(change sm)
+    const s3 = splitmix64(change sm)
+    return Rng(s0: s0, s1: s1, s2: s2, s3: s3)
+end
+
+// Returns the next 64-bit unsigned word.
+public function next_uint64(change self: Rng) returns UInt64
+    const five: UInt64 = 5
+    const nine: UInt64 = 9
+    const result = rotl(self.s1.wrapping_multiply(five), by: 7).wrapping_multiply(nine)
+    const t = self.s1.wrapping_shifted_left(17)
+    self.s2 = self.s2.bit_xor(self.s0)
+    self.s3 = self.s3.bit_xor(self.s1)
+    self.s1 = self.s1.bit_xor(self.s2)
+    self.s0 = self.s0.bit_xor(self.s3)
+    self.s2 = self.s2.bit_xor(t)
+    self.s3 = rotl(self.s3, by: 45)
+    return result
+end
+
+// Returns a uniform Float in [0.0, 1.0).
+public function float(change self: Rng) returns Float
+    const top = self.next_uint64().shifted_right(11)
+    const n = top.to_integer() else 0
+    return n.to_float() / 9007199254740992.0
+end
+
+// Returns a uniform Boolean (true or false with equal probability).
+public function boolean(change self: Rng) returns Boolean
+    return self.next_uint64().shifted_right(63) != 0
+end
+
+// Returns a uniform Integer in [from, to] (inclusive).
+public function integer(change self: Rng, from: Integer, to: Integer) returns Integer
+    if from >= to
+        return from
+    end
+    const span = to - from + 1
+    const count: UInt64 = span.to_uint64() else 1
+    const zero: UInt64 = 0
+    const unfair = zero.wrapping_subtract(count) % count
+    var drawn = self.next_uint64()
+    while drawn < unfair
+        drawn = self.next_uint64()
+    end
+    const offset = (drawn % count).to_integer() else 0
+    return from + offset
+end
+
+// Returns `count` deterministic bytes.
+public function bytes(change self: Rng, count: Integer) returns Bytes
+    var out = "".to_bytes()
+    var i = 0
+    while i < count
+        var w = self.next_uint64()
+        var j = 0
+        while j < 8 and i < count
+            const b = (w.bit_and(255)).to_integer() else 0
+            out.add(b.to_byte() else 0)
+            w = w.shifted_right(8)
+            i = i + 1
+            j = j + 1
+        end
+    end
+    return out
+end
+
+// Shuffles `items` in place using the Fisher-Yates algorithm.
+public function shuffle<T>(change self: Rng, change items: List<T>)
+    var i = items.length() - 1
+    while i > 0
+        const j = self.integer(0, to: i)
+        if i != j
+            const tmp = items[i].copy()
+            items[i] = items[j].copy()
+            items[j] = move tmp
+        end
+        i = i - 1
+    end
+end

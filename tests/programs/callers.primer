@@ -1,0 +1,187 @@
+// What the cases share that ask a server for pages (tests/cases/http.cases and web_server.cases): callers
+// written out by hand. They do not use `primer.http`, because the servers they ask are built on it.
+// A case has this file beside its own program, and imports it.
+module callers
+
+import primer.clock
+import primer.network
+import primer.process
+
+// What a server answered.
+public record Reply
+    status: Integer           // 0 when no answer could be read
+    headers: Map<Text, Text>  // the names are in small letters
+    body: Bytes
+end
+
+// A port on this machine that nothing listens on.
+public function free_port() returns Integer
+    uses network
+
+    const listener = network.listen("localhost", port: 0) else return 0
+    return listener.port()
+end
+
+// A connection to a program that may still be starting: it is tried for twenty seconds.
+public function connect(port: Integer) returns network.Connection fails NetError
+    uses clock, network
+
+    var tries = 0
+    while true
+        const connection = network.connect("localhost", port: port) else
+            tries = tries + 1
+            if tries == 400
+                fail NetError(message: error.message.copy())
+            end
+            clock.sleep(0.05)
+            continue
+        end
+        return connection
+    end
+    fail NetError(message: "Cannot connect")
+end
+
+// Everything the other side sends until it closes the connection.
+public function read_all(connection: network.Connection) returns Bytes
+    var all = "".to_bytes()
+    while true
+        const read = connection.read() else
+            break
+        end
+        const chunk = move read else
+            break
+        end
+        all.add_all(chunk)
+    end
+    return all
+end
+
+public function text_of(bytes: Bytes) returns Text
+    return bytes.to_text() else "({bytes.length()} bytes that are not text)"
+end
+
+// Sends this, which need not be a request, and gives everything that comes back. With nothing to send,
+// it connects and leaves.
+public function exchange(port: Integer, request: Text) returns Text
+    uses clock, network
+
+    const connection = connect(port) else return "no connection: {error.message}"
+    if request.is_empty()
+        return ""
+    end
+    connection.write(request.to_bytes()) else return "not sent: {error.message}"
+    return text_of(read_all(connection))
+end
+
+// Sends the first part, and the second once `wanted` has come back. Gives everything that comes back.
+public function exchange_in_two(port: Integer, first: Text, wanted: Text, second: Text) returns Text
+    uses clock, network
+
+    const connection = connect(port) else return "no connection: {error.message}"
+    connection.write(first.to_bytes()) else return "not sent: {error.message}"
+    var got = "".to_bytes()
+    while not text_of(got).contains(wanted)
+        const read = connection.read() else return "not answered: {error.message}"
+        const chunk = move read else return "closed after: {text_of(got)}"
+        got.add_all(chunk)
+    end
+    connection.write(second.to_bytes()) else return "not sent: {error.message}"
+    got.add_all(read_all(connection))
+    return text_of(got)
+end
+
+// Where the empty line after the headers begins, or -1 when there is none.
+function end_of_head(bytes: Bytes) returns Integer
+    var index = 0
+    while index + 3 < bytes.length()
+        if bytes[index] == 13 and bytes[index + 1] == 10 and bytes[index + 2] == 13 and bytes[index + 3] == 10
+            return index
+        end
+        index = index + 1
+    end
+    return -1
+end
+
+// Asks for a page as a well-behaved program does. Each of `headers` is a line such as `Content-Type: text/plain`.
+public function ask(port: Integer, method: Text, target: Text, body: Bytes, headers: List<Text>) returns Reply
+    uses clock, network
+
+    var none = Reply(status: 0, headers: [:], body: "".to_bytes())
+    var lines = ["{method} {target} HTTP/1.1", "Host: localhost:{port}", "Connection: close"]
+    for header in headers
+        lines.add(header.copy())
+    end
+    if not body.is_empty() or method == "POST" or method == "PUT"
+        lines.add("Content-Length: {body.length()}")
+    end
+    var request = "{lines.join("\r\n")}\r\n\r\n".to_bytes()
+    request.add_all(body)
+    const connection = connect(port) else
+        none.body = "no connection: {error.message}".to_bytes()
+        return none
+    end
+    connection.write(request) else
+        none.body = "not sent: {error.message}".to_bytes()
+        return none
+    end
+    const all = read_all(connection)
+    const head_ends = end_of_head(all)
+    if head_ends < 0
+        none.body = all.copy()
+        return none
+    end
+    const head = text_of(all.slice(0, length: head_ends)).split("\r\n")
+    var reply = Reply(status: 0, headers: [:], body: all.slice(head_ends + 4, length: all.length() - head_ends - 4))
+    const words = head[0].split(" ")
+    if words.length() > 1
+        reply.status = words[1].to_integer() else 0
+    end
+    var index = 1
+    while index < head.length()
+        const name = head[index].split(":")[0]
+        var value = ""
+        if head[index].length() > name.length()
+            value = head[index].slice(name.length() + 1, length: head[index].length() - name.length() - 1).trim()
+        end
+        reply.headers.set(name.to_lower(), value: move value)
+        index = index + 1
+    end
+    return reply
+end
+
+// The headers of an answer on one line, in the order of their names.
+public function headers_of(reply: Reply) returns Text
+    var shown: List<Text> = []
+    for name in reply.headers.keys().sort()
+        shown.add("{name}: {reply.headers.get(name) else ""}")
+    end
+    return shown.join(", ")
+end
+
+// Runs a server until it ends by itself. Gives what it printed and said, and a last line that says how it
+// ended.
+public function serve(program: Text, arguments: List<Text>) returns Text
+    uses process
+
+    const done = process.run(program, arguments: arguments) else return error.message.copy()
+    return "{text_of(done.output)}{text_of(done.errors)}The server ended with status {done.exit_code}."
+end
+
+// What a server printed, with its port written `(port)`. Of the lines after the first, this many are put
+// in the order of their text: each caller of a server has a task of its own, and the order in which those
+// print their lines is not fixed.
+public function log_of(said: Text, port: Integer, unordered: Integer) returns Text
+    const lines = said.replace("{port}", with: "(port)").split("\n")
+    var count = unordered
+    if count > lines.length() - 1
+        count = lines.length() - 1
+    end
+    var ordered = [lines[0].copy()]
+    for line in lines.slice(1, length: count).sort()
+        ordered.add(line.copy())
+    end
+    for line in lines.slice(1 + count, length: lines.length() - 1 - count)
+        ordered.add(line.copy())
+    end
+    return ordered.join("\n")
+end

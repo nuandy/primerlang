@@ -1,0 +1,90 @@
+// Tasks: doing several things at the same time.
+//
+// `together` opens a block, `start` runs a call as a task, and the block's `end` waits for every
+// task it started. Nothing a task is doing can outlive the block.
+//
+// Run with:  ./primer run examples/tasks.primer
+module tasks
+
+import primer.console
+
+record Document
+    title: Text
+    body: Text
+end
+
+record Summary
+    title: Text
+    words: Integer
+end
+
+record Unreadable
+    title: Text
+end
+
+// An ordinary function. Nothing about it says it will be run as a task.
+function summarise(document: Document) returns Summary fails Unreadable
+    if document.body.is_empty()
+        fail Unreadable(title: document.title.copy())
+    end
+    return Summary(title: document.title.copy(), words: document.body.split(" ").length())
+end
+
+// Each document is read by its own task. `into` collects what the tasks return, in the order they
+// were started, whichever finishes first. The documents are only lent to the tasks, and the checker
+// makes sure nothing changes them until the block ends.
+//
+// If a task fails, the others are stopped and `summaries` gets nothing. `try` passes the failure on.
+// `at most 2` keeps the block to two tasks at a time: the rest wait their turn.
+function summarise_all(documents: List<Document>) returns List<Summary> fails Unreadable
+    var summaries: List<Summary> = []
+    try together at most 2
+        for document in documents
+            start summarise(document)
+        end
+    end into summaries
+    return summaries
+end
+
+function sum(numbers: List<Integer>, from: Integer, to: Integer) returns Integer
+    var total = 0
+    var at = from
+    while at < to
+        total = total + numbers[at]
+        at = at + 1
+    end
+    return total
+end
+
+// Two tasks read the same list at once. That is safe because neither can change it.
+function sum_in_halves(numbers: List<Integer>) returns Integer
+    const middle = numbers.length().divided_by(2)
+    var halves: List<Integer> = []
+    together
+        start sum(numbers, from: 0, to: middle)
+        start sum(numbers, from: middle, to: numbers.length())
+    end into halves
+    return halves[0] + halves[1]
+end
+
+function main()
+    uses console
+    var documents = [
+        Document(title: "Notes", body: "milk eggs and a loaf of bread"),
+        Document(title: "Letter", body: "see you on Tuesday"),
+        Document(title: "Plan", body: "first the checker then the compiler")
+    ]
+    const summaries = summarise_all(documents) else []
+    for summary in summaries
+        console.print("{summary.title}: {summary.words} words")
+    end
+
+    console.print("1 to 1000 add up to {sum_in_halves(range(1, to: 1000))}")
+
+    documents.add(Document(title: "Blank", body: ""))
+    const failed = summarise_all(documents) else
+        console.print("could not read {error.title}")
+        return
+    end
+    console.print("{failed}")
+end

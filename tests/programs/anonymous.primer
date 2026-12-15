@@ -1,0 +1,201 @@
+// Anonymous functions: short functions written where they are used.
+module anonymous
+
+import primer.console
+
+record Item
+    name: Text
+    price: Integer
+    tags: List<Text>
+end
+
+record Totals
+    count: Integer
+    sum: Integer
+end
+
+function apply_twice(step: function(Integer) returns Integer, to: Integer) returns Integer
+    return step(step(to))
+end
+
+function each(items: List<Item>, do: function(Item))
+    for item in items
+        do(item)
+    end
+end
+
+function count_where(items: List<Item>, test: function(Item) returns Boolean) returns Integer
+    var count = 0
+    for item in items
+        if test(item)
+            count = count + 1
+        end
+    end
+    return count
+end
+
+// Passes the function it was given on to other functions.
+function cheap_names(items: List<Item>, limit: Integer, label: function(Item) returns Text) returns List<Text>
+    return items.filter(function(item) item.price < limit).map(label)
+end
+
+function combine(items: List<Integer>, start: Integer, with: function(Integer, Integer) returns Integer) returns Integer
+    var result = start
+    for item in items
+        result = with(result, item)
+    end
+    return result
+end
+
+function convert<A, B>(items: List<A>, with: function(A) returns B) returns List<B>
+    var result: List<B> = []
+    for item in items
+        result.add(with(item))
+    end
+    return result
+end
+
+function first_where<T>(items: List<T>, test: function(T) returns Boolean) returns T?
+    for item in items
+        if test(item)
+            return item.copy()
+        end
+    end
+    return nothing
+end
+
+function compose(first: function(Integer) returns Integer, then: function(Integer) returns Integer, on: Integer) returns Integer
+    return apply_twice(function(n) then(first(n)), to: on)
+end
+
+function double(n: Integer) returns Integer
+    return n * 2
+end
+
+function tagged(items: List<Item>, tag: Text) returns List<Text>
+    return items.filter(function(item) item.tags.contains(tag)).map(function(item) item.name.copy())
+end
+
+record Bad
+    why: Text
+end
+
+function parse(text: Text) returns Integer fails Bad
+    if text.is_empty() or not text.is_digit()
+        fail Bad(why: "`{text}` is not a number")
+    end
+    var value = 0
+    for digit in text.bytes()
+        value = value * 10 + digit - 48
+    end
+    return value
+end
+
+function repeat(times: Integer, do: function())
+    var done = 0
+    while done < times
+        do()
+        done = done + 1
+    end
+end
+
+// Reads a value that this function may change, between the changes.
+function add_dear(change totals: Totals, items: List<Item>)
+    const dear = items.filter(function(item) item.price > totals.sum)
+    totals.count = totals.count + dear.length()
+    for item in dear
+        totals.sum = totals.sum + item.price
+    end
+end
+
+function triple(n: Integer) returns Integer
+    return n * 3
+end
+
+function main()
+    uses console
+    const items = [
+        Item(name: "pen", price: 120, tags: ["desk", "small"]),
+        Item(name: "lamp", price: 2400, tags: ["desk"]),
+        Item(name: "ink", price: 450, tags: ["small"]),
+        Item(name: "rug", price: 9000, tags: [])
+    ]
+    const limit = 1000
+    const prefix = "item"
+
+    // With the list functions, reading values from the code around them
+    console.print("{items.filter(function(item) item.price < limit).length()}")
+    console.print("{items.map(function(item) item.price * 2)}")
+    console.print("{items.map(function(item) "{prefix} {item.name}")}")
+    console.print("{items.sort_by(function(item) item.name.copy()).map(function(item) item.name.copy())}")
+    console.print("{items.sort_by(function(item) 0 - item.price).map(function(item) item.price)}")
+    console.print("{[3, 1, 2].map(function(n) n * n)} {["b", "a"].filter(function(word) word > "a")}")
+
+    // A body of several lines
+    const labels = items.map(function(item)
+        if item.price >= limit
+            return "{item.name}: dear"
+        end
+        const count = item.tags.length()
+        return "{item.name}: {count} tag(s)"
+    end)
+    console.print("{labels}")
+
+    // Given to functions of the program's own
+    console.print("{apply_twice(function(n) n + limit, to: 1)} {apply_twice(double, to: 3)}")
+    console.print("{count_where(items, test: function(item) item.tags.is_empty())}")
+    console.print("{cheap_names(items, limit: 500, label: function(item) item.name + "!")}")
+    console.print("{combine([1, 2, 3, 4], start: 0, with: function(sum, n) sum + n)}")
+    console.print("{combine([1, 2, 3, 4], start: 1, with: function(product, n) product * n)}")
+    console.print("{compose(double, then: function(n) n + 1, on: 5)} {compose(function(n) n - limit, then: double, on: 0)}")
+    console.print("{tagged(items, tag: "desk")} {tagged(items, tag: "small")}")
+
+    // An anonymous function that uses an effect of the function it is written in
+    each(items, do: function(item) console.print("- {item.name}"))
+    each(items, do: function(item)
+        if item.price > limit
+            console.print("  {item.name} costs more than {limit}")
+        end
+    end)
+
+    // Generic functions work out their types from the anonymous function
+    console.print("{convert(items, with: function(item) item.price)} {convert([1, 2], with: function(n) "<{n}>")}")
+    console.print("{convert(items, with: function(item) item.tags.copy())}")
+    const found = first_where(items, test: function(item) item.price > limit) else items[0].copy()
+    console.print("{found.name} {first_where([1, 2, 3], test: function(n) n > 5) else -1}")
+
+    // One anonymous function inside another
+    const grid = [1, 2, 3].map(function(row) [10, 20].map(function(column) row * column + limit))
+    console.print("{grid}")
+
+    // Values that may be absent, and records made inside
+    const totals = items.map(function(item) Totals(count: item.tags.length(), sum: item.price))
+    console.print("{totals[0]} {items.map(function(item) item.tags.first() else "none")}")
+
+    // A failure is handled inside the anonymous function
+    const words = ["12", "x", "", "7"]
+    console.print("{words.map(function(word) parse(word) else -1)}")
+    const reasons = words.map(function(word)
+        const value = parse(word) else
+            return error.why.copy()
+        end
+        return "{value + limit}"
+    end)
+    console.print("{reasons}")
+
+    // No parameters, a changing value read between changes, and a loop variable
+    repeat(2, do: function() console.print("again {prefix}"))
+    var running = Totals(count: 0, sum: 300)
+    add_dear(change running, items: items)
+    add_dear(change running, items: items)
+    console.print("{running}")
+    for item in items
+        const longer = item.tags.filter(function(tag) tag.length() > item.name.length())
+        console.print("{item.name}: {longer}")
+    end
+
+    // A list of named functions, each called by an anonymous one
+    const steps = [double, triple]
+    console.print("{steps.map(function(step) step(limit))} {steps.filter(function(step) step(1) > 2).length()}")
+    console.print("{steps.map(function(step) apply_twice(step, to: 1))}")
+end

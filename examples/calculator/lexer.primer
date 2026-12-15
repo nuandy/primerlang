@@ -1,0 +1,62 @@
+// Turns text such as "1 + 2" into a list of tokens.
+module lexer
+
+public variant Token
+    number(value: Integer)
+    plus
+    minus
+    times
+    divide
+    open
+    close
+end
+
+public record SyntaxError
+    message: Text
+end
+
+function symbol(character: Text) returns Token?
+    if character == "+"
+        return Token.plus
+    else if character == "-"
+        return Token.minus
+    else if character == "*"
+        return Token.times
+    else if character == "/"
+        return Token.divide
+    else if character == "("
+        return Token.open
+    else if character == ")"
+        return Token.close
+    end
+    return nothing
+end
+
+public function tokenize(source: Text) returns List<Token> fails SyntaxError
+    example (tokenize("12+3") else []) == [Token.number(value: 12), Token.plus, Token.number(value: 3)]
+
+    const characters = source.characters()
+    var tokens: List<Token> = []
+    var position = 0
+    while position < characters.length()
+        const character = characters[position]
+        if character.is_whitespace()
+            position = position + 1
+            continue
+        end
+        if character.is_digit()
+            const start = position
+            while position < characters.length() and characters[position].is_digit()
+                position = position + 1
+            end
+            const digits = source.slice(start, length: position - start)
+            const value = digits.to_integer() else fail SyntaxError(message: "Bad number: {digits}")
+            tokens.add(Token.number(value: value))
+            continue
+        end
+        const token = symbol(character) else fail SyntaxError(message: "Unexpected character: {character}")
+        tokens.add(move token)
+        position = position + 1
+    end
+    return tokens
+end

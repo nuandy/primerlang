@@ -1,0 +1,575 @@
+=== log: a line for each level, and info and above are shown
+--- file main.primer
+module main
+
+import primer.console
+import primer.log
+
+function main()
+    uses console, log
+
+    console.print("begin")
+    log.debug("looking")
+    log.info("found")
+    log.warning("nearly full")
+    log.error("lost")
+    console.print("end")
+end
+--- run no-waiting
+--- prints
+begin
+end
+--- says
+1970-01-01T00:00:00.000Z INFO    found
+1970-01-01T00:00:00.000Z WARNING nearly full
+1970-01-01T00:00:00.000Z ERROR   lost
+=== log: the lowest level that is shown is chosen where the program is run
+--- file main.primer
+module main
+
+import primer.log
+
+function main()
+    uses log
+
+    log.debug("looking")
+    log.info("found")
+    log.warning("nearly full")
+    log.error("lost")
+end
+--- run no-waiting
+--- set
+PRIMER_LOG_LEVEL=debug
+--- says
+1970-01-01T00:00:00.000Z DEBUG   looking
+1970-01-01T00:00:00.000Z INFO    found
+1970-01-01T00:00:00.000Z WARNING nearly full
+1970-01-01T00:00:00.000Z ERROR   lost
+--- run no-waiting
+--- set
+PRIMER_LOG_LEVEL=info
+--- says
+1970-01-01T00:00:00.000Z INFO    found
+1970-01-01T00:00:00.000Z WARNING nearly full
+1970-01-01T00:00:00.000Z ERROR   lost
+--- run no-waiting
+--- set
+PRIMER_LOG_LEVEL=warning
+--- says
+1970-01-01T00:00:00.000Z WARNING nearly full
+1970-01-01T00:00:00.000Z ERROR   lost
+--- run no-waiting
+--- set
+PRIMER_LOG_LEVEL=error
+--- says
+1970-01-01T00:00:00.000Z ERROR   lost
+--- run no-waiting
+--- set
+PRIMER_LOG_LEVEL=off
+--- run no-waiting
+--- set
+PRIMER_LOG_LEVEL=
+--- says
+1970-01-01T00:00:00.000Z INFO    found
+1970-01-01T00:00:00.000Z WARNING nearly full
+1970-01-01T00:00:00.000Z ERROR   lost
+=== log: a level or a format that there is not
+--- file main.primer
+module main
+
+import primer.log
+
+function main()
+    uses log
+
+    log.debug("looking")
+    log.info("found")
+    log.info("found again")
+end
+--- run no-waiting
+--- set
+PRIMER_LOG_LEVEL=loud
+PRIMER_LOG_FORMAT=xml
+--- says
+PRIMER_LOG_LEVEL is `loud`, which is not a level: debug, info, warning, error or off. Lines from info up are shown.
+PRIMER_LOG_FORMAT is `xml`, which is not a format: text or json. Lines are written as text.
+1970-01-01T00:00:00.000Z INFO    found
+1970-01-01T00:00:00.000Z INFO    found again
+=== log: fields of every kind, in a line for people
+--- file main.primer
+module main
+
+import primer.log
+
+record Point
+    x: Integer
+    y: Integer
+end
+
+variant Shape
+    circle(radius: Decimal)
+    empty
+end
+
+function main()
+    uses log
+
+    const maybe: Integer? = nothing
+    const small: Int16 = 7
+    const byte: Byte = 200
+    const name = "size"
+    log.info("saved", fields: ["path": "notes.txt", "bytes": 120, "ratio": 0.5.to_float(), "price": 12.50, "ok": true])
+    log.info("values", fields: ["at": Point(x: 1, y: 2), "shape": Shape.circle(radius: 1.5), "none": Shape.empty, "list": [1, 2], "words": ["a", "b"]])
+    log.info("more", fields: ["maybe": maybe, "small": small, "byte": byte, name: 3, "{name}s": [name.length()]])
+    log.info("no fields", fields: [:])
+end
+--- run no-waiting
+--- says
+1970-01-01T00:00:00.000Z INFO    saved path=notes.txt bytes=120 ratio=0.5 price=12.50 ok=true
+1970-01-01T00:00:00.000Z INFO    values at="Point(x: 1, y: 2)" shape="Shape.circle(radius: 1.5)" none=Shape.empty list="[1, 2]" words="[\"a\", \"b\"]"
+1970-01-01T00:00:00.000Z INFO    more maybe=nothing small=7 byte=200 size=3 sizes=[4]
+1970-01-01T00:00:00.000Z INFO    no fields
+=== log: fields of every kind, as JSON
+--- file main.primer
+module main
+
+import primer.log
+
+record Point
+    x: Integer
+    y: Integer
+end
+
+function main()
+    uses log
+
+    const maybe: Integer? = nothing
+    const small: Int16 = -7
+    const byte: Byte = 200
+    const tiny = 0.0000001.to_float()
+    log.info("saved", fields: ["path": "notes.txt", "bytes": 120, "ratio": 0.5.to_float(), "price": 12.50, "ok": true, "bad": false])
+    log.warning("values", fields: ["at": Point(x: 1, y: 2), "list": [1, 2], "maybe": maybe, "small": small, "byte": byte, "tiny": tiny])
+    log.error("numbers that are text", fields: ["a": "120", "b": "true", "c": "-0.5"])
+    log.debug("not shown")
+    log.info("no fields")
+    log.info("none", fields: [:])
+end
+--- run no-waiting
+--- set
+PRIMER_LOG_FORMAT=json
+--- says
+{"time":"1970-01-01T00:00:00.000Z","level":"info","message":"saved","fields":{"path":"notes.txt","bytes":120,"ratio":0.5,"price":12.50,"ok":true,"bad":false}}
+{"time":"1970-01-01T00:00:00.000Z","level":"warning","message":"values","fields":{"at":"Point(x: 1, y: 2)","list":"[1, 2]","maybe":"nothing","small":-7,"byte":200,"tiny":1.0e-7}}
+{"time":"1970-01-01T00:00:00.000Z","level":"error","message":"numbers that are text","fields":{"a":"120","b":"true","c":"-0.5"}}
+{"time":"1970-01-01T00:00:00.000Z","level":"info","message":"no fields"}
+{"time":"1970-01-01T00:00:00.000Z","level":"info","message":"none"}
+=== log: a line of the log is one line, whatever is in it
+--- file main.primer
+module main
+
+import primer.log
+
+function main()
+    uses log
+
+    const typed = "ok\n1970-01-01T00:00:00.000Z ERROR   made up"
+    log.info("the caller sent {typed}", fields: ["sent": typed])
+    log.info("tab\there", fields: ["a b": "x=y", "q": "say \"hi\"", "": "", "back": "a\\b", "plain": "a-b_c.d/e:f"])
+    log.info("żółw", fields: ["zwierzę": "żółw"])
+end
+--- run no-waiting
+--- says
+1970-01-01T00:00:00.000Z INFO    "the caller sent ok\n1970-01-01T00:00:00.000Z ERROR   made up" sent="ok\n1970-01-01T00:00:00.000Z ERROR   made up"
+1970-01-01T00:00:00.000Z INFO    "tab\there" "a b"="x=y" q="say \"hi\"" ""="" back="a\\b" plain=a-b_c.d/e:f
+1970-01-01T00:00:00.000Z INFO    żółw zwierzę=żółw
+--- run no-waiting
+--- set
+PRIMER_LOG_FORMAT=json
+--- says
+{"time":"1970-01-01T00:00:00.000Z","level":"info","message":"the caller sent ok\n1970-01-01T00:00:00.000Z ERROR   made up","fields":{"sent":"ok\n1970-01-01T00:00:00.000Z ERROR   made up"}}
+{"time":"1970-01-01T00:00:00.000Z","level":"info","message":"tab\there","fields":{"a b":"x=y","q":"say \"hi\"","":"","back":"a\\b","plain":"a-b_c.d/e:f"}}
+{"time":"1970-01-01T00:00:00.000Z","level":"info","message":"żółw","fields":{"zwierzę":"żółw"}}
+=== log: a message cannot be taken for a field
+--- file main.primer
+module main
+
+import primer.log
+
+function main()
+    uses log
+
+    const name = "guest role=admin"
+    log.info("signed in as {name}", fields: ["role": "visitor"])
+    log.info("said \"hello\" and left")
+    log.info("a path with a \\ in it")
+    log.info("")
+    log.info(" spaces around ")
+    log.info("an ordinary message: nothing to mistake, even with a colon and żółw", fields: ["count": "3"])
+end
+--- run no-waiting
+--- says
+1970-01-01T00:00:00.000Z INFO    "signed in as guest role=admin" role=visitor
+1970-01-01T00:00:00.000Z INFO    "said \"hello\" and left"
+1970-01-01T00:00:00.000Z INFO    "a path with a \\ in it"
+1970-01-01T00:00:00.000Z INFO    ""
+1970-01-01T00:00:00.000Z INFO    " spaces around "
+1970-01-01T00:00:00.000Z INFO    an ordinary message: nothing to mistake, even with a colon and żółw count=3
+=== log: each line has the time it was written at
+--- file main.primer
+module main
+
+import primer.clock
+import primer.log
+
+function main()
+    uses clock, log
+
+    log.info("first")
+    clock.sleep(1.5)
+    log.info("second")
+    clock.sleep(86400.0 * 366.0)
+    log.info("a year on")
+end
+--- run no-waiting
+--- says
+1970-01-01T00:00:00.000Z INFO    first
+1970-01-01T00:00:01.500Z INFO    second
+1971-01-02T00:00:01.500Z INFO    a year on
+=== log: the time is the time of day
+--- file main.primer
+module main
+
+import primer.log
+
+function main()
+    uses log
+
+    log.info("now")
+end
+--- run
+--- says
+20${rest_of_the_time}Z INFO    now
+=== log: the lines of several tasks are whole
+--- file main.primer
+module main
+
+import primer.clock
+import primer.log
+
+function work(name: Text, count: Integer) returns Integer
+    uses clock, log
+
+    for step in range(1, to: count)
+        log.info("step", fields: ["task": name, "step": step])
+        clock.sleep(1.0)
+    end
+    return count
+end
+
+function main()
+    uses clock, log
+
+    var done: List<Integer> = []
+    together
+        start work("a", count: 2)
+        start work("b", count: 3)
+    end into done
+    log.info("all done", fields: ["counts": done])
+end
+--- run no-waiting
+--- says
+1970-01-01T00:00:00.000Z INFO    step task=a step=1
+1970-01-01T00:00:00.000Z INFO    step task=b step=1
+1970-01-01T00:00:01.000Z INFO    step task=a step=2
+1970-01-01T00:00:01.000Z INFO    step task=b step=2
+1970-01-01T00:00:02.000Z INFO    step task=b step=3
+1970-01-01T00:00:03.000Z INFO    all done counts="[2, 3]"
+=== log: a field whose value fails, and a line inside a block that fails
+--- file main.primer
+module main
+
+import primer.files
+import primer.log
+
+record Refused
+    why: Text
+end
+
+function size(n: Integer) returns Integer fails Refused
+    if n > 2
+        fail Refused(why: "too big")
+    end
+    return n
+end
+
+function note(n: Integer) fails Refused
+    uses log
+
+    const kept = "kept {n}"
+    log.info(kept, fields: ["before": [kept.copy()], "size": try size(n), "after": 1])
+end
+
+function attempt(n: Integer)
+    uses log
+
+    note(n) else
+        log.error("could not", fields: ["why": error.why])
+        return
+    end
+end
+
+function swap() fails Refused
+    uses files, log
+
+    try atomically
+        files.write("made.txt", contents: "new") else fail Refused(why: error.message)
+        log.info("written inside the block")
+        const big = try size(5)
+    end
+end
+
+function main()
+    uses files, log
+
+    attempt(2)
+    attempt(5)
+    swap() else
+        log.error("the block failed", fields: ["why": error.why, "file is there": files.exists("made.txt")])
+        return
+    end
+end
+--- run no-waiting
+--- says
+1970-01-01T00:00:00.000Z INFO    kept 2 before="[\"kept 2\"]" size=2 after=1
+1970-01-01T00:00:00.000Z ERROR   could not why="too big"
+1970-01-01T00:00:00.000Z INFO    written inside the block
+1970-01-01T00:00:00.000Z ERROR   the block failed why="too big" "file is there"=false
+--- gone made.txt
+=== log: logging is an effect
+--- file main.primer
+module main
+
+import primer.log
+
+function quiet()
+    log.info("no uses line")
+end
+
+function loud()
+    uses log
+
+    log.info("said so")
+end
+
+function caller()
+    loud()
+end
+
+function scoped()
+    uses log under "logs/"
+
+    log.info("x")
+end
+
+function main()
+    uses log
+
+    quiet()
+    loud()
+    caller()
+    scoped()
+end
+--- check
+--- problems
+main.primer:6:9 `log.info` uses `log`, but function `quiet` does not declare it. Add `uses log` under its signature.
+main.primer:16:5 Function `loud` uses `log`, but function `caller` does not declare it. Add `uses log` under its signature.
+main.primer:20:10 `log` takes no scope. The effects that do are `environment`, `files`, `foreign`, `network`, `process`.
+=== log: what a line of the log is given
+--- file main.primer
+module main
+
+import primer.console
+import primer.log
+
+function main()
+    uses console, log
+
+    const fields = [1, 2]
+    const messages = Channel<Text>(capacity: 0)
+    log.info("x", fields: fields)
+    log.info("x", ["a": 1])
+    log.info("x", extra: ["a": 1])
+    log.info("x", fields: [1: 2, "c": console.print("x"), "d": messages])
+    log.info(5)
+    log.shout("x")
+    log.info("x", fields: ["a": 1], more: 2)
+    log.info()
+    const got = log.info("x")
+    log.info("x", fields: ["a": missing])
+end
+--- check
+--- problems
+main.primer:11:27 The fields of a log line must be a map with Text keys, such as `fields: ["path": path, "bytes": size]`.
+main.primer:12:19 Arguments after the first are named. Write `fields: ...` here.
+main.primer:13:19 Expected the argument `fields` here, but found `extra`.
+main.primer:14:28 The name of a field is a Text, but this is Integer.
+main.primer:14:47 This call gives back no value, so it cannot be placed in text.
+main.primer:14:64 A channel cannot be placed in text. Receive a value from it, and show that.
+main.primer:15:14 `log.info` expects Text for `message`, but this is Integer.
+main.primer:16:9 Module `log` has no function `shout`. It has: debug, error, info, warning.
+main.primer:17:9 `log.info` takes a message, and after it the fields of the line if it has any: `log.info("saved", fields: ["path": path])`.
+main.primer:18:9 `log.info` takes a message, and after it the fields of the line if it has any: `log.info("saved", fields: ["path": path])`.
+main.primer:19:21 This call gives back no value, so there is nothing to store.
+main.primer:20:33 Unknown name `missing`.
+=== log: the report of what a program can touch names the log
+--- file main.primer
+module main
+
+import primer.console
+import primer.log
+
+function note()
+    uses log
+
+    log.info("x")
+end
+
+function main()
+    uses console, log
+
+    console.print("x")
+    note()
+end
+--- check --effects
+--- prints
+console
+log
+=== log: an example may call a function that logs
+--- file main.primer
+module main
+
+import primer.files
+import primer.log
+
+function double(n: Integer) returns Integer
+    uses log
+    example double(2) == 4
+    example double(3) == 7
+
+    log.debug("doubling", fields: ["n": n])
+    return n * 2
+end
+
+function saved(n: Integer) returns Integer
+    uses files, log
+    example saved(1) == 1
+
+    if files.exists("notes.txt")
+        log.info("there are notes")
+    end
+    return n
+end
+--- check
+--- problems
+main.primer:17:13 An example cannot call Function `saved`, because it uses `files`.
+=== log: what an example logs is shown, and is not what it says when it stops
+--- file main.primer
+module main
+
+import primer.log
+
+function double(n: Integer) returns Integer
+    uses log
+    example double(2) == 4
+    example double(3) == 7
+    example double(0) == 0
+
+    log.debug("doubling", fields: ["n": n])
+    const share = 10.divided_by(n)
+    return n * 2
+end
+--- test
+--- set
+PRIMER_LOG_LEVEL=debug
+--- prints
+main, line 8: example in `double` is not true
+main, line 9: example in `double` is not true (stopped: Division by zero.)
+1 example(s) passed, 2 failed.
+--- says
+${first} DEBUG   doubling n=2
+${second} DEBUG   doubling n=3
+${third} DEBUG   doubling n=0
+--- status 1
+=== log: a recording holds every line, and a replay shows the times of the recorded run
+--- file main.primer
+module main
+
+import primer.console
+import primer.log
+
+function main()
+    uses console, log
+
+    log.debug("looking", fields: ["where": "here"])
+    log.info("found")
+    console.print("done")
+end
+--- primer run --record run.trace main.primer
+--- prints
+done
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+${found} INFO    found
+--- has run.trace
+{"call": "log.debug", "module": "main", "line": 9, "args": ["looking", " where=here"], "result": ${a}}
+{"call": "log.info", "module": "main", "line": 10, "args": ["found", ""], "result": ${b}}
+--- primer replay run.trace
+--- set
+PRIMER_LOG_LEVEL=debug
+--- prints
+done
+--- says
+${looking} DEBUG   looking where=here
+${found} INFO    found
+The replay did what was recorded.
+=== log: a replay of a program that logs something else
+--- file main.primer
+module main
+
+import primer.log
+
+function main()
+    uses log
+
+    log.info("found", fields: ["count": 2])
+end
+--- file run.trace
+{"primer": "0.1", "trace": 1, "program": "main.primer", "arguments": [], "sources": {}}
+{"call": "log.info", "module": "main", "line": 8, "args": ["found", " count=1"], "result": 1796380282453}
+{"end": "returned"}
+--- primer replay run.trace
+--- says
+Changed since the recording: main.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      log.info("found", " count=2")   (line 8 of main)
+    recorded: log.info("found", " count=1")   (line 8 of main)
+--- status 3
+=== log: a program that is built logs as one that is run
+--- file main.primer
+module main
+
+import primer.log
+
+function main()
+    uses log
+
+    log.info("built", fields: ["n": 1])
+end
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start made
+--- set
+PRIMER_LOG_FORMAT=json
+--- says
+{"time":"20${rest}Z","level":"info","message":"built","fields":{"n":1}}

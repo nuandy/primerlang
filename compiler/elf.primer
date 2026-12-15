@@ -1,0 +1,183 @@
+// ELF files, as the native backend reads and writes them: the object an assembler makes of a kernel, and
+// the image a machine boots from it.
+//
+// The kernel's code is one piece, which refers only to labels of it, from where it is used (`arm64`). So
+// nothing is left for a linker: the piece is put, as it is, at the address the machine starts from, in an
+// executable ELF file with one segment.
+module elf
+
+public record Problem
+    message: Text
+end
+
+// The bootable image of a kernel, from its code: loaded and started at `base`.
+public function kernel_image(code: Bytes, base: Integer) returns Bytes
+    return image_for(code, base: base, machine: 183, whole: false)  // for ARM64
+end
+
+// The same for a program for Linux on x86-64 (compiler/x64.primer), whose segment is the whole file, from
+// its first byte: Rosetta, which runs one on a Mac, loads no other.
+public function x86_64_image(code: Bytes, base: Integer) returns Bytes
+    return image_for(code, base: base, machine: 62, whole: true)
+end
+
+function image_for(code: Bytes, base: Integer, machine: Integer, whole: Boolean) returns Bytes
+    var image: Bytes = [127, 69, 76, 70, 2, 1, 1, 0]  // the magic number, 64 bits, the low byte first, version 1
+    add_number(change image, number: 0, size: 8)
+    add_number(change image, number: 2, size: 2)      // an executable
+    add_number(change image, number: machine, size: 2)
+    add_number(change image, number: 1, size: 4)
+    add_number(change image, number: base, size: 8)   // where it starts
+    add_number(change image, number: 64, size: 8)     // where the table of segments is: after this header
+    add_number(change image, number: 0, size: 8)      // no table of sections
+    add_number(change image, number: 0, size: 4)
+    add_number(change image, number: 64, size: 2)     // the size of this header
+    add_number(change image, number: 56, size: 2)     // of an entry of the table of segments
+    add_number(change image, number: 1, size: 2)      // which has one
+    add_number(change image, number: 64, size: 2)
+    add_number(change image, number: 0, size: 2)
+    add_number(change image, number: 0, size: 2)
+    // the one segment: the code and everything with it, at `base`, readable, writable and run
+    const at = 4096
+    var from = at  // where the segment begins in the file, and where in memory
+    var loaded_at = base
+    if whole
+        from = 0
+        loaded_at = base - at
+    end
+    add_number(change image, number: 1, size: 4)  // loaded
+    add_number(change image, number: 7, size: 4)
+    add_number(change image, number: from, size: 8)
+    add_number(change image, number: loaded_at, size: 8)
+    add_number(change image, number: loaded_at, size: 8)
+    add_number(change image, number: code.length() + at - from, size: 8)
+    add_number(change image, number: code.length() + at - from, size: 8)
+    add_number(change image, number: 4096, size: 8)
+    while image.length() < at
+        image.add(0)
+    end
+    image.add_all(code)
+    return image
+end
+
+// The image with what a debugger reads in sections after it (`primer build --debug`): a table of sections,
+// which an image has none of otherwise, naming `.text` (the code, at `base`, from `code_at` of the file,
+// `text_size` bytes), the sections of DWARF that compiler/dwarf.primer makes, named in `names`, and the
+// names of them all. Nothing of it is loaded: the segment ends before it.
+public function with_debug(image: Bytes, code_at: Integer, base: Integer, text_size: Integer, names: List<Text>, sections: List<Bytes>) returns Bytes
+    var made = image.copy()
+    var places: List<Integer> = []
+    for one in sections
+        places.add(made.length())
+        made.add_all(one)
+    end
+    var strings: Bytes = [0]
+    var name_at: List<Integer> = []
+    for one in [".text"]
+        name_at.add(strings.length())
+        strings.add_all(one.to_bytes())
+        strings.add(0)
+    end
+    for one in names
+        name_at.add(strings.length())
+        strings.add_all(one.to_bytes())
+        strings.add(0)
+    end
+    const strings_name = strings.length()
+    strings.add_all(".shstrtab".to_bytes())
+    strings.add(0)
+    const strings_at = made.length()
+    made.add_all(strings)
+    while made.length() % 8 != 0
+        made.add(0)
+    end
+    const table_at = made.length()
+    section_header(change made, name: 0, kind: 0, flags: 0, address: 0, at: 0, size: 0)                            // the one with no name, first
+    section_header(change made, name: name_at[0], kind: 1, flags: 6, address: base, at: code_at, size: text_size)  // .text: SHT_PROGBITS, SHF_ALLOC and SHF_EXECINSTR
+    for position, one in sections
+        section_header(change made, name: name_at[position + 1], kind: 1, flags: 0, address: 0, at: places[position], size: one.length())
+    end
+    section_header(change made, name: strings_name, kind: 3, flags: 0, address: 0, at: strings_at, size: strings.length())  // SHT_STRTAB
+    const count = sections.length() + 3
+    put_number(change made, at: 40, number: table_at, size: 8)                                                              // e_shoff
+    put_number(change made, at: 58, number: 64, size: 2)                                                                    // e_shentsize
+    put_number(change made, at: 60, number: count, size: 2)                                                                 // e_shnum
+    put_number(change made, at: 62, number: count - 1, size: 2)                                                             // e_shstrndx: the names, last
+    return made
+end
+
+function section_header(change made: Bytes, name: Integer, kind: Integer, flags: Integer, address: Integer, at: Integer, size: Integer)
+    add_number(change made, number: name, size: 4)
+    add_number(change made, number: kind, size: 4)
+    add_number(change made, number: flags, size: 8)
+    add_number(change made, number: address, size: 8)
+    add_number(change made, number: at, size: 8)
+    add_number(change made, number: size, size: 8)
+    add_number(change made, number: 0, size: 4)
+    add_number(change made, number: 0, size: 4)
+    add_number(change made, number: 1, size: 8)
+    add_number(change made, number: 0, size: 8)
+end
+
+// `size` bytes of `number`, the lowest first, written over what is at `at`.
+function put_number(change made: Bytes, at: Integer, number: Integer, size: Integer)
+    var position = 0
+    while position < size
+        made[at + position] = number.shifted_right(position * 8).bit_and(255).to_byte() else 0
+        position = position + 1
+    end
+end
+
+// The bytes of the one section of code of an object an assembler made, which must need nothing from a
+// linker: to check the encoder against an assembler.
+public function only_section(object: Bytes) returns Bytes fails Problem
+    const magic: Bytes = [127, 69, 76, 70]
+    if object.length() < 64 or object.slice(0, length: 4) != magic
+        fail Problem(message: "The assembler did not make an ELF file.")
+    end
+    const sections_at = number_at(object, at: 40, size: 8)
+    const entry_size = number_at(object, at: 58, size: 2)
+    const count = number_at(object, at: 60, size: 2)
+    var code: Bytes = []
+    var found = false
+    for index in range(0, to: count - 1)
+        const entry = sections_at + index * entry_size
+        const kind = number_at(object, at: entry + 4, size: 4)
+        const offset = number_at(object, at: entry + 24, size: 8)
+        const size = number_at(object, at: entry + 32, size: 8)
+        const flags = number_at(object, at: entry + 8, size: 8)
+        if kind == 4 or kind == 9  // places for a linker to settle
+            fail Problem(message: "The kernel's object has references for a linker to settle, and this backend writes none.")
+        end
+        if kind == 1 and flags.bit_and(4) != 0 and size > 0  // the code: there is one such section
+            if found
+                fail Problem(message: "The kernel's object has more than one section of code.")
+            end
+            code = object.slice(offset, length: size)
+            found = true
+        end
+    end
+    if not found
+        fail Problem(message: "The kernel's object has no code.")
+    end
+    return code
+end
+
+// `size` bytes from `at`, the low byte first.
+function number_at(data: Bytes, at: Integer, size: Integer) returns Integer
+    var number = 0
+    var position = size - 1
+    while position >= 0
+        number = number.shifted_left(8) + (data.at(at + position) else 0).to_integer()
+        position = position - 1
+    end
+    return number
+end
+
+function add_number(change data: Bytes, number: Integer, size: Integer)
+    var left = number
+    for index in range(1, to: size)
+        data.add((left % 256).to_byte() else 0)
+        left = left.divided_by(256)
+    end
+end

@@ -1,0 +1,257 @@
+// Bytes written as text, in base 16 and in base 64.
+//
+//     import primer.encoding
+//
+//     encoding.to_hex(data)            // "4869"
+//     encoding.to_base64(data)         // "SGk="
+module encoding
+
+// The bytes in base 16: two digits for each byte, with the letters a to f in lower case.
+public function to_hex(data: Bytes) returns Text
+    example to_hex([72, 105, 255]) == "4869ff"
+    example to_hex([]) == ""
+
+    const digits = "0123456789abcdef".to_bytes()
+    var written: Bytes = []
+    for byte in data
+        const value = byte.to_integer()
+        written.add(digits[value.shifted_right(4)])
+        written.add(digits[value.bit_and(0x0F)])
+    end
+    return written.to_text() else ""
+end
+
+// What one digit in base 16 stands for, or -1 for any other character.
+function hex_digit(code: Byte) returns Integer
+    const value = code.to_integer()
+    if value >= 48 and value <= 57
+        return value - 48  // 0 to 9
+    else if value >= 97 and value <= 102
+        return value - 87  // a to f
+    else if value >= 65 and value <= 70
+        return value - 55  // A to F
+    end
+    return -1
+end
+
+// Which character of a text the byte at `offset` is part of, counting from 1. A character outside
+// English takes two to four bytes, and each byte after its first begins with the bits 10.
+function character_number(data: Bytes, offset: Integer) returns Integer
+    var count = 0
+    var index = 0
+    while index <= offset
+        if data[index].bit_and(0xC0) != 0x80
+            count = count + 1
+        end
+        index = index + 1
+    end
+    return count
+end
+
+// The bytes that a text in base 16 stands for. Letters may be in either case.
+public function from_hex(text: Text) returns Bytes fails ConversionError
+    example (from_hex("4869FF") else []) == [72, 105, 255]
+    example (from_hex("486") else [0]) == [0]
+
+    const digits = text.to_bytes()
+    var data: Bytes = []
+    var high = -1  // the first digit of a byte, while its second is still to come
+    var position = 0
+    for code in digits
+        const value = hex_digit(code)
+        if value < 0
+            fail ConversionError(message: "Base 16 is written with the digits 0 to 9 and a to f, but character {character_number(digits, offset: position)} of this text is something else")
+        end
+        if high < 0
+            high = value
+        else
+            data.add(high.shifted_left(4).bit_or(value).to_byte() else 0)
+            high = -1
+        end
+        position = position + 1
+    end
+    if high >= 0
+        fail ConversionError(message: "Base 16 has two digits for each byte, but the number of digits in this text is {digits.length()}")
+    end
+    return data
+end
+
+// The bytes in base 64: four characters for every three bytes, with `=` to fill the last four.
+// This is the usual form, with `+` and `/`.
+public function to_base64(data: Bytes) returns Text
+    example to_base64([72, 105]) == "SGk="
+    example to_base64([72, 105, 33]) == "SGkh"
+    example to_base64([]) == ""
+
+    const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".to_bytes()
+    var written: Bytes = []
+    var position = 0
+    while position < data.length()
+        const left = data.length() - position
+        var group = data[position].to_integer().shifted_left(16)
+        if left > 1
+            group = group.bit_or(data[position + 1].to_integer().shifted_left(8))
+        end
+        if left > 2
+            group = group.bit_or(data[position + 2].to_integer())
+        end
+        written.add(letters[group.shifted_right(18)])
+        written.add(letters[group.shifted_right(12).bit_and(63)])
+        if left > 1
+            written.add(letters[group.shifted_right(6).bit_and(63)])
+        else
+            written.add(61)  // =
+        end
+        if left > 2
+            written.add(letters[group.bit_and(63)])
+        else
+            written.add(61)
+        end
+        position = position + 3
+    end
+    return written.to_text() else ""
+end
+
+// What one character in base 64 stands for, or -1 for any other character.
+function base64_digit(code: Byte) returns Integer
+    const value = code.to_integer()
+    if value >= 65 and value <= 90
+        return value - 65  // A to Z
+    else if value >= 97 and value <= 122
+        return value - 71  // a to z
+    else if value >= 48 and value <= 57
+        return value + 4  // 0 to 9
+    else if value == 43
+        return 62  // +
+    else if value == 47
+        return 63  // /
+    end
+    return -1
+end
+
+// The bytes that a text in base 64 stands for. The text must be complete, with its `=` signs, and
+// have nothing else in it: no spaces and no line ends.
+public function from_base64(text: Text) returns Bytes fails ConversionError
+    example (from_base64("SGk=") else []) == [72, 105]
+    example (from_base64("SGkh") else []) == [72, 105, 33]
+    example (from_base64("SGk") else [0]) == [0]
+
+    const characters = text.to_bytes()
+    var position = 0
+    for code in characters
+        if base64_digit(code) < 0 and code != 61
+            fail ConversionError(message: "Base 64 is written with letters, digits, `+` and `/`, and `=` only at the end, but character {character_number(characters, offset: position)} of this text is something else")
+        end
+        position = position + 1
+    end
+    if characters.length() % 4 != 0
+        fail ConversionError(message: "Base 64 is written in groups of four characters, but the number of characters in this text is {characters.length()}")
+    end
+    var data: Bytes = []
+    position = 0
+    while position < characters.length()
+        var filled = 0  // how many `=` signs end this four
+        if position + 4 == characters.length()
+            if characters[position + 3] == 61
+                filled = 1
+                if characters[position + 2] == 61
+                    filled = 2
+                end
+            end
+        end
+        var group = 0
+        var index = 0
+        while index < 4 - filled
+            const digit = base64_digit(characters[position + index])
+            if digit < 0
+                fail ConversionError(message: "Base 64 is written with letters, digits, `+` and `/`, and `=` only at the end, but character {position + index + 1} of this text is something else")
+            end
+            group = group.shifted_left(6).bit_or(digit)
+            index = index + 1
+        end
+        group = group.shifted_left(6 * filled)
+        var spare = 0  // the bits that the `=` signs say are not used
+        if filled == 1
+            spare = group.bit_and(0xFF)
+        else if filled == 2
+            spare = group.bit_and(0xFFFF)
+        end
+        if spare != 0
+            fail ConversionError(message: "This text in base 64 ends with bits that are not part of any byte")
+        end
+        data.add(group.shifted_right(16).to_byte() else 0)
+        if filled < 2
+            data.add(group.shifted_right(8).bit_and(0xFF).to_byte() else 0)
+        end
+        if filled < 1
+            data.add(group.bit_and(0xFF).to_byte() else 0)
+        end
+        position = position + 4
+    end
+    return data
+end
+
+// URL-safe Base64 without `=` padding (RFC 4648 §5, using `-` and `_`), as used by JWT, OAuth2, and PKCE.
+public function to_base64url(data: Bytes) returns Text
+    example to_base64url([72, 105]) == "SGk"
+    example to_base64url([251, 255, 191]) == "-_-_"
+    example to_base64url([]) == ""
+
+    const letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".to_bytes()
+    var written: Bytes = []
+    var position = 0
+    while position < data.length()
+        const left = data.length() - position
+        var group = data[position].to_integer().shifted_left(16)
+        if left > 1
+            group = group.bit_or(data[position + 1].to_integer().shifted_left(8))
+        end
+        if left > 2
+            group = group.bit_or(data[position + 2].to_integer())
+        end
+        written.add(letters[group.shifted_right(18)])
+        written.add(letters[group.shifted_right(12).bit_and(63)])
+        if left > 1
+            written.add(letters[group.shifted_right(6).bit_and(63)])
+        end
+        if left > 2
+            written.add(letters[group.bit_and(63)])
+        end
+        position = position + 3
+    end
+    return written.to_text() else ""
+end
+
+// Decodes URL-safe Base64 (RFC 4648 §5, using `-` and `_`), with or without `=` padding.
+public function from_base64url(text: Text) returns Bytes fails ConversionError
+    example (from_base64url("SGk") else []) == [72, 105]
+    example (from_base64url("-_-_") else []) == [251, 255, 191]
+    example (from_base64url("SGk=") else []) == [72, 105]
+    example (from_base64url("A") else [0]) == [0]
+
+    const raw = text.to_bytes()
+    var normalized: Bytes = []
+    for code in raw
+        const v = code.to_integer()
+        if v == 43 or v == 47  // reject standard `+` and `/`
+            fail ConversionError(message: "URL-safe base 64 uses `-` and `_` instead of `+` and `/`")
+        else if v == 45  // `-` -> `+`
+            normalized.add(43)
+        else if v == 95  // `_` -> `/`
+            normalized.add(47)
+        else
+            normalized.add(code)
+        end
+    end
+    const rem = normalized.length() % 4
+    if rem == 1
+        fail ConversionError(message: "URL-safe base 64 cannot have length {normalized.length()}")
+    else if rem == 2
+        normalized.add(61)
+        normalized.add(61)
+    else if rem == 3
+        normalized.add(61)
+    end
+    const std = normalized.to_text() else fail ConversionError(message: "Invalid URL-safe base 64 text")
+    return try from_base64(std)
+end

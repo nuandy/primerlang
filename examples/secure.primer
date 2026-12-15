@@ -1,0 +1,32 @@
+// TLS against real servers: connects to each host given, on port 443, and says what the two sides
+// agreed on, or why they could not.
+//
+// Run with:  ./primer run examples/secure.primer cloudflare.com google.com github.com
+module secure
+
+import primer.console
+import primer.environment
+import primer.network
+import primer.tls
+
+// What one host agrees on, as a line.
+function tried(host: Text) returns Text
+    uses clock, network, random
+    const connection = network.connect(host, port: 443) else return "{host}: {error.message}"
+    var session = tls.start(connection, host: host) else return "{host}: {error.message}"
+    const agreed = session.agreed()
+    session.close(connection)
+    return "{host}: {agreed.version}, {agreed.key_exchange}, {agreed.cipher}"
+end
+
+function main()
+    uses clock, console, environment, network, random
+    const hosts = environment.arguments()
+    if hosts.is_empty()
+        console.print("Name the hosts to try: ./primer run examples/secure.primer cloudflare.com google.com")
+        return
+    end
+    for host in hosts
+        console.print(tried(host))
+    end
+end

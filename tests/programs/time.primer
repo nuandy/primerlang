@@ -1,0 +1,53 @@
+// `primer.time`: moments as a calendar shows them, and as text.
+// tests/cases/time.cases gives this program numbers of seconds and texts in a file, and compares what it
+// prints with what a calendar outside Primer said, which the cases keep. The arguments say which part to run, and on which file.
+module time_program
+
+import primer.clock
+import primer.console
+import primer.environment
+import primer.files
+import primer.time
+
+// A line with everything the module says about one moment.
+function described(moment: time.Moment) returns Text
+    return "{moment.to_text()} | {moment.weekday()} {moment.weekday_name()} | {moment.month_name()} | {moment.to_http_text()} | {moment.date_text()} | {moment.whole_seconds()}"
+end
+
+function main()
+    uses clock, console, environment, files
+    const arguments = environment.arguments()
+    const what = arguments.at(0) else "now"
+    if what == "now"  // the clock of this machine, which the test reads too
+        const now = time.from_seconds(clock.now())
+        console.print("{now.whole_seconds()} {now.to_text()} {now.is_real()}")
+        return
+    end
+    const text = files.read(arguments.at(1) else "") else
+        console.print(error.message)
+        return
+    end
+    for line in text.lines()
+        if what == "seconds"  // a number of seconds, and how far ahead of UTC the clock is
+            const parts = line.split(" ")
+            const seconds = parts[0].to_float() else 0.0
+            const offset = (parts.at(1) else "0").to_integer() else 0
+            const moment = time.from_seconds(seconds).at_offset(offset)
+            console.print(described(moment))
+        else if what == "texts"  // a text that may be a moment
+            const moment = time.parse(line) else
+                console.print("! {error.message}")
+                continue
+            end
+            console.print("{moment.whole_seconds()} {moment.to_text()} {moment.is_real()}")
+        else if what == "sums"  // a moment, and a number of seconds to add to it
+            const parts = line.split(" ")
+            const moment = time.parse(parts[0]) else
+                console.print("! {error.message}")
+                continue
+            end
+            const later = moment.plus_seconds(parts[1].to_integer() else 0)
+            console.print("{later.to_text()} {later.seconds_since(moment)} {time.duration_text(later.seconds_since(moment).to_float())}")
+        end
+    end
+end

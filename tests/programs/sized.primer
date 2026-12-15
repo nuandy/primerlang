@@ -1,0 +1,206 @@
+// Whole numbers of a fixed size: Int8, Int16, Int32, UInt16 and UInt32, and Byte with them. Each is
+// tried at the ends of its range, in every place a value can be. The argument names one way of
+// leaving the range, which stops the program.
+module sized
+
+import primer.console
+import primer.environment
+
+record Header
+    port: UInt16
+    length: UInt32
+    offset: Int16
+    level: Int8
+    checksum: Int32?
+end
+
+variant Field
+    short(value: Int16)
+    long(value: UInt32)
+    missing
+end
+
+function length_of(header: Header) returns UInt32
+    return header.length
+end
+
+function widest(fields: List<Field>) returns UInt32
+    var most: UInt32 = 0
+    for field in fields
+        match field
+            case short(value)
+                most = most.bit_or(0)
+            case long(value)
+                if value > most
+                    most = value
+                end
+            case missing
+                most = most.bit_or(0)
+        end
+    end
+    return most
+end
+
+// The position of the largest value, for any type that can be put in order.
+function largest<T>(values: List<T>) returns Integer
+    where T is Comparable
+    var best = 0
+    var index = 0
+    for value in values
+        if value > values[best]
+            best = index
+        end
+        index = index + 1
+    end
+    return best
+end
+
+function count<K>(keys: List<K>) returns Map<K, Integer>
+    where K is Hashable
+    var counts: Map<K, Integer> = [:]
+    for key in keys
+        counts.set(key.copy(), value: (counts.get(key) else 0) + 1)
+    end
+    return counts
+end
+
+function converted(number: Integer) returns Text
+    var parts: List<Text> = []
+    const as_int8 = number.to_int8() else
+        parts.add(error.message)
+        return parts.join("; ")
+    end
+    parts.add("{as_int8}")
+    return parts.join("; ")
+end
+
+// A hash that is kept in 16 bits by dropping what does not fit.
+function checksum(data: Bytes) returns UInt16
+    var sum: UInt16 = 0
+    for byte in data
+        sum = sum.wrapping_multiply(31).wrapping_add(byte.to_integer().to_uint16() else 0)
+    end
+    return sum
+end
+
+// Turns the bits of a value around: the highest `by` bits come back in at the bottom.
+function rotated(value: UInt32, by: Integer) returns UInt32
+    return value.wrapping_shifted_left(by).bit_or(value.shifted_right(32 - by))
+end
+
+function main()
+    uses console, environment
+    const which = environment.arguments().at(0) else "none"
+    const low8: Int8 = -128
+    const high8: Int8 = 127
+    const low16: Int16 = -32768
+    const high16: Int16 = 0x7FFF
+    const low32: Int32 = -2147483648
+    const high32: Int32 = 2147483647
+    const most16: UInt16 = 65535
+    const most32: UInt32 = 0xFFFF_FFFF
+    console.print("{low8} {high8} {low16} {high16} {low32} {high32} {most16} {most32}")
+    console.print("{low8 < high8} {low32 == -2147483648} {most16 > 65534} {most32 != 0} {high16 <= 32767}")
+
+    // from and to Integer
+    for number in [-2147483649, -2147483648, -32769, -32768, -129, -128, 0, 127, 128, 32767, 32768, 65535, 65536, 2147483647, 2147483648, 4294967295, 4294967296]
+        const in_8 = number.to_int8() else 0
+        const in_16 = number.to_int16() else 0
+        const in_32 = number.to_int32() else 0
+        const in_u16 = number.to_uint16() else 0
+        const in_u32 = number.to_uint32() else 0
+        console.print("{number}: {in_8} {in_16} {in_32} {in_u16} {in_u32} {in_32.to_integer() - in_u16.to_integer()}")
+    end
+    console.print("{converted(-128)} | {converted(128)} | {converted(-129)}")
+
+    // in records, variants, lists, maps and optional values
+    var header = Header(port: 443, length: 1500, offset: -20, level: 3, checksum: nothing)
+    console.print("{header} {header.checksum else -1} {length_of(header)}")
+    header.checksum = -2147483648
+    header.port = most16
+    header.level = low8
+    console.print("{header} {header.checksum else -1}")
+    const fields = [Field.short(value: -7), Field.long(value: 4000000000), Field.missing, Field.long(value: 12)]
+    console.print("{fields} {widest(fields)}")
+    const ports: List<UInt16> = [8080, 22, 65535, 0, 443, 22]
+    console.print("{ports.sort()} {ports.contains(443)} {ports.contains(444)} {ports[largest(ports)]} {ports.first() else 1}")
+    const depths: List<Int32> = [5, -2147483648, 2147483647, -1]
+    console.print("{depths.sort()} {depths[largest(depths)]} {depths.at(9) else 9} {depths.last() else 9}")
+    console.print("{count(ports)} {count([low8, high8, low8])}")
+    var names: Map<UInt16, Text> = [:]
+    names.set(22, value: "ssh")
+    names.set(443, value: "https")
+    names.remove(22)
+    console.print("{names} {names.has(443)} {names.has(22)} {names.keys()}")
+    const headers = [header.copy(), Header(port: 80, length: 4294967295, offset: 32767, level: 127, checksum: 5)]
+    console.print("{headers.sort_by(length_of)[0].port} {headers.map(length_of)}")
+
+    // bits: the result is always a value of the same type
+    const flags: UInt16 = 0xF0F0
+    const mask: UInt16 = 0x0FF0
+    console.print("{flags.bit_and(mask)} {flags.bit_or(mask)} {flags.bit_xor(mask)} {flags.bit_not()} {most16.bit_not()}")
+    console.print("{most32.bit_not()} {most32.bit_xor(0xFFFF)} {most32.bit_and(0x80000000)} {most32.bit_or(1).bit_not()}")
+    console.print("{low8.bit_not()} {high8.bit_not()} {low8.bit_or(high8)} {low8.bit_xor(high8)} {low8.bit_and(high8)}")
+    console.print("{low16.bit_not()} {high16.bit_xor(-1)} {low32.bit_not()} {high32.bit_not()} {low32.bit_or(high32)}")
+
+    // arithmetic: a result outside the type stops the program
+    const a: UInt16 = 40000
+    const b: UInt16 = 25000
+    const small: Int8 = -100
+    const byte: Byte = 200
+    console.print("{a - b} {b + 535} {b * 2} {a % 7} {a.divided_by(3)} {1 + b} {small + 27} {-small} {small.absolute()} {small * -1}")
+    console.print("{byte + 55} {byte - 200} {byte * 1} {byte % 7} {byte.divided_by(7)} {byte.shifted_right(3)} {byte.shifted_left(0)}")
+    console.print("{a.shifted_right(4)} {b.shifted_left(1)} {small.shifted_right(1)} {small.shifted_left(0)} {low8.shifted_right(7)} {most32.shifted_right(31)} {low32.shifted_right(31)}")
+    console.print("{high8 + low8} {low8 - low8} {high16 - 32767} {low32 + high32} {most32 - most32} {most16 % most16} {low8 % 7} {low8.divided_by(-128)}")
+    const total: Byte = 200 + 55
+    const limit: Int8 = -100 - 28
+    var counter: UInt16 = 65530
+    while counter < 65535
+        counter = counter + 1
+    end
+    console.print("{total} {limit} {counter}")
+
+    // the `wrapping_` functions drop what does not fit
+    console.print("{a.wrapping_add(b)} {b.wrapping_subtract(a)} {a.wrapping_multiply(a)} {small.wrapping_add(small)} {small.wrapping_multiply(3)} {byte.wrapping_add(100)} {byte.wrapping_shifted_left(1)}")
+    console.print("{most32.wrapping_multiply(most32)} {most32.wrapping_add(1)} {low32.wrapping_subtract(1)} {low32.wrapping_multiply(low32)} {high32.wrapping_add(1)} {most32.wrapping_shifted_left(31)} {low8.wrapping_subtract(1)} {high8.wrapping_add(1)}")
+    console.print("{small.wrapping_shifted_left(2)} {a.wrapping_shifted_left(15)} {checksum("Primer".to_bytes())} {rotated(0x80000001, by: 4)} {rotated(0x12345678, by: 8)}")
+
+    if which == "add"
+        console.print("{a + a}")
+    else if which == "subtract"
+        console.print("{b - a}")
+    else if which == "multiply"
+        console.print("{most32 * most32}")
+    else if which == "negate"
+        console.print("{-low32}")
+    else if which == "absolute"
+        console.print("{low8.absolute()}")
+    else if which == "divide"
+        console.print("{low8.divided_by(-1)}")
+    else if which == "zero"
+        console.print("{a.divided_by(0)}")
+    else if which == "remainder"
+        console.print("{a % 0}")
+    else if which == "byte"
+        console.print("{byte + 56}")
+    else if which == "byte_below"
+        console.print("{byte - 201}")
+    else if which == "shift"
+        console.print("{b.shifted_left(2)}")
+    else if which == "too_far"
+        console.print("{a.shifted_left(16)}")
+    else if which == "backwards"
+        console.print("{small.shifted_right(-1)}")
+    else if which == "byte_far"
+        console.print("{byte.wrapping_shifted_left(8)}")
+    else if which == "count"
+        counter = counter + 1
+    end
+
+    const big = 4294967296
+    const refused_16 = big.to_int16() else
+        console.print(error.message)
+        return
+    end
+    console.print("{refused_16}")
+end

@@ -1,0 +1,70 @@
+=== url: the examples of the module
+--- primer test $PRIMER/library/url.primer
+--- prints
+56 example(s) passed, 0 failed.
+=== url: an address taken apart, changed and put together
+--- file main.primer
+module main
+
+import primer.console
+import primer.url
+
+function main()
+    uses console
+    var address = url.parse("https://Example.com:8443/search/green%20tea?q=milk+%26+honey&page=2&q=sugar#results") else
+        console.print(error.message)
+        return
+    end
+    console.print("{address.scheme} | {address.host} | {address.port else 0} | {address.path} | {address.query} | {address.fragment}")
+    console.print("{address.segments() else []}")
+    console.print("{address.value("q") else "none"}, {address.values("q")}, {address.value("sort") else "none"}")
+    console.print("{address.port_asked() else 0}")
+    address.port = nothing
+    address.query = url.query(["q": "tea & milk", "sort": "name"])
+    address.fragment = ""
+    address.path = "/find/{url.encode("a/b c")}"
+    console.print(address.write())
+    console.print("{address.port_asked() else 0}")
+    const next = address.join("../about?who=us") else return
+    console.print(next.write())
+    console.print(url.from_path("/home/ada/my notes/été.txt") else error.message)
+    console.print(url.to_path("file:///home/ada/my%20notes/%C3%A9t%C3%A9.txt") else error.message)
+    for wrong in ["example.com/notes", "https://exa mple.com", "https://[::1/", "https://example.com:port/", "https://example.com:0/", "https:///notes", "1https://example.com"]
+        const read = url.parse(wrong) else
+            console.print(error.message)
+            continue
+        end
+        console.print("read {read.write()}")
+    end
+    console.print(url.decode("50%") else error.message)
+    console.print(url.decode("%C3") else error.message)
+    console.print(url.to_path("https://example.com/a") else error.message)
+    console.print(url.to_path("file://elsewhere.example/a") else error.message)
+    console.print(url.from_path("notes.txt") else error.message)
+end
+--- run
+--- prints
+https | example.com | 8443 | /search/green%20tea | q=milk+%26+honey&page=2&q=sugar | results
+["search", "green tea"]
+milk & honey, ["milk & honey", "sugar"], none
+8443
+https://example.com/find/a%2Fb%20c?q=tea%20%26%20milk&sort=name
+443
+https://example.com/about?who=us
+file:///home/ada/my%20notes/%C3%A9t%C3%A9.txt
+/home/ada/my notes/été.txt
+Cannot use example.com/notes: an address begins with a scheme, such as https:
+Cannot use https://exa mple.com: an address has no spaces or line ends in it. A space is written %20
+Cannot use https://[::1/: the [ has no ] after it
+Cannot use https://example.com:port/: port is not a port
+Cannot use https://example.com:0/: 0 is not a port (1 to 65535)
+Cannot use https:///notes: it names no host
+Cannot use 1https://example.com: an address begins with a scheme, such as https:
+Cannot read `50%`: a `%` is followed by two digits of base 16, as in `%20`. A `%` itself is written `%25`.
+Cannot read `%C3`: what it stands for is not text.
+https://example.com/a is not the address of a file: it does not begin with file:
+file://elsewhere.example/a is a file on another machine, elsewhere.example, and has no path here.
+Cannot write `notes.txt` as an address: the path of a file has to begin at the top folder, with a `/`.
+--- check --effects
+--- prints
+console

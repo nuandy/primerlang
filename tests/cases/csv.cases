@@ -1,0 +1,116 @@
+=== csv: the examples of the module
+--- primer test $PRIMER/library/csv.primer
+--- prints
+19 example(s) passed, 0 failed.
+=== csv: quotes, line ends, the mark at the start, another separator, and mistakes with their place
+--- file main.primer
+module main
+
+import primer.console
+import primer.csv
+
+function show(rows: List<List<Text>>)
+    uses console
+    for row in rows
+        var parts: List<Text> = []
+        for field in row
+            parts.add("[{field}]")
+        end
+        console.print(parts.join(" "))
+    end
+end
+
+function main()
+    uses console
+    const text = "﻿name,city,note\r\nAda,\"Taipei, Da'an\",\"said \"\"hi\"\"\"\r\n茶,台北,\"two\nlines\"\r\n"
+    const rows = csv.parse(text) else
+        console.print(error.message)
+        return
+    end
+    show(rows)
+    const people = csv.records(text) else
+        console.print(error.message)
+        return
+    end
+    for one in people
+        console.print("{one.get("name") else "?"} lives in {one.get("city") else "?"}")
+    end
+    const again = csv.parse(csv.write(rows)) else return
+    console.print("the same again: {again == rows}")
+    const semi = csv.parse_separated("a;b\n1,5;2", by: ";") else return
+    show(semi)
+    console.print(csv.write_separated([["1;5", "x"]], by: ";") else error.message)
+    console.print(csv.write_separated([["x"]], by: "ab") else error.message)
+    const late = csv.parse("a,\"one\ntwo\",b\nc,d\"e\n") else
+        console.print(error.message)
+        return
+    end
+end
+--- primer run main.primer
+--- prints
+[name] [city] [note]
+[Ada] [Taipei, Da'an] [said "hi"]
+[茶] [台北] [two
+lines]
+Ada lives in Taipei, Da'an
+茶 lives in 台北
+the same again: true
+[a] [b]
+[1,5] [2]
+"1;5";x
+
+The separator is one character, and not a quote or a line end, but this is `ab`.
+A quote inside a field that does not begin with one (line 3, column 4). Put the field in quotes, and write the quote twice.
+=== csv: the example of the README
+--- file readme.primer
+module readme
+
+import primer.console
+import primer.csv
+
+function total(text: Text) returns Decimal fails csv.CsvError
+    var sum = 0.00
+    for order in try csv.records(text)          // name,price\ntea,3.50\n"milk, oat",4
+        sum = sum + ((order.get("price") else "0").to_decimal() else 0.00)
+    end
+    return sum
+end
+
+function main()
+    uses console
+    console.print("{total("name,price\ntea,3.50\n\"milk, oat\",4\n") else 0.00}")
+end
+--- primer run readme.primer
+--- prints
+7.50
+=== csv: what is written is read back the same, whatever the fields hold
+--- file main.primer
+module main
+
+import primer.console
+import primer.csv
+
+function main()
+    uses console
+    const fields = ["", " ", ",", ";", "\"", "\"\"", "a\"b", "\n", "\r", "\r\n", "end\n", "茶, 台北", "\t"]
+    var rows: List<List<Text>> = []
+    for first in fields
+        for second in fields
+            rows.add([first.copy(), second.copy(), "x"])
+        end
+    end
+    for by in [",", ";", "\t", "|"]
+        const written = csv.write_separated(rows, by: by) else return
+        const again = csv.parse_separated(written, by: by) else
+            console.print(error.message)
+            return
+        end
+        console.print("`{by}`: {again == rows}")
+    end
+end
+--- primer run main.primer
+--- prints
+`,`: true
+`;`: true
+`	`: true
+`|`: true

@@ -1,0 +1,392 @@
+// The executable file of a program for macOS on ARM64: a Mach-O file, as the system's loader (dyld)
+// starts one. The native backend makes the code (`arm64.macos_program`); this puts it in a file:
+//
+//     __PAGEZERO   nothing, below 4 GB, so that a null address is never memory
+//     __TEXT       this header and its commands, then the code and what it only reads; read and run
+//     __DATA       what the program writes in its image (`primer_state` and the others); read and write
+//     __LINKEDIT   an empty table of symbols, and the signature
+//
+// The code is placed so that its writable part begins a page of 16 KB of its own, where `__DATA` begins.
+// Every address the code takes is relative to where it is, so the file can be loaded anywhere (MH_PIE).
+// The program calls the system itself, and links libSystem, which dyld starts no program without, for
+// threads (`pthread_create`) alone: their places at the start of __DATA are written by dyld, as
+// LC_DYLD_CHAINED_FIXUPS says. A Mac with Apple's processors runs only code that is signed: the
+// signature is made here, ad hoc, as the system's linker makes one, with the hash of every 4 KB of the
+// file before it.
+module macho
+
+import primer.crypto
+
+// The file, from the code and where its writable part begins in it. `name` is what the signature
+// calls the program; `imports` are the functions of libSystem whose places are at `slots`, from the
+// start of the writable part.
+public function executable(code: Bytes, writable: Integer, name: Text, imports: List<Text>, slots: Integer) returns Bytes
+    return executable_for(code, writable: writable, name: name, imports: imports, slots: slots, cpu: 16777228, subtype: 0)  // CPU_TYPE_ARM64
+end
+
+// The same for x86-64 (compiler/x64.primer), which a Mac with Apple's processors runs by way of Rosetta.
+public function executable_x86_64(code: Bytes, writable: Integer, name: Text, imports: List<Text>, slots: Integer) returns Bytes
+    return executable_for(code, writable: writable, name: name, imports: imports, slots: slots, cpu: 16777223, subtype: 3)  // CPU_TYPE_X86_64, all of them
+end
+
+function executable_for(code: Bytes, writable: Integer, name: Text, imports: List<Text>, slots: Integer, cpu: Integer, subtype: Integer) returns Bytes
+    const page = 16384
+    const base = 4294967296  // 0x1_0000_0000, above __PAGEZERO
+    const code_at = page     // the first page holds the header and its commands
+    const text_size = code_at + writable
+    const data_size = code.length() - writable
+    const data_vm_size = rounded(data_size, to: page)
+    const linkedit_at = text_size + data_vm_size
+    const fixups = chained_fixups(imports, slots: slots, data_at: text_size, data_pages: data_vm_size.divided_by(page))
+    const strings_at = linkedit_at + rounded(fixups.length(), to: 8)
+    const strings_size = 16
+    const signature_at = strings_at + strings_size
+    const pages = (signature_at + 4095).divided_by(4096)
+    const identifier = name.to_bytes()
+    const directory_size = 88 + identifier.length() + 1 + pages * 32
+    const signature_size = 20 + directory_size
+    const linkedit_size = signature_at - linkedit_at + signature_size
+
+    var commands = "".to_bytes()
+    var count = 0
+    segment(change commands, name: "__PAGEZERO", vm: 0, vm_size: base, file_at: 0, file_size: 0, protection: 0, section: "", section_at: 0, section_size: 0)
+    count = count + 1
+    segment(change commands, name: "__TEXT", vm: base, vm_size: text_size, file_at: 0, file_size: text_size, protection: 5, section: "__text", section_at: code_at, section_size: writable)
+    count = count + 1
+    segment(change commands, name: "__DATA", vm: base + text_size, vm_size: data_vm_size, file_at: text_size, file_size: data_size, protection: 3, section: "", section_at: 0, section_size: 0)
+    count = count + 1
+    segment(change commands, name: "__LINKEDIT", vm: base + text_size + data_vm_size, vm_size: rounded(linkedit_size, to: page), file_at: linkedit_at, file_size: linkedit_size, protection: 1, section: "", section_at: 0, section_size: 0)
+    count = count + 1
+    little(change commands, number: 2147483700, size: 4)                                                                   // LC_DYLD_CHAINED_FIXUPS
+    little(change commands, number: 16, size: 4)
+    little(change commands, number: linkedit_at, size: 4)
+    little(change commands, number: fixups.length(), size: 4)
+    count = count + 1
+    little(change commands, number: 2, size: 4)                                                                            // LC_SYMTAB: no symbols, and a table of strings that is empty
+    little(change commands, number: 24, size: 4)
+    little(change commands, number: strings_at, size: 4)
+    little(change commands, number: 0, size: 4)
+    little(change commands, number: strings_at, size: 4)
+    little(change commands, number: strings_size, size: 4)
+    count = count + 1
+    little(change commands, number: 11, size: 4)                                                                           // LC_DYSYMTAB, empty
+    little(change commands, number: 80, size: 4)
+    zeros(change commands, count: 72)
+    count = count + 1
+    with_path(change commands, command: 14, before: 12, path: "/usr/lib/dyld", fields: [])                                 // LC_LOAD_DYLINKER
+    count = count + 1
+    little(change commands, number: 27, size: 4)                                                                           // LC_UUID: from the code, so that the same code has the same one
+    little(change commands, number: 24, size: 4)
+    commands.add_all(crypto.sha256(code).slice(0, length: 16))
+    count = count + 1
+    little(change commands, number: 50, size: 4)                                                                           // LC_BUILD_VERSION: macOS, from 11.0
+    little(change commands, number: 24, size: 4)
+    little(change commands, number: 1, size: 4)
+    little(change commands, number: 720896, size: 4)                                                                       // 11.0.0
+    little(change commands, number: 720896, size: 4)
+    little(change commands, number: 0, size: 4)
+    count = count + 1
+    little(change commands, number: 2147483688, size: 4)                                                                   // LC_MAIN: where the code begins
+    little(change commands, number: 24, size: 4)
+    little(change commands, number: code_at, size: 8)
+    little(change commands, number: 0, size: 8)
+    count = count + 1
+    with_path(change commands, command: 12, before: 24, path: "/usr/lib/libSystem.B.dylib", fields: [2, 86245376, 65536])  // LC_LOAD_DYLIB: 1316.0.0, at least 1.0.0
+    count = count + 1
+    little(change commands, number: 29, size: 4)                                                                           // LC_CODE_SIGNATURE
+    little(change commands, number: 16, size: 4)
+    little(change commands, number: signature_at, size: 4)
+    little(change commands, number: signature_size, size: 4)
+    count = count + 1
+
+    var file = "".to_bytes()
+    little(change file, number: 4277009103, size: 4)  // MH_MAGIC_64
+    little(change file, number: cpu, size: 4)
+    little(change file, number: subtype, size: 4)
+    little(change file, number: 2, size: 4)           // MH_EXECUTE
+    little(change file, number: count, size: 4)
+    little(change file, number: commands.length(), size: 4)
+    little(change file, number: 2097285, size: 4)     // MH_NOUNDEFS, MH_DYLDLINK, MH_TWOLEVEL, MH_PIE
+    little(change file, number: 0, size: 4)
+    file.add_all(commands)
+    zeros(change file, count: code_at - file.length())
+    file.add_all(code)
+    zeros(change file, count: linkedit_at - file.length())
+    file.add_all(fixups)
+    zeros(change file, count: strings_at + strings_size - file.length())
+    file.add_all(signature(file, identifier: identifier, pages: pages, text_size: text_size))
+    return file
+end
+
+// A program's symbols for a debugger, as a .dSYM bundle beside it holds them (`primer build --debug`): a
+// Mach-O file of debug symbols with the program's UUID, which is how a debugger knows it is the program's;
+// a __TEXT segment that is only where the code is; and a __DWARF segment with the sections that
+// compiler/dwarf.primer makes, as `sections` names them (`__debug_line`, ...).
+public function debug_symbols(code: Bytes, writable: Integer, arm: Boolean, names: List<Text>, sections: List<Bytes>) returns Bytes
+    const base = 4294967296
+    const code_at = 16384
+    var cpu = 16777223
+    var subtype = 3
+    if arm
+        cpu = 16777228
+        subtype = 0
+    end
+    const count = sections.length()
+    const header_size = 32 + 24 + 24 + (72 + 80) + (72 + 80 * count)
+    const dwarf_at = rounded(header_size, to: 4096)
+    var dwarf_size = 0
+    for one in sections
+        dwarf_size = dwarf_size + one.length()
+    end
+    const dwarf_vm = base + rounded(code_at + writable, to: code_at)
+    const strings_at = dwarf_at + dwarf_size
+
+    var commands = "".to_bytes()
+    little(change commands, number: 27, size: 4)          // LC_UUID: the program's own
+    little(change commands, number: 24, size: 4)
+    commands.add_all(crypto.sha256(code).slice(0, length: 16))
+    little(change commands, number: 2, size: 4)           // LC_SYMTAB: no symbols, and a table of strings of one byte
+    little(change commands, number: 24, size: 4)
+    little(change commands, number: strings_at, size: 4)
+    little(change commands, number: 0, size: 4)
+    little(change commands, number: strings_at, size: 4)
+    little(change commands, number: 8, size: 4)
+    little(change commands, number: 25, size: 4)          // LC_SEGMENT_64 __TEXT: where the code is, and nothing of it in this file
+    little(change commands, number: 152, size: 4)
+    named(change commands, name: "__TEXT")
+    little(change commands, number: base, size: 8)
+    little(change commands, number: code_at + writable, size: 8)
+    little(change commands, number: 0, size: 8)
+    little(change commands, number: 0, size: 8)
+    little(change commands, number: 5, size: 4)
+    little(change commands, number: 5, size: 4)
+    little(change commands, number: 1, size: 4)
+    little(change commands, number: 0, size: 4)
+    named(change commands, name: "__text")
+    named(change commands, name: "__TEXT")
+    little(change commands, number: base + code_at, size: 8)
+    little(change commands, number: writable, size: 8)
+    little(change commands, number: 0, size: 4)
+    little(change commands, number: 2, size: 4)           // aligned to 4 bytes
+    little(change commands, number: 0, size: 8)
+    little(change commands, number: 2147484672, size: 4)  // S_ATTR_PURE_INSTRUCTIONS, S_ATTR_SOME_INSTRUCTIONS
+    zeros(change commands, count: 12)
+    little(change commands, number: 25, size: 4)          // LC_SEGMENT_64 __DWARF
+    little(change commands, number: 72 + 80 * count, size: 4)
+    named(change commands, name: "__DWARF")
+    little(change commands, number: dwarf_vm, size: 8)
+    little(change commands, number: rounded(dwarf_size, to: 4096), size: 8)
+    little(change commands, number: dwarf_at, size: 8)
+    little(change commands, number: dwarf_size, size: 8)
+    little(change commands, number: 7, size: 4)
+    little(change commands, number: 3, size: 4)
+    little(change commands, number: count, size: 4)
+    little(change commands, number: 0, size: 4)
+    var at = 0
+    for position, one in sections
+        named(change commands, name: names[position])
+        named(change commands, name: "__DWARF")
+        little(change commands, number: dwarf_vm + at, size: 8)
+        little(change commands, number: one.length(), size: 8)
+        little(change commands, number: dwarf_at + at, size: 4)
+        little(change commands, number: 0, size: 4)
+        little(change commands, number: 0, size: 8)
+        little(change commands, number: 0, size: 4)
+        zeros(change commands, count: 12)
+        at = at + one.length()
+    end
+
+    var file = "".to_bytes()
+    little(change file, number: 4277009103, size: 4)  // MH_MAGIC_64
+    little(change file, number: cpu, size: 4)
+    little(change file, number: subtype, size: 4)
+    little(change file, number: 10, size: 4)          // MH_DSYM
+    little(change file, number: 4, size: 4)
+    little(change file, number: commands.length(), size: 4)
+    little(change file, number: 0, size: 4)
+    little(change file, number: 0, size: 4)
+    file.add_all(commands)
+    zeros(change file, count: dwarf_at - file.length())
+    for one in sections
+        file.add_all(one)
+    end
+    zeros(change file, count: 8)
+    return file
+end
+
+// What LC_DYLD_CHAINED_FIXUPS points at: a header; where the chains begin in each segment, of which only
+// __DATA (the third) has one, in its first page; the imports, each of libSystem (the first library) and
+// its name; and the names.
+function chained_fixups(imports: List<Text>, slots: Integer, data_at: Integer, data_pages: Integer) returns Bytes
+    const starts_at = 32
+    const segment_at = 24  // from where the starts begin: after the count and the four offsets, at 8 bytes
+    const segment_size = 22 + data_pages * 2
+    const imports_at = rounded(starts_at + segment_at + segment_size, to: 4)
+    const names_at = imports_at + imports.length() * 4
+    var names = "".to_bytes()
+    var offsets: List<Integer> = []
+    for one in imports
+        offsets.add(names.length())
+        names.add_all(one.to_bytes())
+        names.add(0)
+    end
+    var made = "".to_bytes()
+    little(change made, number: 0, size: 4)        // fixups_version
+    little(change made, number: starts_at, size: 4)
+    little(change made, number: imports_at, size: 4)
+    little(change made, number: names_at, size: 4)
+    little(change made, number: imports.length(), size: 4)
+    little(change made, number: 1, size: 4)        // DYLD_CHAINED_IMPORT
+    little(change made, number: 0, size: 4)        // names not compressed
+    zeros(change made, count: starts_at - made.length())
+    little(change made, number: 4, size: 4)        // segments
+    little(change made, number: 0, size: 4)
+    little(change made, number: 0, size: 4)
+    little(change made, number: segment_at, size: 4)
+    little(change made, number: 0, size: 4)
+    zeros(change made, count: starts_at + segment_at - made.length())
+    little(change made, number: segment_size, size: 4)
+    little(change made, number: 16384, size: 2)    // the size of a page
+    little(change made, number: 6, size: 2)        // DYLD_CHAINED_PTR_64_OFFSET
+    little(change made, number: data_at, size: 8)  // where the segment is, from the header
+    little(change made, number: 0, size: 4)
+    little(change made, number: data_pages, size: 2)
+    var page = 0
+    while page < data_pages
+        if page == 0
+            little(change made, number: slots, size: 2)  // the first place to write, in the page
+        else
+            little(change made, number: 65535, size: 2)  // DYLD_CHAINED_PTR_START_NONE
+        end
+        page = page + 1
+    end
+    zeros(change made, count: imports_at - made.length())
+    for position, one in imports
+        little(change made, number: 1 + offsets[position] * 512, size: 4)  // libSystem, and where its name is
+    end
+    made.add_all(names)
+    return made
+end
+
+// The signature: a SuperBlob with one CodeDirectory, which has the SHA-256 of every 4 KB of the file
+// before it. Its numbers are big-endian. Ad hoc, and as the linker signs (CS_ADHOC, CS_LINKER_SIGNED).
+function signature(file: Bytes, identifier: Bytes, pages: Integer, text_size: Integer) returns Bytes
+    const limit = file.length()
+    const directory_size = 88 + identifier.length() + 1 + pages * 32
+    var made = "".to_bytes()
+    big(change made, number: 4208856256, size: 4)                    // CSMAGIC_EMBEDDED_SIGNATURE, 0xfade0cc0
+    big(change made, number: 20 + directory_size, size: 4)
+    big(change made, number: 1, size: 4)
+    big(change made, number: 0, size: 4)                             // CSSLOT_CODEDIRECTORY
+    big(change made, number: 20, size: 4)
+    big(change made, number: 4208856066, size: 4)                    // CSMAGIC_CODEDIRECTORY, 0xfade0c02
+    big(change made, number: directory_size, size: 4)
+    big(change made, number: 132096, size: 4)                        // version 0x20400
+    big(change made, number: 131074, size: 4)                        // CS_ADHOC | CS_LINKER_SIGNED
+    big(change made, number: 88 + identifier.length() + 1, size: 4)  // where the hashes are
+    big(change made, number: 88, size: 4)                            // where the identifier is
+    big(change made, number: 0, size: 4)                             // no special slots
+    big(change made, number: pages, size: 4)
+    big(change made, number: limit, size: 4)
+    made.add_all([32, 2, 0, 12])                                     // SHA-256 of 32 bytes, platform 0, pages of 2^12
+    big(change made, number: 0, size: 4)                             // spare2
+    big(change made, number: 0, size: 4)                             // scatterOffset
+    big(change made, number: 0, size: 4)                             // teamOffset
+    big(change made, number: 0, size: 4)                             // spare3
+    big(change made, number: 0, size: 8)                             // codeLimit64
+    big(change made, number: 0, size: 8)                             // execSegBase: __TEXT is at the start of the file
+    big(change made, number: text_size, size: 8)                     // execSegLimit
+    big(change made, number: 1, size: 8)                             // CS_EXECSEG_MAIN_BINARY
+    made.add_all(identifier)
+    made.add(0)
+    var at = 0
+    while at < limit
+        var size = 4096
+        if at + size > limit
+            size = limit - at
+        end
+        made.add_all(crypto.sha256(file.slice(at, length: size)))
+        at = at + 4096
+    end
+    return made
+end
+
+// LC_SEGMENT_64, with one section of the code in __TEXT, or none.
+function segment(change commands: Bytes, name: Text, vm: Integer, vm_size: Integer, file_at: Integer, file_size: Integer, protection: Integer, section: Text, section_at: Integer, section_size: Integer)
+    var sections = 0
+    if not section.is_empty()
+        sections = 1
+    end
+    little(change commands, number: 25, size: 4)
+    little(change commands, number: 72 + sections * 80, size: 4)
+    named(change commands, name: name)
+    little(change commands, number: vm, size: 8)
+    little(change commands, number: vm_size, size: 8)
+    little(change commands, number: file_at, size: 8)
+    little(change commands, number: file_size, size: 8)
+    little(change commands, number: protection, size: 4)  // most it may have
+    little(change commands, number: protection, size: 4)  // what it has
+    little(change commands, number: sections, size: 4)
+    little(change commands, number: 0, size: 4)
+    if sections == 1
+        named(change commands, name: section)
+        named(change commands, name: name)
+        little(change commands, number: vm + section_at, size: 8)
+        little(change commands, number: section_size, size: 8)
+        little(change commands, number: section_at, size: 4)
+        little(change commands, number: 2, size: 4)           // aligned to 4 bytes
+        little(change commands, number: 0, size: 4)
+        little(change commands, number: 0, size: 4)
+        little(change commands, number: 2147484672, size: 4)  // S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS
+        zeros(change commands, count: 12)
+    end
+end
+
+// A command that names a file: its number, the offset of the name, `fields` of 4 bytes before the name,
+// and the name with a zero after it, up to a multiple of 8 bytes.
+function with_path(change commands: Bytes, command: Integer, before: Integer, path: Text, fields: List<Integer>)
+    const name = path.to_bytes()
+    const size = rounded(before + name.length() + 1, to: 8)
+    little(change commands, number: command, size: 4)
+    little(change commands, number: size, size: 4)
+    little(change commands, number: before, size: 4)
+    for field in fields
+        little(change commands, number: field, size: 4)
+    end
+    commands.add_all(name)
+    zeros(change commands, count: size - before - name.length())
+end
+
+function named(change commands: Bytes, name: Text)
+    const bytes = name.to_bytes()
+    commands.add_all(bytes)
+    zeros(change commands, count: 16 - bytes.length())
+end
+
+function rounded(number: Integer, to: Integer) returns Integer
+    return (number + to - 1).divided_by(to) * to
+end
+
+function zeros(change data: Bytes, count: Integer)
+    var left = count
+    while left > 0
+        data.add(0)
+        left = left - 1
+    end
+end
+
+function little(change data: Bytes, number: Integer, size: Integer)
+    var position = 0
+    while position < size
+        data.add(number.shifted_right(position * 8).bit_and(255).to_byte() else 0)
+        position = position + 1
+    end
+end
+
+function big(change data: Bytes, number: Integer, size: Integer)
+    var position = size - 1
+    while position >= 0
+        data.add(number.shifted_right(position * 8).bit_and(255).to_byte() else 0)
+        position = position - 1
+    end
+end

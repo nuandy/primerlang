@@ -1,0 +1,1292 @@
+// What an editor asks about a program that has been read and checked: what a name stands for, where
+// it is declared, and what can be written at a place. Nothing here touches the outside, and nothing
+// here knows how an editor asks: that is `editor.primer`.
+//
+// A place is a line and a column as the compiler counts them: both from 1, a column in characters.
+module insight
+
+import checker
+import document
+import library
+import project
+import tree
+import types
+
+// A program as it was read and checked. The file that was asked about is the first of `sources`.
+public record Seen
+    sources: List<project.Source>
+    checked: checker.Checked
+end
+
+// Where something is written.
+public record Place
+    path: Text
+    line: Integer
+    column: Integer
+    length: Integer  // in characters
+end
+
+// Something that can be written at a place.
+public record Offer
+    label: Text
+    kind: Text    // "function", "field", "variable", "module", "type", "case" or "word"
+    detail: Text  // its type, or its signature
+end
+
+// What a name stands for.
+public record Meaning
+    places: List<Place>  // where it is declared: empty for what the language itself provides
+    shown: Text          // as it is declared, such as `function total(self: Order) returns Decimal`
+    said: List<Text>     // what the comment above the declaration says
+end
+
+// A name in the text of a module that stands for something.
+record Spot
+    what: Text       // "name", "field", "type", "case" or "import"
+    name: Text
+    line: Integer
+    column: Integer
+    id: Integer      // the number of the expression, or -1
+    call: Integer    // the number of the call whose function this names, or -1
+    target: Integer  // for a field: the number of the expression before the dot. For a case: of what is matched
+    before: Text     // for a field: the name before the dot, if a name is all there is
+end
+
+// ----- every name in a module -----
+
+function note_type(change spots: List<Spot>, type: tree.TypeRef)
+    if type.name.is_empty()
+        return
+    end
+    if type.name != "function"
+        spots.add(Spot(what: "type", name: type.name.copy(), line: type.line, column: type.column, id: -1, call: -1, target: -1, before: ""))
+    end
+    for one in type.arguments
+        note_type(change spots, type: one)
+    end
+    for one in type.result
+        note_type(change spots, type: one)
+    end
+end
+
+function note_types(change spots: List<Spot>, written: List<tree.TypeRef>)
+    for one in written
+        note_type(change spots, type: one)
+    end
+end
+
+function note_params(change spots: List<Spot>, params: List<tree.Param>)
+    for one in params
+        note_type(change spots, type: one.type)
+    end
+end
+
+function note_interfaces(change spots: List<Spot>, written: List<tree.InterfaceRef>)
+    for one in written
+        spots.add(Spot(what: "type", name: one.name.copy(), line: one.line, column: one.column, id: -1, call: -1, target: -1, before: ""))
+    end
+end
+
+function note_constraints(change spots: List<Spot>, written: List<tree.Constraint>)
+    for one in written
+        note_interfaces(change spots, written: one.interfaces)
+    end
+end
+
+function note_all(change spots: List<Spot>, items: List<tree.Expr>)
+    for one in items
+        note_expr(change spots, e: one, call: -1)
+    end
+end
+
+// The name an expression is, if a name is all it is.
+function plain_name(e: tree.Expr) returns Text
+    match e.kind
+        case name(written, type_arguments)
+            return written.copy()
+        else
+            return ""
+    end
+end
+
+function note_expr(change spots: List<Spot>, e: tree.Expr, call: Integer)
+    match e.kind
+        case name(written, type_arguments)
+            spots.add(Spot(what: "name", name: written.copy(), line: e.line, column: e.column, id: e.id, call: call, target: -1, before: ""))
+            note_types(change spots, written: type_arguments)
+        case field(target, written, type_arguments)
+            spots.add(Spot(what: "field", name: written.copy(), line: e.line, column: e.column, id: e.id, call: call, target: target.id, before: plain_name(target)))
+            note_expr(change spots, e: target, call: -1)
+            note_types(change spots, written: type_arguments)
+        case call(callee, arguments)
+            note_expr(change spots, e: callee, call: e.id)
+            for one in arguments
+                note_expr(change spots, e: one.value, call: -1)
+            end
+        case text(parts)
+            for part in parts
+                match part
+                    case code(inner)
+                        note_expr(change spots, e: inner, call: -1)
+                    else
+                        continue
+                end
+            end
+        case list(items)
+            note_all(change spots, items: items)
+        case map(pairs)
+            for pair in pairs
+                note_expr(change spots, e: pair.key, call: -1)
+                note_expr(change spots, e: pair.value, call: -1)
+            end
+        case binary(operator, left, right)
+            note_expr(change spots, e: left, call: -1)
+            note_expr(change spots, e: right, call: -1)
+        case unary(operator, operand)
+            note_expr(change spots, e: operand, call: -1)
+        case move_expression(operand)
+            note_expr(change spots, e: operand, call: -1)
+        case index(target, position)
+            note_expr(change spots, e: target, call: -1)
+            note_expr(change spots, e: position, call: -1)
+        case else_expression(subject, handler)
+            note_expr(change spots, e: subject, call: -1)
+            note_handler(change spots, handler: handler)
+        case type_check(subject, target, cast)
+            note_expr(change spots, e: subject, call: -1)
+        case anonymous(params, inner, body)
+            note_params(change spots, params: params)
+            note_all(change spots, items: inner)
+            note_stmts(change spots, body: body)
+        else
+            return
+    end
+end
+
+function note_handler(change spots: List<Spot>, handler: tree.Handler)
+    match handler
+        case fail_with(inner)
+            note_expr(change spots, e: inner, call: -1)
+        case return_with(inner)
+            note_all(change spots, items: inner)
+        case block(body)
+            note_stmts(change spots, body: body)
+        case fallback(inner)
+            note_expr(change spots, e: inner, call: -1)
+        else
+            return
+    end
+end
+
+function note_handlers(change spots: List<Spot>, handlers: List<tree.Handler>)
+    for one in handlers
+        note_handler(change spots, handler: one)
+    end
+end
+
+function note_stmts(change spots: List<Spot>, body: List<tree.Stmt>)
+    for statement in body
+        match statement.kind
+            case declaration(changeable, written, type, inner)
+                note_types(change spots, written: type)
+                note_expr(change spots, e: inner, call: -1)
+            case tuple_declaration(changeable, names, inner)
+                note_expr(change spots, e: inner, call: -1)
+            case assignment(target, inner)
+                note_expr(change spots, e: target, call: -1)
+                note_expr(change spots, e: inner, call: -1)
+            case if_statement(branches, has_else, else_body)
+                for branch in branches
+                    note_expr(change spots, e: branch.condition, call: -1)
+                    note_stmts(change spots, body: branch.body)
+                end
+                note_stmts(change spots, body: else_body)
+            case for_statement(written, items, inner, position)
+                note_expr(change spots, e: items, call: -1)
+                note_stmts(change spots, body: inner)
+            case while_statement(condition, inner)
+                note_expr(change spots, e: condition, call: -1)
+                note_stmts(change spots, body: inner)
+            case match_statement(subject, cases, has_else, else_body)
+                note_expr(change spots, e: subject, call: -1)
+                for one in cases
+                    spots.add(Spot(what: "case", name: one.name.copy(), line: one.line, column: one.column, id: -1, call: -1, target: subject.id, before: ""))
+                    note_stmts(change spots, body: one.body)
+                end
+                note_stmts(change spots, body: else_body)
+            case return_statement(inner)
+                note_all(change spots, items: inner)
+            case fail_statement(inner)
+                note_expr(change spots, e: inner, call: -1)
+            case expression(inner)
+                note_expr(change spots, e: inner, call: -1)
+            case together_statement(block)
+                note_stmts(change spots, body: block.body)
+                note_all(change spots, items: block.limit)
+                note_all(change spots, items: block.within)
+                note_all(change spots, items: block.into)
+                note_handlers(change spots, handlers: block.handler)
+                note_handlers(change spots, handlers: block.stopped)
+                note_handlers(change spots, handlers: block.interrupted)
+                note_handlers(change spots, handlers: block.timeout)
+            case start_statement(inner)
+                note_expr(change spots, e: inner, call: -1)
+            case atomically_statement(inner, handler)
+                note_stmts(change spots, body: inner)
+                note_handlers(change spots, handlers: handler)
+            case select_statement(cases, timeout, timeout_body, else_body)
+                for one in cases
+                    note_all(change spots, items: one.sending)
+                    note_expr(change spots, e: one.channel, call: -1)
+                    note_stmts(change spots, body: one.body)
+                end
+                note_all(change spots, items: timeout)
+                note_stmts(change spots, body: timeout_body)
+                note_stmts(change spots, body: else_body)
+            else
+                continue
+        end
+    end
+end
+
+// Every name in a module that stands for something, with where it is written.
+function spots_of(program: tree.Program) returns List<Spot>
+    var spots: List<Spot> = []
+    for one in program.imports
+        spots.add(Spot(what: "import", name: one.path.join("."), line: one.line, column: one.column, id: -1, call: -1, target: -1, before: ""))
+    end
+    for one in program.records
+        note_params(change spots, params: one.fields)
+        note_interfaces(change spots, written: one.implements)
+        note_constraints(change spots, written: one.constraints)
+    end
+    for one in program.variants
+        for each in one.cases
+            note_params(change spots, params: each.fields)
+        end
+        note_interfaces(change spots, written: one.implements)
+        note_constraints(change spots, written: one.constraints)
+    end
+    for one in program.interfaces
+        for each in one.functions
+            note_params(change spots, params: each.params)
+            note_types(change spots, written: each.returns)
+            note_types(change spots, written: each.fails)
+        end
+    end
+    for one in program.functions
+        note_params(change spots, params: one.params)
+        note_types(change spots, written: one.returns)
+        note_types(change spots, written: one.fails)
+        note_constraints(change spots, written: one.constraints)
+        note_all(change spots, items: one.examples)
+        note_stmts(change spots, body: one.body)
+    end
+    return spots
+end
+
+// Every name in a file that stands for something. A case of a `match` is known to begin at the word
+// `case`: its name is looked for after that.
+function spots_in(source: project.Source) returns List<Spot>
+    const lines = source.text.split("\n")
+    var spots = spots_of(source.program)
+    var position = 0
+    while position < spots.length()
+        if spots[position].what == "case" and spots[position].line >= 1 and spots[position].line <= lines.length()
+            spots[position].column = column_of_name(lines[spots[position].line - 1], column: spots[position].column, name: spots[position].name)
+        end
+        position = position + 1
+    end
+    return spots
+end
+
+// The name at a place: the one the place is inside, or else the one it comes directly after, since an
+// editor asks about the word the cursor has just left too. An `import` is found anywhere on its line.
+function spot_at(spots: List<Spot>, line: Integer, column: Integer) returns Spot?
+    var touching: List<Spot> = []
+    for one in spots
+        if one.line != line
+            continue
+        end
+        const finish = one.column + one.name.length()
+        if one.what == "import" or (column >= one.column and column < finish)
+            return one.copy()
+        else if column == finish
+            touching.add(one.copy())
+        end
+    end
+    if touching.is_empty()
+        return nothing
+    end
+    return touching[0].copy()
+end
+
+// ----- finding what is declared -----
+
+function is_word(character: Text) returns Boolean
+    return character.is_letter() or character.is_digit() or character == "_"
+end
+
+// The module that a full type name belongs to: `primer.json` for `primer.json.Value`.
+function module_of(full: Text) returns Text
+    example module_of("primer.json.Value") == "primer.json"
+    example module_of("stock.Item") == "stock"
+    example module_of("Text") == ""
+
+    const parts = full.split(".")
+    return parts.slice(0, length: parts.length() - 1).join(".")
+end
+
+// The last name of a name with dots: `Value` for `primer.json.Value`.
+function last_of(full: Text) returns Text
+    example last_of("primer.json.Value") == "Value"
+    example last_of("Text") == "Text"
+
+    const parts = full.split(".")
+    return parts[parts.length() - 1].copy()
+end
+
+// The number of the source whose module has this name, or -1.
+function source_of(seen: Seen, module_name: Text) returns Integer
+    for position, one in seen.sources
+        if one.program.name == module_name
+            return position
+        end
+    end
+    return -1
+end
+
+// The column at which `name` is written as a whole word on a line, at `column` or after it. `column`
+// itself if it is not there.
+function column_of_name(written: Text, column: Integer, name: Text) returns Integer
+    example column_of_name("function total(self: Order)", column: 1, name: "total") == 10
+    example column_of_name("    const subtotal = total", column: 5, name: "total") == 22
+    example column_of_name("record Item", column: 1, name: "Order") == 1
+
+    const length = name.length()
+    var position = column - 1
+    while position >= 0 and position + length <= written.length()
+        const clear_before = position == 0 or not is_word(written.slice(position - 1, length: 1))
+        const clear_after = position + length == written.length() or not is_word(written.slice(position + length, length: 1))
+        if clear_before and clear_after and written.slice(position, length: length) == name
+            return position + 1
+        end
+        position = position + 1
+    end
+    return column
+end
+
+// What is declared on a line of a file: the line as it is written, with the `uses` and `where` lines
+// that follow it, and what the comment above it says.
+function declared_at(source: project.Source, line: Integer, column: Integer, name: Text) returns Meaning
+    const lines = source.text.split("\n")
+    if line < 1 or line > lines.length()
+        return Meaning(places: [Place(path: source.path.copy(), line: 1, column: 1, length: 0)], shown: "", said: [])
+    end
+    var shown = lines[line - 1].trim()
+    var next = line
+    while next < lines.length() and (lines[next].trim().starts_with("uses ") or lines[next].trim().starts_with("where "))
+        shown = "{shown}\n    {lines[next].trim()}"
+        next = next + 1
+    end
+    const found = Place(path: source.path.copy(), line: line, column: column_of_name(lines[line - 1], column: column, name: name), length: name.length())
+    return Meaning(places: [move found], shown: move shown, said: document.comment_above(lines, line: line))
+end
+
+// Something the language provides, which is declared in no file.
+function provided(shown: Text) returns Meaning
+    return Meaning(places: [], shown: shown.copy(), said: [])
+end
+
+function function_meaning(seen: Seen, module_name: Text, name: Text, receiver: Text) returns Meaning?
+    const found = checker.find_function(seen.checked.world, module_name: module_name, name: name, receiver: receiver)
+    const home = source_of(seen, module_name: found.module)
+    if found.name.is_empty() or home < 0
+        return nothing
+    end
+    return declared_at(seen.sources[home], line: found.line, column: found.column, name: name)
+end
+
+// A record, a variant or an interface, by its full name.
+function type_meaning(seen: Seen, full: Text) returns Meaning?
+    const home = source_of(seen, module_name: module_of(full))
+    if home < 0
+        return nothing
+    end
+    const short = last_of(full)
+    for one in seen.sources[home].program.records
+        if one.name == short
+            return declared_at(seen.sources[home], line: one.line, column: one.column, name: short)
+        end
+    end
+    for one in seen.sources[home].program.variants
+        if one.name == short
+            return declared_at(seen.sources[home], line: one.line, column: one.column, name: short)
+        end
+    end
+    for one in seen.sources[home].program.interfaces
+        if one.name == short
+            return declared_at(seen.sources[home], line: one.line, column: one.column, name: short)
+        end
+    end
+    return nothing
+end
+
+// A case of a variant.
+function case_meaning(seen: Seen, full: Text, name: Text) returns Meaning?
+    const home = source_of(seen, module_name: module_of(full))
+    if home < 0
+        return nothing
+    end
+    for one in seen.sources[home].program.variants
+        if one.name != last_of(full)
+            continue
+        end
+        for each in one.cases
+            if each.name == name
+                return declared_at(seen.sources[home], line: each.line, column: each.column, name: name)
+            end
+        end
+    end
+    return nothing
+end
+
+// A field of a record.
+function field_meaning(seen: Seen, full: Text, name: Text) returns Meaning?
+    const home = source_of(seen, module_name: module_of(full))
+    if home < 0
+        return nothing
+    end
+    for one in seen.sources[home].program.records
+        if one.name != last_of(full)
+            continue
+        end
+        for each in one.fields
+            if each.name == name
+                return declared_at(seen.sources[home], line: each.line, column: each.column, name: name)
+            end
+        end
+    end
+    return nothing
+end
+
+// A function of an interface.
+function interface_meaning(seen: Seen, full: Text, name: Text) returns Meaning?
+    const home = source_of(seen, module_name: module_of(full))
+    if home < 0
+        return nothing
+    end
+    for one in seen.sources[home].program.interfaces
+        if one.name != last_of(full)
+            continue
+        end
+        for each in one.functions
+            if each.name == name
+                return declared_at(seen.sources[home], line: each.line, column: each.column, name: name)
+            end
+        end
+    end
+    return nothing
+end
+
+// A module, by the name it has in module number `index`, or by its whole name.
+function module_meaning(seen: Seen, index: Integer, written: Text) returns Meaning?
+    var home = source_of(seen, module_name: written)
+    if home < 0
+        home = source_of(seen, module_name: checker.imported_name(seen.checked.world, home: index, name: last_of(written)))
+    end
+    if home < 0
+        if library.module_names().contains(last_of(written))
+            return provided("module primer.{last_of(written)}")
+        end
+        return nothing
+    end
+    const lines = seen.sources[home].text.split("\n")
+    const line = seen.sources[home].program.line
+    const top = Place(path: seen.sources[home].path.copy(), line: line, column: seen.sources[home].program.column, length: 0)
+    return Meaning(places: [move top], shown: "module {seen.sources[home].program.name}", said: document.comment_above(lines, line: line))
+end
+
+// The full name of a record, a variant or an interface that a type is, or empty text.
+function full_name(type: types.Type) returns Text
+    match type
+        case named(name, arguments)
+            return name.copy()
+        else
+            return ""
+    end
+end
+
+// The full name of the interface written as `Name` or `module.Name` in module number `index`, or
+// empty text.
+function interface_name(world: checker.World, index: Integer, written: Text) returns Text
+    if not written.contains(".")
+        return world.modules[index].own_interfaces.get(written) else ""
+    end
+    const parts = written.split(".")
+    const home = checker.imported_index(world, home: index, name: parts[0])
+    if home < 0 or not world.modules[index].imports.contains(parts[0])
+        return ""
+    end
+    return world.modules[home].own_interfaces.get(parts[1]) else ""
+end
+
+// How a function that the language provides is called: `slice(start: Integer, length: Integer) returns Text`.
+function signature_shown(name: Text, signature: library.Signature) returns Text
+    var parts: List<Text> = []
+    for one in signature.parameters
+        parts.add("{one.name}: {types.show(one.type)}")
+    end
+    var shown = "{name}({parts.join(", ")})"
+    if signature.returns != types.Type.no_value and signature.returns != types.Type.unknown
+        shown = "{shown} returns {types.show(signature.returns)}"
+    end
+    if not signature.fails.is_empty()
+        shown = "{shown} fails {types.show(signature.fails[0])}"
+    end
+    return shown
+end
+
+// How a function of the program is called, without its name: `(amount: Decimal) returns Decimal`.
+// The `self` of a function that is called with a dot is left out.
+function info_shown(found: checker.FunctionInfo) returns Text
+    var parts: List<Text> = []
+    for position, one in found.parameters
+        if position == 0 and found.is_method
+            continue
+        end
+        var mode = ""
+        if found.modes[position] != "read"
+            mode = "{found.modes[position]} "
+        end
+        parts.add("{mode}{one.name}: {types.show(one.type)}")
+    end
+    var shown = "({parts.join(", ")})"
+    if found.returns != types.Type.no_value
+        shown = "{shown} returns {types.show(found.returns)}"
+    end
+    if not found.fails.is_empty()
+        shown = "{shown} fails {types.show(found.fails[0])}"
+    end
+    return shown
+end
+
+// ----- the names a function declares -----
+
+// The number of the line on which the function around line `line` begins: the last line at or before
+// it that begins with `function` at the left edge. 1 if there is none.
+function function_start(lines: List<Text>, line: Integer) returns Integer
+    example function_start(["module a", "", "function b()", "    return", "end"], line: 4) == 3
+    example function_start(["module a", "", "function b()", "    return", "end"], line: 2) == 1
+
+    var here = line
+    if here > lines.length()
+        here = lines.length()
+    end
+    while here > 1
+        if lines[here - 1].starts_with("function ") or lines[here - 1].starts_with("foreign function ")
+            return here
+        end
+        here = here - 1
+    end
+    return 1
+end
+
+// Whether a name that is declared at `declared` can be used on line `line`, which is indented by
+// `indent`, going by the layout of the lines alone.
+//
+// A `const` or `var` is there for the rest of its block: until a line that is indented less than its
+// own. Every other name belongs to the line that declares it, a `for`, an `if const`, a `case` or the
+// top of a function, and is there for the lines under that line that are indented more.
+function reaches(lines: List<Text>, declared: checker.Named, line: Integer, indent: Integer) returns Boolean
+    if declared.line < 1 or declared.line > lines.length() or declared.line >= line
+        return false
+    end
+    const written = lines[declared.line - 1]
+    const lead = written.slice(0, length: declared.column - 1).trim()  // what is before the name
+    const stays = lead == "const" or lead == "var"
+    const low = document.indent_of(written)
+    var here = declared.line + 1
+    while here <= line
+        var depth = indent
+        if here < line
+            if here > lines.length() or lines[here - 1].trim().is_empty()
+                here = here + 1
+                continue
+            end
+            depth = document.indent_of(lines[here - 1])
+        end
+        if depth < low or (depth == low and not stays)
+            return false
+        end
+        here = here + 1
+    end
+    return true
+end
+
+// The names that can be used on line `line` of module number `index`, which is indented by `indent`.
+// On the line itself, `column` is where the names must have been declared before: a function written
+// on one line has its parameters there. 0 for none on the line.
+function names_at(seen: Seen, index: Integer, line: Integer, indent: Integer, column: Integer) returns List<checker.Named>
+    const lines = seen.sources[index].text.split("\n")
+    const start = function_start(lines, line: line)
+    var found: List<checker.Named> = []
+    for one in seen.checked.facts[index].names
+        if one.line < start or one.line > line
+            continue
+        end
+        if one.line == line
+            if one.column < column
+                found.add(one.copy())
+            end
+        else if reaches(lines, declared: one, line: line, indent: indent)
+            found.add(one.copy())
+        end
+    end
+    return found
+end
+
+// ----- what a name stands for -----
+
+// What the checker says a call calls, or a name that is not a variable stands for.
+function fact_meaning(seen: Seen, index: Integer, spot: Spot, fact: checker.CallFact, id: Integer) returns Meaning?
+    if fact.kind == "user" or fact.kind == "user_method" or fact.kind == "function"
+        return function_meaning(seen, module_name: fact.module, name: fact.name, receiver: fact.receiver)
+    else if fact.kind == "record" or fact.kind == "variant" or fact.kind == "case"
+        const made = seen.checked.facts[index].types.get(id) else return nothing
+        if fact.kind == "record"
+            return type_meaning(seen, full: full_name(made))
+        end
+        return case_meaning(seen, full: full_name(made), name: fact.name)
+    else if fact.kind == "interface"
+        return interface_meaning(seen, full: fact.module, name: fact.name)
+    else if fact.kind == "module"
+        const signature = library.module_function(fact.module, name: fact.name) else return nothing
+        return provided("{fact.module}.{signature_shown(fact.name, signature: signature)}")
+    else if fact.kind == "global"
+        const signature = library.global_function(fact.name) else return nothing
+        return provided(signature_shown(fact.name, signature: signature))
+    else if fact.kind == "method" or fact.kind == "copy"
+        const receiver = seen.checked.facts[index].types.get(spot.target) else return nothing
+        if fact.kind == "copy"
+            return provided("copy() returns {types.show(receiver)}")
+        end
+        const signature = library.method(receiver, name: fact.name) else return nothing
+        return provided(signature_shown(fact.name, signature: signature))
+    end
+    return nothing
+end
+
+// What the name at a spot of module number `index` stands for, if that is known.
+function meaning_of(seen: Seen, index: Integer, spot: Spot) returns Meaning?
+    if spot.what == "import"
+        return module_meaning(seen, index: index, written: spot.name)
+    else if spot.what == "type"
+        const full = checker.type_name(seen.checked.world, home: index, written: spot.name)
+        if not full.is_empty()
+            return type_meaning(seen, full: full)
+        end
+        return type_meaning(seen, full: interface_name(seen.checked.world, index: index, written: spot.name))
+    else if spot.what == "case"
+        const matched = seen.checked.facts[index].types.get(spot.target) else return nothing
+        return case_meaning(seen, full: full_name(matched), name: spot.name)
+    end
+    if spot.call >= 0
+        if const fact = seen.checked.facts[index].calls.get(spot.call)
+            if fact.kind != "value"
+                return fact_meaning(seen, index: index, spot: spot, fact: fact, id: spot.call)
+            end
+        end
+    end
+    if const fact = seen.checked.facts[index].calls.get(spot.id)
+        return fact_meaning(seen, index: index, spot: spot, fact: fact, id: spot.id)
+    end
+    if spot.what == "field"
+        if const receiver = seen.checked.facts[index].types.get(spot.target)
+            if const found = field_meaning(seen, full: full_name(receiver), name: spot.name)
+                return found
+            end
+        end
+        if spot.before.is_empty()
+            return nothing
+        end
+        return type_meaning(seen, full: checker.type_name(seen.checked.world, home: index, written: "{spot.before}.{spot.name}"))
+    end
+    const lines = seen.sources[index].text.split("\n")
+    var indent = 0
+    if spot.line >= 1 and spot.line <= lines.length()
+        indent = document.indent_of(lines[spot.line - 1])
+    end
+    for one in names_at(seen, index: index, line: spot.line, indent: indent, column: spot.column)
+        if one.name == spot.name
+            const found = Place(path: seen.sources[index].path.copy(), line: one.line, column: column_of_name(lines[one.line - 1], column: one.column, name: one.name), length: one.name.length())
+            return Meaning(places: [move found], shown: "{one.name}: {types.show(one.type)}", said: [])
+        end
+    end
+    if seen.checked.world.modules[index].imports.contains(spot.name) or seen.checked.world.modules[index].standard.contains(spot.name)
+        return module_meaning(seen, index: index, written: spot.name)
+    end
+    return type_meaning(seen, full: checker.type_name(seen.checked.world, home: index, written: spot.name))
+end
+
+// What the name at a place of the first file stands for: a name that is used there, or one that a
+// function declares there.
+public function meaning_at(seen: Seen, line: Integer, column: Integer) returns Meaning?
+    if const spot = spot_at(spots_in(seen.sources[0]), line: line, column: column)
+        return meaning_of(seen, index: 0, spot: spot)
+    end
+    for one in seen.checked.facts[0].names
+        if one.line == line and column >= one.column and column <= one.column + one.name.length()
+            const here = Place(path: seen.sources[0].path.copy(), line: one.line, column: one.column, length: one.name.length())
+            return Meaning(places: [move here], shown: "{one.name}: {types.show(one.type)}", said: [])
+        end
+    end
+    return nothing
+end
+
+// ----- what can be written at a place -----
+
+// What is written before the cursor: the names with dots between them that lead to it.
+public record Typed
+    chain: List<Text>  // `order` and `buyer` for `order.buyer.na`: what comes before the last dot
+    dotted: Boolean    // there is a dot before the word that is being written
+    unclear: Boolean   // what is before the dot is more than names, such as a call: it is not worked out
+end
+
+// Reads the end of a line up to the cursor.
+public function typed_in(before: Text) returns Typed
+    example typed_in("    const x = order.buyer.na") == Typed(chain: ["order", "buyer"], dotted: true, unclear: false)
+    example typed_in("    stock.") == Typed(chain: ["stock"], dotted: true, unclear: false)
+    example typed_in("    return tot") == Typed(chain: [], dotted: false, unclear: false)
+    example typed_in("    name.trim().") == Typed(chain: [], dotted: true, unclear: true)
+    example typed_in("") == Typed(chain: [], dotted: false, unclear: false)
+
+    const characters = before.characters()
+    var position = characters.length()
+    while position > 0 and is_word(characters[position - 1])
+        position = position - 1
+    end
+    var chain: List<Text> = []
+    if position == 0 or characters[position - 1] != "."
+        return Typed(chain: move chain, dotted: false, unclear: false)
+    end
+    while position > 0 and characters[position - 1] == "."
+        const finish = position - 1
+        var start = finish
+        while start > 0 and is_word(characters[start - 1])
+            start = start - 1
+        end
+        if start == finish
+            return Typed(chain: [], dotted: true, unclear: true)
+        end
+        chain.insert(characters.slice(start, length: finish - start).join(""), at: 0)
+        position = start
+    end
+    return Typed(chain: move chain, dotted: true, unclear: false)
+end
+
+// Whether the cursor is inside a comment, or inside a text and not in its `\{code\}`: nothing is
+// offered there.
+public function in_words(before: Text) returns Boolean
+    example in_words("    // the tot")
+    example in_words("    console.print(\"tot")
+    example not in_words("    console.print(\"\{tot")
+    example not in_words("    console.print(\"total\", tot")
+
+    var inside = false  // a text
+    var depth = 0       // of the braces in it
+    var last = ""
+    for character in before.characters()
+        if inside and depth == 0 and last == "\\"
+            last = ""
+            continue
+        end
+        if character == "\"" and depth == 0
+            inside = not inside
+        else if inside and character == "\{"
+            depth = depth + 1
+        else if inside and character == "\}" and depth > 0
+            depth = depth - 1
+        else if not inside and character == "/" and last == "/"
+            return true
+        end
+        last = character.copy()
+    end
+    return inside and depth == 0
+end
+
+// The words of the language, which can begin a line or stand inside one.
+function words() returns List<Text>
+    return ["and", "atomically", "break", "case", "change", "const", "continue", "else", "end", "error", "example", "fail", "fails", "false", "for",
+        "foreign", "function", "if", "implements", "import", "in", "interface", "interrupted", "into", "match", "module", "move", "not", "nothing", "or", "public", "record",
+        "return", "returns", "secret", "select", "start", "stopped", "timeout", "together", "true", "try", "uses", "var", "variant", "where", "while", "within"]
+end
+
+// The types that the language provides.
+function provided_types() returns List<Text>
+    var names = ["Boolean", "Byte", "Bytes", "Channel", "Decimal", "Float", "Integer", "List", "Map", "Queue", "Set", "Text"]
+    for one in types.sized_names()
+        names.add(one.copy())
+    end
+    return names
+end
+
+// What can follow a dot after a value of this type: its fields, the functions of the program that are
+// called on it, and the ones the language provides.
+function offers_of_value(seen: Seen, type: types.Type) returns List<Offer>
+    var offers: List<Offer> = []
+    const head = types.head(type)
+    if const fields = seen.checked.world.records.get(full_name(type))
+        for one in fields
+            offers.add(Offer(label: one.name.copy(), kind: "field", detail: types.show(one.type)))
+        end
+    end
+    for one in seen.checked.world.modules
+        for name in one.methods.keys()
+            for found in one.methods.get(name) else []
+                const wanted = types.head(found.parameters[0].type)
+                const fits = (wanted == head and head != "Optional") or (wanted == "Optional" and types.assignable(type, target: found.parameters[0].type))
+                if fits
+                    offers.add(Offer(label: found.name.copy(), kind: "function", detail: info_shown(found)))
+                end
+            end
+        end
+    end
+    for name in library.method_names(type)
+        if const signature = library.method(type, name: name)
+            offers.add(Offer(label: name.copy(), kind: "function", detail: signature_shown("", signature: signature)))
+        end
+    end
+    if not types.is_channel(type) and not types.is_optional(type)
+        offers.add(Offer(label: "copy", kind: "function", detail: "() returns {types.show(type)}"))
+    end
+    return offers
+end
+
+// What can follow a dot after the name of a module, as it is called in module number `index`.
+function offers_of_module(seen: Seen, index: Integer, name: Text) returns List<Offer>
+    var offers: List<Offer> = []
+    const home = checker.imported_index(seen.checked.world, home: index, name: name)
+    if home < 0
+        for one in library.module_functions(name)
+            var detail = ""
+            if const signature = library.module_function(name, name: one)
+                detail = signature_shown("", signature: signature)
+            end
+            offers.add(Offer(label: one.copy(), kind: "function", detail: move detail))
+        end
+        return offers
+    end
+    // only what the module offers: what it keeps to itself would be refused here
+    for one in seen.checked.world.modules[home].functions.keys()
+        if const found = seen.checked.world.modules[home].functions.get(one)
+            if not found.is_method and found.public
+                offers.add(Offer(label: one.copy(), kind: "function", detail: info_shown(found)))
+            end
+        end
+    end
+    for one in seen.checked.world.modules[home].own_types.keys()
+        if not seen.checked.world.hidden.has(seen.checked.world.modules[home].own_types.get(one) else "")
+            offers.add(Offer(label: one.copy(), kind: "type", detail: ""))
+        end
+    end
+    for one in seen.checked.world.modules[home].own_interfaces.keys()
+        if not seen.checked.world.hidden.has(seen.checked.world.modules[home].own_interfaces.get(one) else "")
+            offers.add(Offer(label: one.copy(), kind: "type", detail: "interface"))
+        end
+    end
+    return offers
+end
+
+// What can follow a dot after the name of a variant: its cases.
+function offers_of_cases(seen: Seen, full: Text) returns List<Offer>
+    var offers: List<Offer> = []
+    const cases = seen.checked.world.variants.get(full) else return offers
+    for one in cases
+        var parts: List<Text> = []
+        for each in one.fields
+            parts.add("{each.name}: {types.show(each.type)}")
+        end
+        var detail = ""
+        if not parts.is_empty()
+            detail = "({parts.join(", ")})"
+        end
+        offers.add(Offer(label: one.name.copy(), kind: "case", detail: move detail))
+    end
+    return offers
+end
+
+// What can be written where a new word begins, with no dot before it.
+function offers_of_names(seen: Seen, index: Integer, line: Integer, indent: Integer) returns List<Offer>
+    var offers: List<Offer> = []
+    for one in names_at(seen, index: index, line: line, indent: indent, column: 0)
+        offers.add(Offer(label: one.name.copy(), kind: "variable", detail: types.show(one.type)))
+    end
+    for one in seen.checked.world.modules[index].functions.keys()
+        if const found = seen.checked.world.modules[index].functions.get(one)
+            if not found.is_method
+                offers.add(Offer(label: one.copy(), kind: "function", detail: info_shown(found)))
+            end
+        end
+    end
+    for one in seen.checked.world.modules[index].own_types.keys()
+        offers.add(Offer(label: one.copy(), kind: "type", detail: ""))
+    end
+    for one in seen.checked.world.modules[index].own_interfaces.keys()
+        offers.add(Offer(label: one.copy(), kind: "type", detail: "interface"))
+    end
+    for one in seen.checked.world.modules[index].imports
+        offers.add(Offer(label: one.copy(), kind: "module", detail: ""))
+    end
+    for one in seen.checked.world.modules[index].standard
+        offers.add(Offer(label: one.copy(), kind: "module", detail: "primer.{one}"))
+    end
+    for one in provided_types()
+        offers.add(Offer(label: one.copy(), kind: "type", detail: ""))
+    end
+    if const signature = library.global_function("range")
+        offers.add(Offer(label: "range", kind: "function", detail: signature_shown("", signature: signature)))
+    end
+    for one in words()
+        offers.add(Offer(label: one.copy(), kind: "word", detail: ""))
+    end
+    return offers
+end
+
+// The words alone, for a file that could not be read.
+public function offers_of_words() returns List<Offer>
+    var offers: List<Offer> = []
+    for one in provided_types()
+        offers.add(Offer(label: one.copy(), kind: "type", detail: ""))
+    end
+    for one in words()
+        offers.add(Offer(label: one.copy(), kind: "word", detail: ""))
+    end
+    return offers
+end
+
+// What can be written on line `line` of the first file after `before`, which is that line up to the
+// cursor as it is in the editor now. The line itself need not be in what was read.
+public function offers_at(seen: Seen, line: Integer, before: Text) returns List<Offer>
+    if in_words(before)
+        return []
+    end
+    const typed = typed_in(before)
+    const indent = document.indent_of(before)
+    if not typed.dotted
+        return offers_of_names(seen, index: 0, line: line, indent: indent)
+    else if typed.unclear
+        return []
+    end
+    const first = typed.chain[0]
+    for one in names_at(seen, index: 0, line: line, indent: indent, column: 0)
+        if one.name != first
+            continue
+        end
+        var type = one.type.copy()
+        for position, part in typed.chain
+            if position == 0
+                continue
+            end
+            const fields = seen.checked.world.records.get(full_name(type)) else return []
+            var next = types.Type.unknown
+            for each in fields
+                if each.name == part
+                    next = each.type.copy()
+                end
+            end
+            if next == types.Type.unknown
+                return []
+            end
+            type = move next
+        end
+        return offers_of_value(seen, type: type)
+    end
+    const is_module = seen.checked.world.modules[0].imports.contains(first) or seen.checked.world.modules[0].standard.contains(first)
+    if is_module and typed.chain.length() == 1
+        return offers_of_module(seen, index: 0, name: first)
+    else if typed.chain.length() <= 2
+        return offers_of_cases(seen, full: checker.type_name(seen.checked.world, home: 0, written: typed.chain.join(".")))
+    end
+    return []
+end
+
+// ----- references, rename, and call parameter hints -----
+
+// Where a top-level declaration in `source` (function, record, field, variant, case, interface) stands if `(line, column)` is on its name.
+function declaration_place_at(source: project.Source, line: Integer, column: Integer) returns Place?
+    const lines = source.text.split("\n")
+    for one in source.program.functions
+        if one.line == line
+            const col = column_of_name(lines[one.line - 1], column: one.column, name: one.name)
+            if column >= col and column <= col + one.name.length()
+                return Place(path: source.path.copy(), line: one.line, column: col, length: one.name.length())
+            end
+        end
+    end
+    for one in source.program.records
+        if one.line == line
+            const col = column_of_name(lines[one.line - 1], column: one.column, name: one.name)
+            if column >= col and column <= col + one.name.length()
+                return Place(path: source.path.copy(), line: one.line, column: col, length: one.name.length())
+            end
+        end
+        for f in one.fields
+            if f.line == line
+                const col = column_of_name(lines[f.line - 1], column: f.column, name: f.name)
+                if column >= col and column <= col + f.name.length()
+                    return Place(path: source.path.copy(), line: f.line, column: col, length: f.name.length())
+                end
+            end
+        end
+    end
+    for one in source.program.variants
+        if one.line == line
+            const col = column_of_name(lines[one.line - 1], column: one.column, name: one.name)
+            if column >= col and column <= col + one.name.length()
+                return Place(path: source.path.copy(), line: one.line, column: col, length: one.name.length())
+            end
+        end
+        for c in one.cases
+            if c.line == line
+                const col = column_of_name(lines[c.line - 1], column: c.column, name: c.name)
+                if column >= col and column <= col + c.name.length()
+                    return Place(path: source.path.copy(), line: c.line, column: col, length: c.name.length())
+                end
+            end
+        end
+    end
+    for one in source.program.interfaces
+        if one.line == line
+            const col = column_of_name(lines[one.line - 1], column: one.column, name: one.name)
+            if column >= col and column <= col + one.name.length()
+                return Place(path: source.path.copy(), line: one.line, column: col, length: one.name.length())
+            end
+        end
+        for f in one.functions
+            if f.line == line
+                const col = column_of_name(lines[f.line - 1], column: f.column, name: f.name)
+                if column >= col and column <= col + f.name.length()
+                    return Place(path: source.path.copy(), line: f.line, column: col, length: f.name.length())
+                end
+            end
+        end
+    end
+    return nothing
+end
+
+function same_place(a: Place, b: Place) returns Boolean
+    return a.path == b.path and a.line == b.line and a.column == b.column
+end
+
+function add_unique_place(change places: List<Place>, move place: Place)
+    for existing in places
+        if same_place(existing, b: place)
+            return
+        end
+    end
+    places.add(move place)
+end
+
+// Every place across the project where the symbol at `(line, column)` of the first file is used (and optionally declared).
+public function references_at(seen: Seen, line: Integer, column: Integer, include_declaration: Boolean) returns List<Place>
+    var target: Place? = nothing
+    if const meaning = meaning_at(seen, line: line, column: column)
+        if not meaning.places.is_empty()
+            target = meaning.places[0].copy()
+        end
+    end
+    if target == nothing
+        target = declaration_place_at(seen.sources[0], line: line, column: column)
+    end
+    const wanted = move target else return []
+    if wanted.length <= 0
+        return []
+    end
+    var found: List<Place> = []
+    if include_declaration
+        add_unique_place(change found, place: wanted.copy())
+    end
+    for index, source in seen.sources
+        for spot in spots_in(source)
+            if const meaning = meaning_of(seen, index: index, spot: spot)
+                var matches = false
+                for one in meaning.places
+                    if same_place(one, b: wanted)
+                        matches = true
+                        break
+                    end
+                end
+                if matches
+                    var col = spot.column
+                    var len = spot.name.length()
+                    if spot.name.contains(".")
+                        const short_name = last_of(spot.name)
+                        col = spot.column + spot.name.length() - short_name.length()
+                        len = short_name.length()
+                    end
+                    add_unique_place(change found, place: Place(path: source.path.copy(), line: spot.line, column: col, length: len))
+                end
+            end
+        end
+    end
+    return found
+end
+
+// Call parameter hint for `textDocument/signatureHelp`.
+public record CallHint
+    label: Text
+    parameters: List<Text>
+    active: Integer
+    said: List<Text>
+end
+
+// Splits the parameter list inside the first `(...)` of a signature label, respecting nested `<...>` and `(...)`.
+function split_signature_params(label: Text) returns List<Text>
+    const chars = label.characters()
+    var open = -1
+    for i, ch in chars
+        if ch == "("
+            open = i
+            break
+        end
+    end
+    if open < 0
+        return []
+    end
+    var depth_paren = 0
+    var depth_angle = 0
+    var close = -1
+    var pos = open + 1
+    while pos < chars.length()
+        const ch = chars[pos]
+        if ch == "("
+            depth_paren = depth_paren + 1
+        else if ch == ")"
+            if depth_paren == 0
+                close = pos
+                break
+            end
+            depth_paren = depth_paren - 1
+        else if ch == "<"
+            depth_angle = depth_angle + 1
+        else if ch == ">" and depth_angle > 0
+            depth_angle = depth_angle - 1
+        end
+        pos = pos + 1
+    end
+    if close < 0 or close == open + 1
+        return []
+    end
+    var params: List<Text> = []
+    var start = open + 1
+    depth_paren = 0
+    depth_angle = 0
+    pos = open + 1
+    while pos < close
+        const ch = chars[pos]
+        if ch == "("
+            depth_paren = depth_paren + 1
+        else if ch == ")" and depth_paren > 0
+            depth_paren = depth_paren - 1
+        else if ch == "<"
+            depth_angle = depth_angle + 1
+        else if ch == ">" and depth_angle > 0
+            depth_angle = depth_angle - 1
+        else if ch == "," and depth_paren == 0 and depth_angle == 0
+            const part = chars.slice(start, length: pos - start).join("").trim()
+            if not part.is_empty()
+                params.add(move part)
+            end
+            start = pos + 1
+        end
+        pos = pos + 1
+    end
+    const last_part = chars.slice(start, length: close - start).join("").trim()
+    if not last_part.is_empty()
+        params.add(move last_part)
+    end
+    return params
+end
+
+// Finds the signature and active parameter index for a call being written before the cursor on `line`.
+public function signature_at(seen: Seen, line: Integer, before: Text) returns CallHint?
+    if in_words(before)
+        return nothing
+    end
+    const chars = before.characters()
+    var pos = chars.length() - 1
+    var depth_paren = 0
+    var depth_bracket = 0
+    var in_quote = false
+    var commas = 0
+    var open = -1
+    while pos >= 0
+        const ch = chars[pos]
+        if ch == "\"" and (pos == 0 or chars[pos - 1] != "\\")
+            in_quote = not in_quote
+        else if not in_quote
+            if ch == ")"
+                depth_paren = depth_paren + 1
+            else if ch == "("
+                if depth_paren == 0 and depth_bracket == 0
+                    open = pos
+                    break
+                end
+                if depth_paren > 0
+                    depth_paren = depth_paren - 1
+                end
+            else if ch == "]"
+                depth_bracket = depth_bracket + 1
+            else if ch == "[" and depth_bracket > 0
+                depth_bracket = depth_bracket - 1
+            else if ch == "," and depth_paren == 0 and depth_bracket == 0
+                commas = commas + 1
+            end
+        end
+        pos = pos - 1
+    end
+    if open <= 0
+        return nothing
+    end
+    // Walk back over any whitespace between callee name and `(`.
+    var name_end = open
+    while name_end > 0 and chars[name_end - 1] == " "
+        name_end = name_end - 1
+    end
+    var name_start = name_end
+    while name_start > 0 and is_word(chars[name_start - 1])
+        name_start = name_start - 1
+    end
+    if name_start == name_end
+        return nothing
+    end
+    const callee_name = chars.slice(name_start, length: name_end - name_start).join("")
+    const prefix = chars.slice(0, length: name_end).join("")
+    // Try resolving via `meaning_at` first (gives full signature + doc comment on valid lines).
+    if const meaning = meaning_at(seen, line: line, column: name_end)
+        if meaning.shown.contains("(")
+            var params = split_signature_params(meaning.shown)
+            if name_start > 0 and chars[name_start - 1] == "." and not params.is_empty() and params[0].starts_with("self:")
+                params.remove_at(0)
+            end
+            return CallHint(label: meaning.shown.copy(), parameters: move params, active: commas, said: meaning.said.copy())
+        end
+    end
+    // Fallback for lines currently being typed: match against `offers_at` right before `(`.
+    const offers = offers_at(seen, line: line, before: prefix)
+    for one in offers
+        if one.label == callee_name and one.detail.contains("(")
+            var label = "{one.label}{one.detail}"
+            if one.detail.starts_with("function ") or one.detail.starts_with("{one.label}(")
+                label = one.detail.copy()
+            end
+            var params = split_signature_params(label)
+            if name_start > 0 and chars[name_start - 1] == "." and not params.is_empty() and params[0].starts_with("self:")
+                params.remove_at(0)
+            end
+            return CallHint(label: move label, parameters: move params, active: commas, said: [])
+        end
+    end
+    return nothing
+end

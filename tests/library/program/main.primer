@@ -1,0 +1,45 @@
+// A program that uses the standard module `primer.probe` of the tests, and has a module of its own that
+// is also called `probe`. tests/cases/library.cases runs it.
+module main
+
+import primer.console
+import primer.probe
+import mine
+
+// A type of the program that implements an interface of the library.
+record Cat implements probe.Named
+    called: Text
+end
+
+function name(self: Cat) returns Text
+    return "cat {self.called}"
+end
+
+function total(shapes: List<probe.Shape>) returns Integer
+    var sum = 0
+    for shape in shapes
+        sum = sum + shape.area()
+    end
+    return sum
+end
+
+function main()
+    uses console
+    const point = probe.Point(x: 10, y: -4)
+    console.print("{point} {probe.far(point).steps} {mine.own()}")
+    const shapes = [probe.Shape.circle(radius: 2), probe.Shape.square(side: 3), probe.Shape.nothing_at_all]
+    for shape in shapes
+        console.print("{shape} {shape.area()}")
+    end
+    console.print("{total(shapes)} {shapes.map(probe.area)}")
+    const pair = probe.swap(probe.Pair(first: 1, second: "one"))
+    console.print("{pair} {pair.first}")
+    probe.greet(probe.Dog(called: "Rex"))
+    probe.greet(Cat(called: "Tom"))
+    console.print("{probe.halve(8) else 0}")
+    const half = probe.halve(7) else
+        console.print("trouble: {error.reason}")
+        return
+    end
+    console.print("{half}")
+end

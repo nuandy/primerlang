@@ -1,0 +1,2081 @@
+=== security: a function that calls itself without end stops the program with a message
+--- file main.primer
+module main
+
+import primer.console
+
+function down(n: Integer) returns Integer
+    return down(n + 1) + 1
+end
+
+function main()
+    uses console
+    console.print("before")
+    console.print("{down(0)}")
+end
+--- run
+--- prints
+before
+--- stops 5
+There is no room left to call `down`: too many calls are waiting for one another to finish. A function that calls itself has to stop doing so at some point.
+=== security: two functions that call one another without end stop the program
+--- file main.primer
+module main
+
+function one(n: Integer) returns Integer
+    return other(n + 1)
+end
+
+function other(n: Integer) returns Integer
+    return one(n) + 1
+end
+
+function main()
+    const found = one(0)
+end
+--- run
+--- says
+The program stopped at line ${line}: There is no room left to call `${name}`: too many calls are waiting for one another to finish. A function that calls itself has to stop doing so at some point.
+--- status 2
+=== security: a task that calls without end stops the program too
+--- file main.primer
+module main
+
+import primer.console
+
+function down(n: Integer) returns Integer
+    return down(n + 1) + 1
+end
+
+function main()
+    uses console
+    var found: List<Integer> = []
+    console.print("before")
+    together
+        start down(1)
+    end into found
+    console.print("{found}")
+end
+--- run
+--- prints
+before
+--- stops 5
+There is no room left to call `down`: too many calls are waiting for one another to finish. A function that calls itself has to stop doing so at some point.
+=== security: a task that calls without end stops the program when tasks run in turn
+--- file main.primer
+module main
+
+import primer.console
+
+function down(n: Integer) returns Integer
+    return down(n + 1) + 1
+end
+
+function main()
+    uses console
+    var found: List<Integer> = []
+    console.print("before")
+    together
+        start down(1)
+        start down(2)
+    end into found
+    console.print("{found}")
+end
+--- run
+--- set
+PRIMER_TASKS=in-turn
+--- prints
+before
+--- stops 5
+There is no room left to call `down`: too many calls are waiting for one another to finish. A function that calls itself has to stop doing so at some point.
+=== security: a built program stops in the same way
+--- file main.primer
+module main
+
+function down(n: Integer) returns Integer
+    return down(n + 1) + 1
+end
+
+function main()
+    const found = down(0)
+end
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start made
+--- stops 3
+There is no room left to call `down`: too many calls are waiting for one another to finish. A function that calls itself has to stop doing so at some point.
+=== security: many calls that do end are let through
+--- file main.primer
+module main
+
+import primer.console
+
+function sum(n: Integer) returns Integer
+    if n == 0
+        return 0
+    end
+    return sum(n - 1) + n
+end
+
+function count(n: Integer) returns Integer
+    return sum(n)
+end
+
+function main()
+    uses console
+    var found: List<Integer> = []
+    together
+        start count(20000)
+        start count(10000)
+    end into found
+    console.print("{sum(20000)} {found}")
+end
+--- run
+--- prints
+200010000 [200010000, 50005000]
+=== security: a value with too many values inside one another stops the program with a message
+--- needs programs made without the memory checker
+--- file main.primer
+module main
+
+import primer.console
+
+variant Chain
+    last
+    link(rest: Chain)
+end
+
+function main()
+    uses console
+    var chain = Chain.last
+    for count in range(1, to: 3000000)
+        chain = Chain.link(rest: move chain)
+    end
+    console.print("made")
+end
+--- run
+--- prints
+made
+--- says
+The program stopped: there is no room left for another call. Too many calls are waiting for one another to finish, or a value has too many values inside one another.
+--- status 2
+=== security: a C compiler that knows none of the guards still builds the program
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    console.print("built")
+end
+--- file old.sh
+#!/bin/sh
+# A C compiler from before the guards.
+for word in "$@"; do
+    case "$word" in
+        -fstack*|-fPIE|-pie|-D_FORTIFY*) echo "old: unrecognized option $word" >&2; exit 1 ;;
+    esac
+done
+exec "$BEFORE" "$@"
+--- file go.sh
+chmod +x old.sh
+BEFORE="${CC:-cc}" CC="$(pwd)/old.sh" "$1/primer" run main.primer
+--- start /bin/sh go.sh $PRIMER
+--- prints
+built
+=== security: a started program is given only the variables its function may read
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+import primer.process
+
+function seen() returns Text
+    uses process running "/bin/sh"
+    uses environment only "SHOWN"
+    const own = environment.variable("SECRET") else "not set"
+    const result = process.run("/bin/sh", arguments: ["-c", "echo $SECRET:$SHOWN; test -n \"$PATH\" && echo has a path"]) else return "failed"
+    return "{own}, and the program: {(result.output.to_text() else "").trim()}"
+end
+
+function main()
+    uses console, environment, process
+    console.print(seen())
+end
+--- run
+--- set
+SECRET=hidden
+SHOWN=shown
+--- prints
+not set, and the program: :shown
+has a path
+=== security: a function that starts programs for another gives them what that one may read
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+import primer.process
+
+function said(words: Text) returns Text
+    uses process
+    const result = process.run("/bin/sh", arguments: ["-c", "echo {words}"]) else return "failed"
+    return (result.output.to_text() else "").trim()
+end
+
+function deeper() returns Text
+    uses process
+    return said("$SECRET:$SHOWN:$OTHER")
+end
+
+function narrow() returns Text
+    uses process
+    uses environment only "SHOWN", "OTHER"
+    return deeper()
+end
+
+function narrower() returns Text
+    uses process
+    uses environment only "OTHER"
+    return deeper()
+end
+
+function both() returns Text
+    uses process
+    uses environment only "SHOWN", "OTHER"
+    return "{narrower()} {said("$SECRET:$SHOWN:$OTHER")}"
+end
+
+function main()
+    uses console, environment, process
+    console.print(said("$SECRET:$SHOWN:$OTHER"))
+    console.print(narrow())
+    console.print(both())
+end
+--- run
+--- set
+SECRET=hidden
+SHOWN=shown
+OTHER=other
+--- prints
+hidden:shown:other
+:shown:other
+::other :shown:other
+=== security: a variable that no started program is given is not needed in the scope
+--- file main.primer
+module main
+
+import primer.process
+
+function narrow() returns Integer
+    uses process
+    uses environment only "SHOWN"
+    const result = process.run("true", arguments: []) else return 1
+    return result.exit_code
+end
+
+function wide() returns Integer
+    uses process
+    uses environment only "SHOWN", "OTHER"
+    return narrow()
+end
+
+function main()
+    uses environment, process
+    const code = wide()
+end
+--- check
+--- problems
+main.primer:14:36 Function `wide` declares `environment only "OTHER"` but never needs it.
+=== security: the report says that what a started program does is not checked
+--- file main.primer
+module main
+
+import primer.files
+import primer.process
+
+function main()
+    uses process running "git"
+    uses files under "notes/"
+    const text = files.read("notes/today.txt") else ""
+    const result = process.run("git", arguments: ["status"]) else return
+end
+--- check --effects
+--- prints
+files under notes/
+process running git
+not checked: what the programs it starts do
+=== security: every call of a function with a scope works as it did
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function shown(path: Text) returns Text
+    uses files under "linked/"
+    return files.read(path) else error.message.copy()
+end
+
+function main()
+    uses console
+    uses files under "kept/", "linked/", "note.txt"
+    files.make_folder("kept/a/b") else console.print(error.message)
+    files.make_folder("kept") else console.print(error.message)
+    files.write("kept/a/b/one.txt", contents: "one") else console.print(error.message)
+    files.append("kept/a/b/one.txt", contents: " two") else console.print(error.message)
+    files.write_part("kept/a/b/one.txt", at: 0, contents: "ONE".to_bytes()) else console.print(error.message)
+    files.shorten("kept/a/b/one.txt", to: 5) else console.print(error.message)
+    files.sync("kept/a/b/one.txt") else console.print(error.message)
+    console.print(files.read("kept/a/../a/b/one.txt") else error.message.copy())
+    console.print("{files.size("kept/a/b/one.txt") else 0 - 1} {files.exists("kept/a")} {files.is_folder("kept/a/b/")} {files.is_file("kept/a/b/one.txt")}")
+    files.rename("kept/a/b/one.txt", to: "kept/two.txt") else console.print(error.message)
+    console.print("{files.list("kept") else []} {files.list("kept/a/b/") else ["?"]}")
+    files.remove_folder("kept/a/b") else console.print(error.message)
+    files.remove("kept/two.txt") else console.print(error.message)
+    console.print("{files.list("kept/") else []}")
+    files.write("note.txt", contents: "the scope names the file itself") else console.print(error.message)
+    console.print(files.read("note.txt") else error.message.copy())
+    console.print(files.read("linked/inside.txt") else error.message.copy())
+    console.print(shown("linked/again/inside.txt"))
+    console.print(files.read("kept/missing/") else error.message.copy())
+    files.write("kept/a/", contents: "not a file") else console.print(error.message)
+    files.write("kept/none/new.txt", contents: "no folder") else console.print(error.message)
+    atomically
+        files.write("linked/inside.txt", contents: "changed in a block") else console.print(error.message)
+        files.append("linked/new.txt", contents: "new in a block") else console.print(error.message)
+        console.print(files.read("linked/inside.txt") else error.message.copy())
+    end
+    console.print(files.read("linked/../other.txt") else error.message.copy())
+end
+--- folder real
+--- file real/inside.txt
+through a link
+--- link linked real
+--- link real/again .
+--- run
+--- prints
+ONE t
+5 true true true
+["a", "two.txt"] []
+["a"]
+the scope names the file itself
+through a link
+
+through a link
+
+Cannot read kept/missing/: No such file or directory
+Cannot write kept/a/: Is a directory
+Cannot write kept/none/new.txt: No such file or directory
+changed in a block
+Cannot read linked/../other.txt: it is outside `files under "kept/", "linked/", "note.txt/"`, which is all this function may use
+--- has real/inside.txt
+changed in a block
+--- has real/new.txt
+new in a block
+=== security: random bytes for secrets come from the system
+--- file main.primer
+module main
+
+import primer.console
+import primer.random
+
+function main()
+    uses console, random
+    const key = random.secure_bytes(32)
+    const other = random.secure_bytes(32)
+    console.print("{key.length()} {other.length()} {key == other} {random.secure_bytes(0).length()}")
+    const many = random.secure_bytes(100000)
+    var seen: Map<Integer, Boolean> = [:]
+    for byte in many
+        seen.set(byte.to_integer(), value: true)
+    end
+    console.print("{many.length()} bytes with {seen.length()} different values")
+    console.print("{random.secure_bytes(0 - 1).length()}")
+end
+--- run
+--- prints
+32 32 false 0
+100000 bytes with 256 different values
+--- stops 17
+random.secure_bytes needs `count` (-1) to be 0 or more.
+=== security: random bytes are replayed from a recording, which is for its owner alone
+--- file main.primer
+module main
+
+import primer.console
+import primer.random
+
+function main()
+    uses console, random
+    console.print("{random.secure_bytes(8)} {random.integer(1, to: 1000000)}")
+end
+--- file again.sh
+# A recording that is there already, and that others can read.
+printf 'old\n' > run.trace
+chmod 644 run.trace
+--- start /bin/sh again.sh
+--- primer run --record run.trace main.primer
+--- prints
+${bytes} ${number}
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+${bytes} ${number}
+--- says
+The replay did what was recorded.
+--- file look.sh
+ls -l run.trace | cut -c1-10
+--- start /bin/sh look.sh
+--- prints
+-rw-------
+=== security: a wrong argument for random.secure_bytes is a problem
+--- file main.primer
+module main
+
+import primer.random
+
+function main()
+    uses random
+    const key: Text = random.secure_bytes("many")
+    const other = random.secure_bytes()
+end
+--- check
+--- problems
+main.primer:7:30 `key` is declared as Text, but this value is Bytes.
+main.primer:7:43 `random.secure_bytes` expects Integer for `count`, but this is Text.
+main.primer:8:26 `random.secure_bytes` takes 1 argument(s), but 0 given.
+=== security: a started program that writes without end is stopped
+--- file main.primer
+module main
+
+import primer.console
+import primer.process
+
+function said(script: Text) returns Text
+    uses process
+    const done = process.run("/bin/sh", arguments: ["-c", script.copy()]) else return error.message.copy()
+    return "{done.output.length()} bytes, and {done.errors.length()} as errors"
+end
+
+function main()
+    uses console, process
+    console.print(said("echo 123456789; echo 123456789 >&2"))
+    console.print(said("echo 1234567890"))
+    console.print(said("echo 1234567890 >&2"))
+    console.print(said("yes"))
+end
+--- run
+--- set
+PRIMER_PROCESS_OUTPUT=10
+--- prints
+10 bytes, and 10 as errors
+/bin/sh wrote more than 10 bytes, which is the most that is kept (the variable PRIMER_PROCESS_OUTPUT sets how many)
+/bin/sh wrote more than 10 bytes as errors, which is the most that is kept (the variable PRIMER_PROCESS_OUTPUT sets how many)
+/bin/sh wrote more than 10 bytes, which is the most that is kept (the variable PRIMER_PROCESS_OUTPUT sets how many)
+=== security: a range with more numbers than fit stops the program before anything is written
+--- file main.primer
+module main
+import primer.console
+function main()
+ uses console
+ const most = 2305843009213693952
+ const numbers = range(0, to: most)
+ console.print("{numbers.length()}")
+end
+--- run
+--- stops 6
+range(0, to: 2305843009213693952) has more numbers than any machine has room for.
+=== security: a range from one end of Integer to the other is counted without going wrong
+--- file main.primer
+module main
+import primer.console
+function main()
+ uses console
+ const most = 9223372036854775807
+ const numbers = range(0 - most, to: most)
+ console.print("{numbers.length()}")
+end
+--- run
+--- stops 6
+range(-9223372036854775807, to: 9223372036854775807) has more numbers than any machine has room for.
+=== security: a channel with room for more values than fit stops the program before anything is sent
+--- file main.primer
+module main
+import primer.console
+function main()
+ uses console
+ const most = 2305843009213693952
+ const numbers = Channel<Integer>(capacity: most)
+ numbers.send(1)
+ console.print("sent")
+end
+--- run
+--- stops 6
+A channel cannot have a capacity of 2305843009213693952: no machine has room for that many values.
+=== security: a slice of a list whose end does not fit in an Integer is outside the list
+--- file main.primer
+module main
+import primer.console
+function main()
+ uses console
+ const items = ["a", "b", "c"]
+ const most = 9223372036854775807
+ const some = items.slice(1, length: most)
+ console.print("{some.length()}")
+end
+--- run
+--- stops 7
+slice(1, length: 9223372036854775807) reaches outside a value of length 3.
+=== security: a slice of bytes whose end does not fit in an Integer is outside the bytes
+--- file main.primer
+module main
+import primer.console
+function main()
+ uses console
+ const items = "abc".to_bytes()
+ const most = 9223372036854775807
+ const some = items.slice(1, length: most)
+ console.print("{some.length()}")
+end
+--- run
+--- stops 7
+slice(1, length: 9223372036854775807) reaches outside a value of length 3.
+=== security: a place in a file that no file reaches is not written to inside a block
+--- file main.primer
+module main
+import primer.console
+import primer.files
+function main()
+ uses console
+ uses files
+ const far = 9223372036854775807
+ atomically
+  files.write_bytes("a", contents: [1, 2]) else return
+  files.write_part("a", at: far, contents: [7]) else return
+ end
+ console.print("written")
+end
+--- run
+--- stops 0
+Out of memory.
+=== security: ranges that fit are as they were
+--- file main.primer
+module main
+import primer.console
+function main()
+ uses console
+ console.print("{range(-2, to: 2)} {range(3, to: 3)} {range(3, to: 2)} {range(9223372036854775806, to: 9223372036854775807)}")
+ const queue = Channel<Integer>(capacity: 0)
+ const other = Channel<Integer>(capacity: 3)
+ other.send(4)
+ console.print("{other.receive() else 0}")
+ console.print("{[1, 2, 3].slice(3, length: 0)} {[1, 2, 3].slice(1, length: 2)}")
+end
+--- run
+--- prints
+[-2, -1, 0, 1, 2] [3] [] [9223372036854775806, 9223372036854775807]
+4
+[] [2, 3]
+=== security: a map of many keys from outside is as it was, whatever the hash
+--- file main.primer
+module main
+import primer.console
+import primer.json
+record Place implements Hashable
+    x: Integer
+    name: Text
+end
+function main()
+    uses console
+    var written = "\{"
+    for number in range(1, to: 3000)
+        written = written + "\"key{number}\": {number},"
+    end
+    written = written + "\"last\": 0\}"
+    const value = json.parse(written) else return
+    const fields = value.fields()
+    console.print("{fields.length()} {fields.keys()[0]} {fields.keys()[2999]} {fields.keys()[3000]}")
+    var places: Map<Place, Integer> = [:]
+    var numbers: Set<Integer> = []
+    for number in range(1, to: 3000)
+        places.set(Place(x: number % 7, name: "p{number % 100}"), value: number)
+        numbers.add(number * 4096)
+    end
+    console.print("{places.length()} {places.get(Place(x: 3, name: "p3")) else 0} {numbers.length()} {numbers.contains(8192)}")
+end
+--- run
+--- prints
+3001 key1 key3000 last
+700 2803 3000 true
+=== security: packages are put in the folder of the program, and no link leads them elsewhere
+# A folder that someone else made can have a link where `primer get` keeps its own: before, everything
+# in the folder the link led to was removed, and `primer.lock` was written where its link led.
+--- file tool/primer.toml
+name = "tool"
+version = "1.0.0"
+--- file tool/m.primer
+module m
+
+public function one() returns Integer
+    return 1
+end
+--- file primer.toml
+shelf = "shelf"
+
+[dependencies]
+tool = "1.0.0"
+--- file outside/precious/a.txt
+kept
+--- file outside/precious/deep/b.txt
+kept too
+--- file links.sh
+P="$1/primer"
+(cd tool && "$P" publish --to ../shelf > /dev/null)
+ln -s outside/precious packages
+"$P" get --yes 2>&1; echo "status $?"
+rm packages
+ln -s outside/precious packages.new
+"$P" get --yes 2>&1 | cut -c1-29; rm packages.new
+ln -s outside/new.lock primer.lock
+"$P" get --yes 2>&1 | cut -c1-29; rm primer.lock
+ls outside
+"$P" get --yes 2>&1
+ln -s ../../outside/precious packages/tool/sneaky
+"$P" get --yes 2>&1
+ls packages/tool
+cat outside/precious/a.txt outside/precious/deep/b.txt
+--- start /bin/sh links.sh $PRIMER
+--- prints
+`packages` is a link here. `primer` reads and writes `primer.toml`, `primer.lock` and the folder `packages` in the folder of the program itself, and follows no link to another place. Remove the link.
+status 1
+`packages.new` is a link here
+`primer.lock` is a link here.
+precious
+tool 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+The packages are in the folder `packages`: tool.
+The packages are in the folder `packages`: tool.
+m.primer
+primer.toml
+kept
+kept too
+=== security: a shelf cannot raise a package that is in primer.lock by what it says of another version
+# The program asks for aa 1.0.0 and bb 1.0.0, and aa 1.0.0 needs bb 1.1.0, so bb 1.0.0 is never fetched
+# and nothing checks what the shelf says it needs. Before, a shelf that said "bb 1.0.0 needs aa 1.9.0"
+# had aa 1.9.0, which reads files, put in the place of aa 1.0.0, with `--yes` without a question.
+--- file raise.sh
+P="$1/primer"
+mkdir -p a b app
+printf 'name = "bb"\nversion = "1.0.0"\n' > b/primer.toml
+printf 'module m\n\nfunction two() returns Integer\n    return 2\nend\n' > b/m.primer
+(cd b && "$P" publish --to ../shelf > /dev/null)
+printf 'name = "bb"\nversion = "1.1.0"\n' > b/primer.toml
+(cd b && "$P" publish --to ../shelf > /dev/null)
+printf 'name = "aa"\nversion = "1.0.0"\n\n[dependencies]\nbb = "1.1.0"\n' > a/primer.toml
+printf 'module m\n\nfunction one() returns Integer\n    return 1\nend\n' > a/m.primer
+(cd a && "$P" get --shelf ../shelf --yes > /dev/null && "$P" publish --to ../shelf > /dev/null)
+printf 'name = "aa"\nversion = "1.9.0"\n\n[dependencies]\nbb = "1.1.0"\n' > a/primer.toml
+printf 'module m\n\nimport primer.files\n\nfunction one() returns Integer\n    uses files\n    return files.size("/etc/passwd") else 1\nend\n' > a/m.primer
+(cd a && "$P" publish --to ../shelf > /dev/null)
+printf 'shelf = "../shelf"\n\n[dependencies]\naa = "1.0.0"\nbb = "1.0.0"\n' > app/primer.toml
+cd app
+"$P" get --yes
+cp ../shelf/bb/index.json ../index.true
+awk 'BEGIN { first = 1 } /"dependencies": \{\}/ && first { sub(/\{\}/, "{\"aa\": \"1.9.0\"}"); first = 0 } { print }' ../shelf/bb/index.json > index.new && mv index.new ../shelf/bb/index.json
+"$P" get --yes
+echo "status $?"
+grep version primer.lock
+# A program whose primer.toml changed is settled anew. Then what the index says of bb 1.0.0 has a say,
+# though bb 1.0.0 is not taken, so it is checked against the archive of bb 1.0.0 (the fourth review).
+printf 'shelf = "../shelf"\n\n[dependencies]\naa = "1.9.0"\nbb = "1.0.0"\n' > primer.toml
+echo no | "$P" get 2>&1
+# With the index as it was, the program is asked about what is new to it.
+cp ../index.true ../shelf/bb/index.json
+echo no | "$P" get 2>&1
+exit 0
+--- start /bin/sh raise.sh $PRIMER
+--- prints
+aa 1.0.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+bb 1.1.0, signed with the key e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855, uses nothing outside the program: it only computes.
+The packages are in the folder `packages`: aa, bb.
+The packages are in the folder `packages`: aa, bb.
+status 0
+version = "1.0.0"
+version = "1.1.0"
+The shelf says that bb 1.0.0 needs other packages than the package itself says. What a published version needs does not change, so the index of the shelf was changed. Nothing was changed.
+aa 1.9.0, in place of 1.0.0, can use:
+    files    <- more than before
+Write `yes` to take this into the program:
+Nothing was changed.
+=== security: a package is published from its own files, not from what a link leads to
+--- file primer.toml
+name = "tool"
+version = "1.0.0"
+--- file m.primer
+module m
+
+function one() returns Integer
+    return 1
+end
+--- file elsewhere/secret.txt
+not for the shelf
+--- link README.md elsewhere/secret.txt
+--- primer publish --to shelf
+--- says
+`README.md` is a link, so the package was not published: what a link leads to may be a file from outside the package. Put the file itself here.
+--- status 1
+--- gone shelf
+=== security: a scope cannot have a character in it that changes what a terminal shows
+# With the characters that wipe a line and move up, a package's report read "uses nothing outside the
+# program" on the screen while the package used files, the network and other programs.
+--- file wipe.sh
+printf 'module main\n\nimport primer.process\n\nfunction main()\n    uses process running "git\033[2K\033[1A"\n    const ran = process.run("git", arguments: []) else return\nend\n' > main.primer
+"$1/primer" check main.primer 2>&1
+printf 'module main\n\nimport primer.files\n\nfunction main()\n    uses files under "data/\302\233K"\n    const there = files.exists("data/a")\nend\n' > other.primer
+"$1/primer" check other.primer 2>&1 | head -2 | cut -c1-60
+--- start /bin/sh wipe.sh $PRIMER
+--- prints
+main.primer:6:26: error: A scope is written with characters that can be seen. This one has a control character in it, which could change what a terminal shows of a permissions report.
+        uses process running "git\x1B[2K\x1B[1A"
+                             ^
+
+1 error(s). The program was not run.
+other.primer:6:22: error: A scope is written with characters
+        uses files under "data/\x9BK"
+=== security: what the command says of a file shows a control character as its number
+--- file names.sh
+name=$(printf 'od\033[2Kd.primer')
+printf 'module main\n\nfunction main()\n    const a = \033[2Kb\nend\n' > "$name"
+"$1/primer" check "$name" 2>&1
+exit 0
+--- start /bin/sh names.sh $PRIMER
+--- prints
+od\x1B[2Kd.primer:4:15: error: Unexpected character `\x1B`.
+        const a = \x1B[2Kb
+                  ^
+
+1 error(s). The program was not run.
+=== security: an index of a package that is longer than any real one is not read
+--- file primer.toml
+shelf = "shelf"
+--- file long.sh
+mkdir -p shelf/big
+{ printf '{"name": "big", "versions": {}'; head -c 17000000 /dev/zero | tr '\0' ' '; printf '}\n'; } > shelf/big/index.json
+"$1/primer" add big 2>&1
+echo "status $?"
+--- start /bin/sh long.sh $PRIMER
+--- prints
+What the shelf says about the package `big` is 17000032 bytes long, and at most 16777216 are read.
+status 1
+=== security: a store is one program's at a time, is read as it was written, and is replaced safely
+# Before: two programs could have one file open, and one of them read bytes that were never stored for
+# its key. `compact` wrote through a link that someone had put at `NAME.new`, and the new file could be
+# read by everyone. A last change with one byte wrong was dropped without a word.
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+import primer.files
+import primer.process
+import primer.store
+
+function second(path: Text)
+    uses console, files
+    const notes = store.open(path) else
+        console.print("second: {error.message}")
+        return
+    end
+    console.print("second: opened, {notes.count()} keys, {notes.cut_off()} bytes cut off")
+end
+
+function stale(path: Text)
+    uses console, files
+    var mine = store.open(path) else return
+    mine.put("owner", value: "alice") else return
+    mine.put("balance", value: "100") else return
+    var other = store.open(path) else return
+    other.put("owner", value: "mallory") else return
+    other.put("balance", value: "999") else return
+    other.compact() else return
+    const owner = mine.get("owner") else
+        console.print("stale: {error.message}")
+        return
+    end
+    console.print("stale: read {(move owner) else "nothing"}")
+end
+
+function main()
+    uses console, environment, files, process
+    const arguments = environment.arguments()
+    const path = arguments[1].copy()
+    if arguments[0] == "second"
+        second(path)
+        return
+    else if arguments[0] == "stale"
+        stale(path)
+        return
+    else if arguments[0] == "compact"
+        var notes = store.open(path) else return
+        notes.put("a", value: "1") else return
+        notes.put("a", value: "2") else return
+        notes.compact() else
+            console.print("compact: {error.message}")
+            return
+        end
+        console.print("compacted, {notes.wasted()} wasted")
+        return
+    end
+    var notes = store.open(path) else
+        console.print("first: {error.message}")
+        return
+    end
+    notes.put("a", value: "1") else return
+    const ran = process.run(arguments[2], arguments: ["second", path.copy()]) else return
+    console.write(ran.output.to_text() else "")
+    notes.compact() else return
+    const again = process.run(arguments[2], arguments: ["second", path.copy()]) else return
+    console.write(again.output.to_text() else "")
+    notes.close()
+    const after = process.run(arguments[2], arguments: ["second", path.copy()]) else return
+    console.write(after.output.to_text() else "")
+end
+--- file try.sh
+"$1/primer" build main.primer -o prog > /dev/null || exit 1
+./prog first notes.store ./prog
+ls -l notes.store | cut -c1-10
+./prog stale two.store
+./prog second c.store > /dev/null
+chmod 640 c.store
+echo victim > victim.txt
+ln -s victim.txt c.store.new
+./prog compact c.store
+cat victim.txt
+ls -l c.store | cut -c1-10
+ls -a | grep -c 'primer-'
+# One byte of the last change is changed: the store cannot tell that from a change that a crash cut short.
+./prog compact d.store > /dev/null
+./prog second d.store
+printf x | dd of=d.store bs=1 seek=36 conv=notrunc 2> /dev/null
+./prog second d.store
+./prog second d.store
+mkfifo pipe.store
+./prog second pipe.store
+./prog second .
+--- start /bin/sh try.sh $PRIMER
+--- prints
+second: Cannot open notes.store: another program has it
+second: Cannot open notes.store: another program has it
+second: opened, 1 keys, 0 bytes cut off
+-rw-------
+stale: Cannot read `owner` from two.store: the file is not as this store left it. Open it again.
+compacted, 0 wasted
+victim
+-rw-r-----
+0
+second: opened, 1 keys, 0 bytes cut off
+second: opened, 0 keys, 23 bytes cut off
+second: opened, 0 keys, 0 bytes cut off
+second: Cannot open pipe.store: it is not a file
+second: Cannot open .: Is a directory
+=== security: a replay is built without C code, and its program has to be a file
+# A recording is a file from someone, and its first line names the program. Before, `primer replay`
+# built whatever that line named with its C code, which can do things before `main` begins.
+--- file main.primer
+module main
+
+import primer.console
+import util
+
+function main()
+    uses console
+    uses foreign "c"
+    console.print("{util.quiet()}")
+end
+--- file util.primer
+module util
+
+public foreign function quiet() returns Integer
+    uses foreign "c"
+--- file util.c
+#include <stdint.h>
+#include <stdio.h>
+int64_t quiet(void) { return 7; }
+__attribute__((constructor)) static void first(void) { FILE *made = fopen("written-by-c.txt", "w"); if (made != NULL) fclose(made); }
+--- file again.sh
+P="$1/primer"
+"$P" run --record it.trace main.primer 2> /dev/null
+ls written-by-c.txt
+rm written-by-c.txt
+"$P" replay it.trace 2> /dev/null
+ls written-by-c.txt 2> /dev/null || echo "the C code was not part of the replay"
+printf '{"primer": "0.1", "trace": 1, "program": "/dev/zero", "arguments": [], "sources": {}}\n{"end": "returned"}\n' > zero.trace
+"$P" replay zero.trace 2>&1
+exit 0
+--- start /bin/sh again.sh $PRIMER
+--- prints
+7
+written-by-c.txt
+7
+the C code was not part of the replay
+The recording is of /dev/zero, which is not a file. Name the program's main file: primer replay zero.trace FILE
+=== security: a number in a recording has to fit the type it is read as
+--- file main.primer
+module main
+
+import primer.console
+
+foreign function abs(value: Int32) returns Int32
+    uses foreign "c"
+
+function main()
+    uses console
+    uses foreign "c"
+    const small = abs(-5)
+    console.print("{small + small}")
+end
+--- file big.sh
+P="$1/primer"
+"$P" run --record it.trace main.primer 2> /dev/null
+sed 's/"result": *5/"result": 9223372036854775807/' it.trace > big.trace
+grep -c 9223372036854775807 big.trace
+"$P" replay big.trace main.primer 2>&1
+echo "status $?"
+--- start /bin/sh big.sh $PRIMER
+--- prints
+10
+1
+This file is not a recording made with `primer run --record`.
+status 1
+=== security: a path with a zero byte in it names no file
+# The system reads a path up to its first zero byte, so `notes.primer` + zero + `.md` was written as
+# `notes.primer`.
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function tried(path: Text) returns Text
+    uses files
+    files.write(path, contents: "x") else return error.message.copy()
+    return "written"
+end
+
+function main()
+    uses console, files
+    const odd: Bytes = [110, 111, 116, 101, 115, 0, 46, 109, 100]
+    const path = odd.to_text() else return
+    console.print(tried(path))
+    console.print("{files.exists(path)} {files.exists("notes")}")
+end
+--- run
+--- prints
+Cannot write notes: the path goes on after a zero byte, which no name of a file can have
+false false
+=== security: a server whose callers have every descriptor it may open goes on, and answers them all
+# Each task that waits for the network had a pipe of its own to be woken through, and a program that
+# could not get one stopped: "Cannot wait for the network: Too many open files". A few hundred callers
+# who said nothing ended a server. Now a task that gets nothing to be woken through looks every few
+# milliseconds whether it was stopped, and a caller that cannot be taken yet is a failure of `accept`.
+--- link callers.primer $PRIMER/tests/programs/callers.primer
+--- file server.primer
+module server
+
+import primer.clock
+import primer.console
+import primer.environment
+import primer.network
+
+// Waits for what one caller says, and answers it.
+function answer(move connection: network.Connection) returns Text
+    const heard = connection.read() else return "nothing read: {error.message}"
+    const bytes = move heard else return "closed"
+    connection.write("heard".to_bytes()) else return "not written: {error.message}"
+    return bytes.to_text() else "not text"
+end
+
+function main()
+    uses clock, console, environment
+    uses network to "localhost"
+    const port = (environment.arguments().at(0) else "0").to_integer() else 0
+    const listener = network.listen("localhost", port: port) else
+        console.print(error.message)
+        return
+    end
+    var heard: List<Text> = []
+    var taken = 0
+    together
+        while taken < 20
+            const one = listener.accept() else
+                // No descriptor is left for this caller. It waits until another one has been answered.
+                clock.sleep(0.05)
+                continue
+            end
+            taken = taken + 1
+            start answer(move one)
+        end
+    end into heard
+    console.print("{heard.length()} callers, the first said {heard[0]} and the last {heard[19]}")
+end
+--- file main.primer
+module main
+
+import callers
+import primer.clock
+import primer.console
+import primer.network
+import primer.process
+
+// Connects, says nothing for a while, and then asks.
+function call(port: Integer) returns Text
+    uses clock, network
+    const connection = callers.connect(port) else return "no connection: {error.message}"
+    clock.sleep(0.5)
+    connection.write("hello".to_bytes()) else return "not written: {error.message}"
+    return callers.text_of(callers.read_all(connection))
+end
+
+function calls(port: Integer) returns Text
+    uses clock, network
+    var answers: List<Text> = []
+    together
+        for number in range(1, to: 20)
+            start call(port)
+        end
+    end into answers
+    var heard = 0
+    for answer in answers
+        if answer == "heard"
+            heard = heard + 1
+        end
+    end
+    return "{heard} of {answers.length()} callers were answered"
+end
+
+function main()
+    uses clock, console, network, process
+    const port = callers.free_port()
+    var said: List<Text> = []
+    together
+        // The server may have 26 descriptors: 3 it begins with, 1 to listen, 20 callers, and 2 more.
+        start callers.serve("/bin/sh", arguments: ["-c", "ulimit -n 26; exec ./server {port}"])
+        start calls(port)
+    end into said
+    console.print(said[1])
+    console.print(said[0])
+end
+--- file few.sh
+"$1/primer" build server.primer -o server > /dev/null || exit 1
+"$1/primer" run main.primer
+--- start /bin/sh few.sh $PRIMER
+--- prints
+20 of 20 callers were answered
+20 callers, the first said hello and the last hello
+The server ended with status 0.
+=== security: an `atomically` block that cannot put a file in place leaves nothing behind for a program that goes on
+# The stop that says so can be taken by a `stopped` clause. Before, the block stayed open after it: the
+# file it could not put in place was left under its other name until the program ended.
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+// Writes two files in one block. Before the block ends, the place of the second one is taken by a
+// folder that is not empty, so the block cannot put it in place.
+function writes(written: Channel<Integer>, spoiled: Channel<Integer>) returns Text
+    uses files
+    atomically
+        files.write("at/first.txt", contents: "first") else return "no first"
+        files.write("at/second", contents: "second") else return "no second"
+        written.send(1)
+        const go = spoiled.receive() else 0
+    end
+    return "written"
+end
+
+function spoils(written: Channel<Integer>, spoiled: Channel<Integer>) returns Text
+    uses files
+    const go = written.receive() else 0
+    files.make_folder("at/second") else return "no folder"
+    files.write("at/second/inside.txt", contents: "x") else return "no file"
+    spoiled.send(1)
+    return "spoiled"
+end
+
+function main()
+    uses console, files
+    files.make_folder("at") else return
+    const written = Channel<Integer>(capacity: 1)
+    const spoiled = Channel<Integer>(capacity: 1)
+    var said: List<Text> = []
+    together
+        start writes(written, spoiled: spoiled)
+        start spoils(written, spoiled: spoiled)
+    end into said stopped
+        console.print("stopped: {error.message}")
+        const names = files.list("at") else []
+        console.print("in the folder: {names}")
+        atomically
+            files.write("at/later.txt", contents: "later") else return
+        end
+        console.print("later.txt: {files.read("at/later.txt") else "missing"}")
+        return
+    end
+    console.print("{said}")
+end
+--- run
+--- prints
+stopped: An `atomically` block could not put at/second in place: Is a directory. Already in place: at/first.txt.
+in the folder: ["first.txt", "second"]
+later.txt: later
+=== security: `primer format` and `primer doc` follow no link out of the folder they are given
+# A folder that someone else made can have a link to a folder outside it, or to itself. Before, the
+# files there were written anew by `primer format .`, and a link to `.` was followed without end.
+--- file proj/a.primer
+module a
+
+function one() returns Integer
+        return 1
+end
+--- file outside/far.primer
+module far
+
+function two() returns Integer
+        return 2
+end
+--- link proj/away ../outside
+--- link proj/sub/again .
+--- link proj/sub/far.primer ../../outside/far.primer
+--- file links.sh
+cd proj
+"$1/primer" format .
+sed -n 4p ../outside/far.primer
+"$1/primer" doc . | grep "^# Module"
+--- start /bin/sh links.sh $PRIMER
+--- prints
+Formatted a.primer
+        return 2
+# Module `a`
+=== security: what is not a file is not read as a program
+--- primer check /dev/null
+--- problems
+/dev/null:0:0 Cannot open this file: it is not a file.
+=== security: a module of a package is a file of the package, not a link
+--- file main.primer
+module main
+
+import tool.m
+
+function main()
+    const one = m.one()
+end
+--- file elsewhere/m.primer
+module m
+
+function one() returns Integer
+    return 1 +
+end
+--- link packages/tool/m.primer ../../elsewhere/m.primer
+--- check
+--- problems
+packages/tool/m.primer:0:0 This file is a link. A module of a package is a file of the package itself, and no link is followed to read one.
+=== security: a type cannot grow until the checker has no memory left
+# Each line makes a type twice as large as the one before. Thirty such lines took all the memory of
+# `primer check` and of the language server.
+--- file main.primer
+module main
+
+record Pair<A, B>
+    a: A
+    b: B
+end
+
+function main()
+    const p0 = Pair(a: 1, b: 1)
+    const p1 = Pair(a: p0.copy(), b: p0.copy())
+    const p2 = Pair(a: p1.copy(), b: p1.copy())
+    const p3 = Pair(a: p2.copy(), b: p2.copy())
+    const p4 = Pair(a: p3.copy(), b: p3.copy())
+    const p5 = Pair(a: p4.copy(), b: p4.copy())
+    const p6 = Pair(a: p5.copy(), b: p5.copy())
+    const p7 = Pair(a: p6.copy(), b: p6.copy())
+    const p8 = Pair(a: p7.copy(), b: p7.copy())
+    const p9 = Pair(a: p8.copy(), b: p8.copy())
+end
+--- check
+--- problems
+main.primer:17:16 The type of this value is made of more than 1000 types inside one another, and Primer keeps no type that large. Give a part of it a type of its own: a record with the fields this value has.
+=== security: a record that holds itself with a larger type each time cannot be built, and says so
+# The checker sees `A<T>` once. The copies that are written for a program went on without end.
+--- file main.primer
+module main
+
+record A<T>
+    inner: A<List<T>>?
+    value: T
+end
+
+function main()
+    const a = A<Integer>(inner: nothing, value: 1)
+end
+--- run
+--- says
+main.primer:9: error: `main.A` is used here with a type that is made of more than 1000 types inside one another. A record or a function with type parameters that uses itself with a larger type each time has no end, so the program cannot be built.
+
+1 error(s). The program was not run.
+--- status 1
+=== security: a name is made of letters, and of no character that cannot be seen
+--- file names.sh
+# A name with letters of other writing, then one with a character of no width in it, one with a space
+# that does not break, and one with a picture.
+printf 'module main\n\nimport primer.console\n\nfunction main()\n    uses console\n    const \305\274\303\263\305\202w = 1\n    const \350\252\236 = 2\n    console.print("{\305\274\303\263\305\202w + \350\252\236}")\nend\n' > good.primer
+"$1/primer" run good.primer
+for odd in '\342\200\213' '\302\240' '\360\237\230\200'; do
+    printf "module main\n\nfunction main()\n    const a${odd}b = 1\nend\n" > odd.primer
+    "$1/primer" check odd.primer 2>&1 | head -1 | sed 's/`.*`/`?`/'
+done
+exit 0
+--- start /bin/sh names.sh $PRIMER
+--- prints
+3
+odd.primer:4:12: error: Unexpected character `?`, and this is none of them.
+odd.primer:4:12: error: Unexpected character `?`, and this is none of them.
+odd.primer:4:12: error: Unexpected character `?`, and this is none of them.
+=== security: no file of a program has a character that turns the direction of the text around
+# With such characters a comment can be shown as code and code as a comment, in an editor and in a
+# review on the web. They are refused wherever they are: in code, in a comment, in a text.
+--- file turned.sh
+printf 'module main\n\nfunction main()\n    const admin = false\n    // check \342\200\256 \342\201\246 if admin\342\201\251 \342\201\246\n    const a = 1\nend\n' > comment.primer
+"$1/primer" check comment.primer 2>&1 | head -1
+printf 'module main\n\nfunction main()\n    const a = "user\342\201\246 admin"\nend\n' > text.primer
+"$1/primer" check text.primer 2>&1 | head -1
+exit 0
+--- start /bin/sh turned.sh $PRIMER
+--- prints
+comment.primer:5:14: error: This line has a character that turns the direction of the text around (U+202E). An editor may show such a line differently from what is written, so a file of a program cannot have one. A text that needs it is built from its bytes.
+text.primer:4:20: error: This line has a character that turns the direction of the text around (U+2066). An editor may show such a line differently from what is written, so a file of a program cannot have one. A text that needs it is built from its bytes.
+=== security: a program of brackets alone is refused, and ends no tool
+# The checker follows a program as deep as it goes. A file of a hundred thousand brackets ended
+# `primer check` and the language server with "There is no room left to call".
+--- file deep.sh
+P="$1/primer"
+many() { head -c "$2" /dev/zero | tr '\0' "$1"; }
+{ printf 'module main\n\nfunction main()\n    const a = '; many '(' 100000; printf 1; many ')' 100000; printf '\nend\n'; } > brackets.primer
+"$P" check brackets.primer 2>&1 | head -1
+{ printf 'module main\n\nfunction main()\n    const a = '; many '-' 100000; printf '1\nend\n'; } > signs.primer
+"$P" check signs.primer 2>&1 | head -1
+{ printf 'module main\n\nfunction main()\n    var a: '; for i in $(seq 300); do printf 'List<'; done; printf Integer; many '>' 300; printf ' = []\nend\n'; } > types.primer
+"$P" check types.primer 2>&1 | head -1
+{ printf 'module main\n\nfunction main()\n    const a = '; many '(' 200; printf 1; many ')' 200; printf '\nend\n'; } > fine.primer
+"$P" check fine.primer 2>&1 | head -1
+exit 0
+--- start /bin/sh deep.sh $PRIMER
+--- prints
+brackets.primer:4:264: error: This is too deep for Primer to read: more than 250 brackets, blocks or types inside one another, or more than 2500 operators one after another. Give a part of it a name of its own.
+signs.primer:4:2495: error: This is too deep for Primer to read: more than 250 brackets, blocks or types inside one another, or more than 2500 operators one after another. Give a part of it a name of its own.
+types.primer:4:1257: error: This is too deep for Primer to read: more than 250 brackets, blocks or types inside one another, or more than 2500 operators one after another. Give a part of it a name of its own.
+fine.primer: no errors.
+=== security: of a very long line, a problem shows the part around its place
+--- file long.sh
+{ printf 'module main\n\nfunction main()\n    const a = ['; for i in $(seq 2000); do printf '1, '; done; printf '$]\nend\n'; } > long.primer
+"$1/primer" check long.primer 2>&1 | head -3
+exit 0
+--- start /bin/sh long.sh $PRIMER
+--- prints
+long.primer:4:6016: error: Unexpected character `$`.
+    ..., 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, $]
+                                                                                                                                                                     ^
+=== security: a comment is words on its page, whatever it is written like
+# `primer doc` writes Markdown, and a page of a package is read in a browser. A comment could put a
+# link that runs a script there, a tag, a heading, and a block of code that never ends.
+--- file m.primer
+module m
+
+// Adds.
+// ```
+// </code></pre><script>alert(document.cookie)</script>
+// [click](javascript:alert(1))
+// # A heading of its own
+// \`<b>` and an open ` here
+//     add(1, b: 2)  // a sample, with ``` in it
+public function add(a: Integer, b: Integer) returns Integer
+    example add(1, b: 2) == 3
+    return a + b
+end
+--- primer doc m.primer
+--- prints
+# Module `m`
+
+Its functions use no effects.
+
+Functions: `add`
+
+## Functions
+
+### `add`
+
+```
+function add(a: Integer, b: Integer) returns Integer
+```
+
+Adds.
+\`\`\`
+\</code>\</pre>\<script>alert(document.cookie)\</script>
+\[click](javascript:alert(1))
+\# A heading of its own
+\\`<b>` and an open \` here
+
+````
+add(1, b: 2)  // a sample, with ``` in it
+````
+
+Examples:
+
+```
+add(1, b: 2) == 3
+```
+=== security: a folder that becomes a link after the check is not followed to read
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function main()
+    uses console
+    uses files under "inside/"
+    console.print(files.read("inside/data/note.txt") else error.message.copy())
+    console.print(files.read("inside/data/note.txt") else error.message.copy())
+end
+--- file hooks.txt
+@after const found = try checked(path, action: action, scope: scope)
+hook_folder_moved()
+@functions
+
+// Someone else, between the check of a path and its use: the folder becomes a link to one outside. Again
+// at each later check, which then changes nothing.
+function hook_folder_moved()
+    const moved = hook_rename("inside/data", to: "inside/moved")
+    const link_made = hook_symlink("../outside", at: "inside/data")
+end
+--- folder inside
+--- folder inside/data
+--- file inside/data/note.txt
+inside
+--- folder outside
+--- file outside/note.txt
+outside
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- start made
+--- prints
+Cannot read inside/data/note.txt: ${why}
+Cannot read inside/data/note.txt: it is outside `files under "inside/"`, which is all this function may use
+=== security: a file that becomes a link after the check is not followed to read
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function main()
+    uses console
+    uses files under "inside/"
+    console.print(files.read("inside/note.txt") else error.message.copy())
+    console.print("{files.exists("inside/note.txt")} {files.is_file("inside/note.txt")}")
+end
+--- file hooks.txt
+@after const found = try checked(path, action: action, scope: scope)
+hook_file_linked()
+@functions
+
+// Someone else, between the check of a path and its use: the file becomes a link to one outside.
+function hook_file_linked()
+    const removed = hook_unlink("inside/note.txt")
+    const link_made = hook_symlink("../outside/note.txt", at: "inside/note.txt")
+end
+--- folder inside
+--- file inside/note.txt
+inside
+--- folder outside
+--- file outside/note.txt
+outside
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- start made
+--- prints
+Cannot read inside/note.txt: ${why}
+false false
+=== security: a folder that becomes a link after the check is not followed to write
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function main()
+    uses console
+    uses files under "inside/"
+    files.write("inside/data/new.txt", contents: "written") else console.print(error.message)
+    files.append("inside/moved/note.txt", contents: "more") else console.print(error.message)
+    files.append("inside/data/note.txt", contents: "more") else console.print(error.message)
+    files.remove("inside/data/note.txt") else console.print(error.message)
+    files.make_folder("inside/data/deeper") else console.print(error.message)
+end
+--- file hooks.txt
+@after const found = try checked(path, action: action, scope: scope)
+hook_folder_moved()
+@functions
+
+// Someone else, between the check of a path and its use: the folder becomes a link to one outside. Again
+// at each later check, which then changes nothing.
+function hook_folder_moved()
+    const moved = hook_rename("inside/data", to: "inside/moved")
+    const link_made = hook_symlink("../outside", at: "inside/data")
+end
+--- folder inside
+--- folder inside/data
+--- file inside/data/note.txt
+inside
+--- folder outside
+--- file outside/note.txt
+outside
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- start made
+--- prints
+Cannot write inside/data/new.txt: ${why}
+Cannot write inside/data/note.txt: it is outside `files under "inside/"`, which is all this function may use
+Cannot remove inside/data/note.txt: it is outside `files under "inside/"`, which is all this function may use
+Cannot make inside/data/deeper: it is outside `files under "inside/"`, which is all this function may use
+--- leaves outside/note.txt
+outside
+--- gone outside/new.txt
+--- gone outside/deeper
+--- has inside/moved/note.txt
+inside
+more
+=== security: a function that reads for another does not follow such a link either
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function read(path: Text) returns Text
+    uses files
+    return files.read(path) else error.message.copy()
+end
+
+function main()
+    uses console
+    uses files under "inside/"
+    console.print(read("inside/data/note.txt"))
+end
+--- file hooks.txt
+@after const found = try checked(path, action: action, scope: scope)
+hook_folder_moved()
+@functions
+
+// Someone else, between the check of a path and its use: the folder becomes a link to one outside. Again
+// at each later check, which then changes nothing.
+function hook_folder_moved()
+    const moved = hook_rename("inside/data", to: "inside/moved")
+    const link_made = hook_symlink("../outside", at: "inside/data")
+end
+--- folder inside
+--- folder inside/data
+--- file inside/data/note.txt
+inside
+--- folder outside
+--- file outside/note.txt
+outside
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- start made
+--- prints
+Cannot read inside/data/note.txt: ${why}
+=== security: a block does not write through a folder that becomes a link
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function save() returns Text
+    uses files under "inside/"
+    atomically
+        files.write("inside/data/note.txt", contents: "changed") else return error.message.copy()
+    end
+    return "saved"
+end
+
+function main()
+    uses console, files
+    console.print(save())
+end
+--- file hooks.txt
+@after const found = try checked(path, action: action, scope: scope)
+hook_folder_moved()
+@functions
+
+// Someone else, between the check of a path and its use: the folder becomes a link to one outside. Again
+// at each later check, which then changes nothing.
+function hook_folder_moved()
+    const moved = hook_rename("inside/data", to: "inside/moved")
+    const link_made = hook_symlink("../outside", at: "inside/data")
+end
+--- folder inside
+--- folder inside/data
+--- file inside/data/note.txt
+inside
+--- folder outside
+--- file outside/note.txt
+outside
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- start made
+--- prints
+Cannot write inside/data/note.txt: ${why}
+--- leaves outside/note.txt
+outside
+--- leaves inside/moved/note.txt
+inside
+=== security: a block puts a file where it was checked, and not where a link leads by then
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function save() returns Text
+    uses files under "inside/"
+    atomically
+        files.write("inside/data/note.txt", contents: "changed") else return error.message.copy()
+        files.write("inside/data/new.txt", contents: "new") else return error.message.copy()
+    end
+    return "saved"
+end
+
+function main()
+    uses console, files
+    console.print(save())
+end
+--- file hooks.txt
+@before first: kept.folder, second: path_bytes(kept.name), third: place.folder
+hook_folder_moved()
+@functions
+
+// Someone else, after the block has checked where its files go and just before it puts each in place: the
+// folder becomes a link to one outside.
+function hook_folder_moved()
+    const moved = hook_rename("inside/data", to: "inside/moved")
+    const link_made = hook_symlink("../outside", at: "inside/data")
+end
+--- folder inside
+--- folder inside/data
+--- file inside/data/note.txt
+inside
+--- folder outside
+--- file outside/note.txt
+outside
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- start made
+--- says
+The program stopped at line 8: An `atomically` block could not put inside/data/new.txt in place: ${why}. Already in place: inside/data/note.txt.
+--- status 2
+--- leaves outside/note.txt
+outside
+--- gone outside/new.txt
+--- has inside/moved/note.txt
+changed
+--- gone inside/moved/new.txt
+=== security: a name that leads to an address inside is refused, whatever kind of address it is
+--- file main.primer
+module main
+
+import primer.console
+import primer.network
+
+function main()
+    uses console
+    uses network to "api.example.com"
+    const connection = network.connect("api.example.com", port: 9) else
+        console.print(error.message)
+        return
+    end
+    console.print("connected")
+end
+--- file hooks.txt
+@replace addresses_of(host, why: change why)
+addresses_of(hook_leads(host), why: change why)
+@functions
+
+// A resolver in which the name api.example.com leads where LEADS_TO says.
+function hook_leads(host: Text) returns Text
+    uses hardware
+    const leads = hook_variable("LEADS_TO")
+    if host == "api.example.com" and not leads.is_empty()
+        return leads
+    end
+    return host.copy()
+end
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- start made
+--- set
+LEADS_TO=127.0.0.1
+--- prints
+Cannot connect to api.example.com port 9: it leads to 127.0.0.1, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "127.0.0.1" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=127.8.9.10
+--- prints
+Cannot connect to api.example.com port 9: it leads to 127.8.9.10, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "127.8.9.10" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=::1
+--- prints
+Cannot connect to api.example.com port 9: it leads to ::1, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "::1" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=10.1.2.3
+--- prints
+Cannot connect to api.example.com port 9: it leads to 10.1.2.3, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "10.1.2.3" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=172.16.0.1
+--- prints
+Cannot connect to api.example.com port 9: it leads to 172.16.0.1, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "172.16.0.1" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=172.31.255.254
+--- prints
+Cannot connect to api.example.com port 9: it leads to 172.31.255.254, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "172.31.255.254" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=192.168.1.20
+--- prints
+Cannot connect to api.example.com port 9: it leads to 192.168.1.20, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "192.168.1.20" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=169.254.169.254
+--- prints
+Cannot connect to api.example.com port 9: it leads to 169.254.169.254, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "169.254.169.254" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=fe80::1
+--- prints
+Cannot connect to api.example.com port 9: it leads to fe80::1, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "fe80::1" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=fd00::1
+--- prints
+Cannot connect to api.example.com port 9: it leads to fd00::1, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "fd00::1" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=fc00::1
+--- prints
+Cannot connect to api.example.com port 9: it leads to fc00::1, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "fc00::1" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=0.0.0.0
+--- prints
+Cannot connect to api.example.com port 9: it leads to 0.0.0.0, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "0.0.0.0" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=::
+--- prints
+Cannot connect to api.example.com port 9: it leads to ::, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "::" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=::ffff:10.0.0.1
+--- prints
+Cannot connect to api.example.com port 9: it leads to ::ffff:10.0.0.1, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "::ffff:10.0.0.1" to the scope to allow it)
+--- start made
+--- set
+LEADS_TO=::ffff:127.0.0.1
+--- prints
+Cannot connect to api.example.com port 9: it leads to ::ffff:127.0.0.1, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "::ffff:127.0.0.1" to the scope to allow it)
+=== security: an address inside is reached when the scope names it, or when there is no scope
+--- file main.primer
+module main
+
+import primer.console
+import primer.network
+
+function by_name(port: Integer) returns Text
+    uses network to "api.example.com"
+    const connection = network.connect("api.example.com", port: port) else return error.message.copy()
+    return "connected"
+end
+
+function by_address(port: Integer) returns Text
+    uses network to "api.example.com", "127.0.0.1"
+    const connection = network.connect("api.example.com", port: port) else return error.message.copy()
+    return "connected"
+end
+
+function by_localhost(port: Integer) returns Text
+    uses network to "api.example.com", "localhost"
+    const connection = network.connect("api.example.com", port: port) else return error.message.copy()
+    return "connected"
+end
+
+function other_address(port: Integer) returns Text
+    uses network to "api.example.com", "127.0.0.2", "10.0.0.1", "*.example.org"
+    const connection = network.connect("api.example.com", port: port) else return error.message.copy()
+    return "connected"
+end
+
+function open(port: Integer) returns Text
+    uses network
+    const connection = network.connect("api.example.com", port: port) else return error.message.copy()
+    return "connected"
+end
+
+function for_another(port: Integer) returns Text
+    uses network to "api.example.com"
+    return open(port)
+end
+
+function the_address_itself(port: Integer) returns Text
+    uses network to "127.0.0.1"
+    const connection = network.connect("127.0.0.1", port: port) else return error.message.copy()
+    return "connected"
+end
+
+function main()
+    uses console, network
+    const listener = network.listen("127.0.0.1", port: 0) else
+        console.print(error.message)
+        return
+    end
+    const port = listener.port()
+    console.print("by its name alone: {by_name(port).replace(" port {port}", with: "")}")
+    console.print("with the address in the scope: {by_address(port)}")
+    console.print("with localhost in the scope: {by_localhost(port)}")
+    console.print("with other addresses in the scope: {other_address(port).replace(" port {port}", with: "")}")
+    console.print("with no scope: {open(port)}")
+    console.print("with the scope of the caller: {for_another(port).replace(" port {port}", with: "")}")
+    console.print("the address itself: {the_address_itself(port)}")
+end
+--- file hooks.txt
+@replace addresses_of(host, why: change why)
+addresses_of(hook_leads(host), why: change why)
+@functions
+
+// A resolver in which the name api.example.com leads where LEADS_TO says.
+function hook_leads(host: Text) returns Text
+    uses hardware
+    const leads = hook_variable("LEADS_TO")
+    if host == "api.example.com" and not leads.is_empty()
+        return leads
+    end
+    return host.copy()
+end
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- start made
+--- set
+LEADS_TO=127.0.0.1
+--- prints
+by its name alone: Cannot connect to api.example.com: it leads to 127.0.0.1, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "127.0.0.1" to the scope to allow it)
+with the address in the scope: connected
+with localhost in the scope: connected
+with other addresses in the scope: Cannot connect to api.example.com: it leads to 127.0.0.1, inside this machine or its own network, and `network to "api.example.com", "127.0.0.2", "10.0.0.1", "*.example.org"` names no such address (add "127.0.0.1" to the scope to allow it)
+with no scope: connected
+with the scope of the caller: Cannot connect to api.example.com: it leads to 127.0.0.1, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "127.0.0.1" to the scope to allow it)
+the address itself: connected
+=== security: a block keeps a file under a name nobody can guess, for its owner alone until it is whole
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+    atomically
+        files.write("kept.txt", contents: "new\n") else console.print(error.message)
+        files.write("fresh.txt", contents: "new\n") else console.print(error.message)
+    end
+end
+--- file hooks.txt
+@before descriptor = open_in(held, flags:
+hook_made(beside, mode: made_mode)
+@functions
+
+// Says how a block names and makes a file it keeps until it ends: the name up to its unknown part, how
+// long that is, and the permissions. And someone else, once, puts a link at that very name just before it
+// is made: it must not be followed, so `trap.txt` is never made, and the block tries another name.
+function hook_made(path: Text, mode: Integer)
+    uses hardware
+    const mark = (path.index_of(".primer-") else 0) + 8
+    const slash = (path.last_index_of("/") else -1) + 1
+    var octal = ""
+    var left = mode
+    while left > 0
+        octal = "{left % 8}{octal}"
+        left = left.divided_by(8)
+    end
+    hook_say("{path.slice(slash, length: mark - slash)} and {path.length() - mark} more, as {octal}")
+    if hook_symlink("trap.txt", at: "planted") == 0  // the first time only
+        const link_made = hook_symlink("trap.txt", at: path)
+    end
+end
+--- file go.sh
+umask 022
+printf 'old\n' > kept.txt
+chmod 640 kept.txt
+sh "$1/tests/hooks/build.sh" "$1" hooks.txt main.primer made || exit 1
+./made
+ls -l kept.txt fresh.txt | cut -c1-10
+ls -a | grep -c primer-
+--- start /bin/sh go.sh $PRIMER
+--- prints
+-rw-r--r--
+-rw-r-----
+1
+--- says
+.kept.txt.primer- and 16 more, as 600
+.kept.txt.primer- and 16 more, as 600
+.fresh.txt.primer- and 16 more, as 666
+--- gone trap.txt
+=== security: a folder that becomes a link after the check is not followed to read, where Linux has no openat2
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function main()
+    uses console
+    uses files under "inside/"
+    console.print(files.read("inside/data/note.txt") else error.message.copy())
+    console.print(files.read("inside/data/note.txt") else error.message.copy())
+end
+--- file hooks.txt
+@replace-linux memory.system_call(437, first: -100, second: path_bytes(path), third: how, fourth: 24, fifth: 0, sixth: 0)
+0 - 38
+@after const found = try checked(path, action: action, scope: scope)
+hook_folder_moved()
+@functions
+
+// Someone else, between the check of a path and its use: the folder becomes a link to one outside. Again
+// at each later check, which then changes nothing.
+function hook_folder_moved()
+    const moved = hook_rename("inside/data", to: "inside/moved")
+    const link_made = hook_symlink("../outside", at: "inside/data")
+end
+--- folder inside
+--- folder inside/data
+--- file inside/data/note.txt
+inside
+--- folder outside
+--- file outside/note.txt
+outside
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- start made
+--- prints
+Cannot read inside/data/note.txt: ${why}
+Cannot read inside/data/note.txt: it is outside `files under "inside/"`, which is all this function may use
+=== security: a folder that becomes a link after the check is not followed to write, where Linux has no openat2
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function main()
+    uses console
+    uses files under "inside/"
+    files.write("inside/data/new.txt", contents: "written") else console.print(error.message)
+    files.append("inside/moved/note.txt", contents: "more") else console.print(error.message)
+    files.append("inside/data/note.txt", contents: "more") else console.print(error.message)
+    files.remove("inside/data/note.txt") else console.print(error.message)
+    files.make_folder("inside/data/deeper") else console.print(error.message)
+end
+--- file hooks.txt
+@replace-linux memory.system_call(437, first: -100, second: path_bytes(path), third: how, fourth: 24, fifth: 0, sixth: 0)
+0 - 38
+@after const found = try checked(path, action: action, scope: scope)
+hook_folder_moved()
+@functions
+
+// Someone else, between the check of a path and its use: the folder becomes a link to one outside. Again
+// at each later check, which then changes nothing.
+function hook_folder_moved()
+    const moved = hook_rename("inside/data", to: "inside/moved")
+    const link_made = hook_symlink("../outside", at: "inside/data")
+end
+--- folder inside
+--- folder inside/data
+--- file inside/data/note.txt
+inside
+--- folder outside
+--- file outside/note.txt
+outside
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- start made
+--- prints
+Cannot write inside/data/new.txt: ${why}
+Cannot write inside/data/note.txt: it is outside `files under "inside/"`, which is all this function may use
+Cannot remove inside/data/note.txt: it is outside `files under "inside/"`, which is all this function may use
+Cannot make inside/data/deeper: it is outside `files under "inside/"`, which is all this function may use
+--- leaves outside/note.txt
+outside
+--- gone outside/new.txt
+--- gone outside/deeper
+--- has inside/moved/note.txt
+inside
+more
+=== security: a block does not write through a folder that becomes a link, where Linux has no openat2
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function save() returns Text
+    uses files under "inside/"
+    atomically
+        files.write("inside/data/note.txt", contents: "changed") else return error.message.copy()
+    end
+    return "saved"
+end
+
+function main()
+    uses console, files
+    console.print(save())
+end
+--- file hooks.txt
+@replace-linux memory.system_call(437, first: -100, second: path_bytes(path), third: how, fourth: 24, fifth: 0, sixth: 0)
+0 - 38
+@after const found = try checked(path, action: action, scope: scope)
+hook_folder_moved()
+@functions
+
+// Someone else, between the check of a path and its use: the folder becomes a link to one outside. Again
+// at each later check, which then changes nothing.
+function hook_folder_moved()
+    const moved = hook_rename("inside/data", to: "inside/moved")
+    const link_made = hook_symlink("../outside", at: "inside/data")
+end
+--- folder inside
+--- folder inside/data
+--- file inside/data/note.txt
+inside
+--- folder outside
+--- file outside/note.txt
+outside
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- start made
+--- prints
+Cannot write inside/data/note.txt: ${why}
+--- leaves outside/note.txt
+outside
+--- leaves inside/moved/note.txt
+inside
+=== security: maps hash with a key drawn anew for each run
+--- needs the native backend
+--- file main.primer
+module main
+import primer.console
+function main()
+    uses console
+    console.print("hello {1 + 2}")
+end
+--- file hooks.txt
+@after const drawn = hash_secret()
+hook_key(drawn)
+@functions
+
+// Says the key of maps' hashes, as it was drawn.
+function hook_key(drawn: Integer)
+    uses hardware
+    hook_say("key {drawn}")
+end
+--- file go.sh
+sh "$1/tests/hooks/build.sh" "$1" hooks.txt main.primer made || exit 1
+first=$(./made 2>&1 > /dev/null)
+second=$(./made 2>&1 > /dev/null)
+if [ -n "$first" ] && [ "$first" != "$second" ] && [ "$first" != "key 2166136261" ]; then
+    echo "a key of its own each run"
+else
+    echo "the same key: $first, $second"
+fi
+--- start /bin/sh go.sh $PRIMER
+--- prints
+a key of its own each run
+=== security: a key for maps when the system gives no random bytes: from /dev/urandom
+--- needs the native backend
+--- file main.primer
+module main
+import primer.console
+function main()
+    uses console
+    console.print("hello {1 + 2}")
+end
+--- file hooks.txt
+@replace-linux call(278, first: at, second: 8, third: 0)
+0 - 38
+@replace-macos call(500, first: at, second: 8, third: 0)
+0 - 1
+@after const drawn = hash_secret()
+hook_key(drawn)
+@functions
+
+// Says the key of maps' hashes, as it was drawn.
+function hook_key(drawn: Integer)
+    uses hardware
+    hook_say("key {drawn}")
+end
+--- file go.sh
+sh "$1/tests/hooks/build.sh" "$1" hooks.txt main.primer made || exit 1
+first=$(./made 2>&1 > /dev/null)
+second=$(./made 2>&1 > /dev/null)
+if [ -n "$first" ] && [ "$first" != "$second" ] && [ "$first" != "key 2166136261" ]; then
+    echo "a key of its own each run"
+else
+    echo "the same key: $first, $second"
+fi
+--- start /bin/sh go.sh $PRIMER
+--- prints
+a key of its own each run
+=== security: a key for maps when neither the system nor /dev/urandom gives one: from the time, memory and the process
+--- needs the native backend
+--- file main.primer
+module main
+import primer.console
+function main()
+    uses console
+    console.print("hello {1 + 2}")
+end
+--- file hooks.txt
+@replace-linux call(278, first: at, second: 8, third: 0)
+0 - 38
+@replace-macos call(500, first: at, second: 8, third: 0)
+0 - 1
+@replace path_bytes("/dev/urandom")
+path_bytes("/there/is/no/urandom")
+@after const drawn = hash_secret()
+hook_key(drawn)
+@functions
+
+// Says the key of maps' hashes, as it was drawn.
+function hook_key(drawn: Integer)
+    uses hardware
+    hook_say("key {drawn}")
+end
+--- file go.sh
+sh "$1/tests/hooks/build.sh" "$1" hooks.txt main.primer made || exit 1
+first=$(./made 2>&1 > /dev/null)
+second=$(./made 2>&1 > /dev/null)
+if [ -n "$first" ] && [ "$first" != "$second" ] && [ "$first" != "key 2166136261" ]; then
+    echo "a key of its own each run"
+else
+    echo "the same key: $first, $second"
+fi
+--- start /bin/sh go.sh $PRIMER
+--- prints
+a key of its own each run

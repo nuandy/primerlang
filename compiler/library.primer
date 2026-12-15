@@ -1,0 +1,926 @@
+// What the language provides: the effects, the standard modules, and the built-in functions on each type.
+module library
+
+import types
+
+public record Parameter
+    name: Text
+    type: types.Type
+end
+
+public record Signature
+    parameters: List<Parameter>
+    returns: types.Type
+    fails: List<types.Type>  // empty, or the one type the function fails with
+    mutates: Boolean         // changes the value it is called on
+    moves: List<Text>        // the parameters that take ownership of their argument
+    special: Text            // "map" or "sort_by", whose result depends on the function passed in
+end
+
+public function effects() returns List<Text>
+    return ["clock", "console", "environment", "files", "foreign", "hardware", "log", "network", "process", "random"]
+end
+
+public function module_names() returns List<Text>
+    return ["clock", "console", "environment", "files", "hardware", "log", "network", "process", "random"]
+end
+
+// The levels of `primer.log`, the lowest first. Each is a function of the module.
+public function log_levels() returns List<Text>
+    return ["debug", "info", "warning", "error"]
+end
+
+// The types of `primer.network`, as they are written after `network.`.
+public function network_types() returns List<Text>
+    return ["Connection", "Listener", "UdpSocket"]
+end
+
+// The types of `primer.files`, as they are written after `files.`.
+public function file_types() returns List<Text>
+    return ["File"]
+end
+
+// The types of `primer.process`, as they are written after `process.`.
+public function process_types() returns List<Text>
+    return ["Child"]
+end
+
+// The standard modules that are written in Primer. Each is a file in the `library` folder, and is found
+// there when it is imported. This list is for messages.
+public function written_in_primer() returns List<Text>
+    return ["aead", "argon2", "collections", "crypto", "csv", "curve25519", "der", "ecdsa", "encoding", "gzip", "http", "https", "io", "json", "math", "mldsa", "mlkem", "modular", "options", "paths", "pattern", "rng", "rsa", "secrets", "semver", "store", "tar", "time", "tls", "toml", "url", "x509"]
+end
+
+// The fields of the records that the language defines, or an empty list for any other name.
+public function builtin_record(name: Text) returns List<Parameter>
+    if name == "ProcessResult"
+        return [Parameter(name: "exit_code", type: types.Type.integer), Parameter(name: "output", type: types.Type.bytes), Parameter(name: "errors", type: types.Type.bytes)]
+    else if name == "Datagram"
+        return [Parameter(name: "data", type: types.Type.bytes), Parameter(name: "host", type: types.Type.text), Parameter(name: "port", type: types.Type.integer)]
+    else if name == "Stopped"  // what `error` is in the `stopped` clause of a `together` block
+        return [Parameter(name: "message", type: types.Type.text), Parameter(name: "line", type: types.Type.integer)]
+    else if is_builtin_record(name)
+        return [Parameter(name: "message", type: types.Type.text)]
+    end
+    return []
+end
+
+// The records that the language defines, in the order the checker comes to know them.
+public function builtin_records() returns List<Text>
+    return ["FileError", "ConversionError", "NetError", "ProcessError", "ProcessResult", "Datagram", "Stopped", "Failure"]
+end
+
+public function is_builtin_record(name: Text) returns Boolean
+    return builtin_records().contains(name)
+end
+
+function takes(name: Text, move type: types.Type) returns Parameter
+    return Parameter(name: name.copy(), type: move type)
+end
+
+public function plain(move parameters: List<Parameter>, move result: types.Type) returns Signature
+    return Signature(parameters: move parameters, returns: move result, fails: [], mutates: false, moves: [], special: "")
+end
+
+function failing(move parameters: List<Parameter>, move result: types.Type, problem: Text) returns Signature
+    return Signature(parameters: move parameters, returns: move result, fails: [types.plain(problem)], mutates: false, moves: [], special: "")
+end
+
+function changing(move parameters: List<Parameter>, move moves: List<Text>) returns Signature
+    return Signature(parameters: move parameters, returns: types.Type.no_value, fails: [], mutates: true, moves: move moves, special: "")
+end
+
+public function special(name: Text) returns Signature
+    return Signature(parameters: [], returns: types.Type.no_value, fails: [], mutates: false, moves: [], special: name.copy())
+end
+
+function text_list() returns types.Type
+    return types.Type.list(item: types.Type.text)
+end
+
+// The names of a standard module's functions, in alphabetical order.
+public function module_functions(module_name: Text) returns List<Text>
+    if module_name == "console"
+        return ["is_terminal", "print", "print_error", "read_bytes", "read_line", "write", "write_bytes"]
+    else if module_name == "files"
+        return ["absolute", "append", "append_bytes", "copy", "create", "exists", "is_file", "is_folder", "is_link", "list", "lock", "lock_shared", "make_folder", "make_folder_all", "modified_time", "open", "open_append", "open_read_write", "permissions", "read", "read_bytes", "read_part", "remove", "remove_all", "remove_folder", "rename", "replace", "set_permissions", "shorten", "size", "sync", "temporary_file", "temporary_folder", "unlock", "write", "write_bytes", "write_part"]
+    else if module_name == "clock"
+        return ["monotonic", "now", "sleep"]
+    else if module_name == "random"
+        return ["float", "integer", "secure_bytes"]
+    else if module_name == "environment"
+        return ["all", "arguments", "current_directory", "variable"]
+    else if module_name == "network"
+        return ["bind_udp", "connect", "listen", "trusted_certificates"]
+    else if module_name == "process"
+        return ["exit", "run", "run_in", "run_with_input", "start", "take_signal", "wait_signal", "watch_signals"]
+    else if module_name == "log"
+        return ["debug", "error", "info", "warning"]
+    else if module_name == "hardware"
+        return ["at", "barrier", "disable_interrupts", "enable_interrupts", "forget_translations", "instruction_barrier", "read_byte", "read_system", "read_word", "read_word32", "wait", "write_byte", "write_system", "write_word", "write_word32"]
+    else if module_name == "memory"
+        return ["address_of", "allocate", "as_address", "as_integer", "atomic_add", "atomic_read", "atomic_swap_if", "atomic_write", "as_float", "as_word", "buffer_add", "from_word", "call_0", "change_wiping", "drop_channel", "call_1", "call_2", "call_closure", "copy", "copy_value", "description_of", "drop_value", "float_bits", "float_of_bits", "frame", "constants", "product_error", "free", "function_address", "is_null", "list_add", "new_box", "new_bytes", "new_list", "new_text", "nothing_of", "offset", "offset_words", "outside", "written_text", "leading_zeros", "product_high", "owned_bytes", "owned_text", "read_address", "read_byte", "read_int32", "read_integer", "json_float", "scratch", "text_view", "trace_store", "trace_connection", "recorded_connection", "read_word", "read_uint128", "write_uint128", "as_int128", "as_uint128", "regrow", "hash_of", "show_float", "shut_connection", "state", "stop", "system_call", "text_from", "thread", "wipe", "write_address", "write_byte", "write_integer"]
+    end
+    return []
+end
+
+// The functions of `primer.memory`, which only the kernel and the platforms may import: what they read
+// and write in memory as it is, with nothing checked.
+function memory_function(name: Text) returns Signature?
+    const address = types.address_type()
+    const at = takes("at", type: types.Type.integer)
+    if name == "allocate"
+        return plain([takes("size", type: types.Type.integer)], result: address.copy())
+    else if name == "free"
+        return plain([takes("address", type: address.copy())], result: types.Type.no_value)
+    else if name == "offset"
+        return plain([takes("address", type: address.copy()), takes("by", type: types.Type.integer)], result: address.copy())
+    else if name == "is_null"
+        return plain([takes("address", type: address.copy())], result: types.Type.boolean)
+    else if name == "read_byte"
+        return plain([takes("address", type: address.copy()), at.copy()], result: types.Type.byte)
+    else if name == "read_integer"
+        return plain([takes("address", type: address.copy()), at.copy()], result: types.Type.integer)
+    else if name == "read_address"
+        return plain([takes("address", type: address.copy()), at.copy()], result: address.copy())
+    else if name == "read_int32"  // four bytes, as C's `int` in the description of a type
+        return plain([takes("address", type: address.copy()), at.copy()], result: types.Type.integer)
+    else if name == "as_float"  // the same bits, seen as a Float
+        return plain([takes("address", type: address.copy())], result: types.Type.float)
+    else if name == "from_word"  // the same bits as a UInt64, seen as an address
+        return plain([takes("word", type: types.Type.sized(name: "UInt64"))], result: address.copy())
+    else if name == "as_word"  // the same bits, seen as a UInt64
+        return plain([takes("address", type: address.copy())], result: types.Type.sized(name: "UInt64"))
+    else if name == "read_uint128"  // sixteen bytes, wherever they are, as a UInt128
+        return plain([takes("address", type: address.copy()), at.copy()], result: types.Type.sized(name: "UInt128"))
+    else if name == "write_uint128"
+        return plain([takes("address", type: address.copy()), at.copy(), takes("value", type: types.Type.sized(name: "UInt128"))], result: types.Type.no_value)
+    else if name == "as_int128"  // the same 128 bits, read with a sign
+        return plain([takes("bits", type: types.Type.sized(name: "UInt128"))], result: types.Type.sized(name: "Int128"))
+    else if name == "as_uint128"  // and without one
+        return plain([takes("number", type: types.Type.sized(name: "Int128"))], result: types.Type.sized(name: "UInt128"))
+    else if name == "read_word"  // eight bytes, wherever they are, as a UInt64
+        return plain([takes("address", type: address.copy()), at.copy()], result: types.Type.sized(name: "UInt64"))
+    else if name == "write_byte"
+        return plain([takes("address", type: address.copy()), at.copy(), takes("value", type: types.Type.byte)], result: types.Type.no_value)
+    else if name == "write_integer"
+        return plain([takes("address", type: address.copy()), at.copy(), takes("value", type: types.Type.integer)], result: types.Type.no_value)
+    else if name == "write_address"
+        return plain([takes("address", type: address.copy()), at.copy(), takes("value", type: address.copy())], result: types.Type.no_value)
+    else if name == "copy"
+        return plain([takes("from", type: address.copy()), takes("to", type: address.copy()), takes("count", type: types.Type.integer)], result: types.Type.no_value)
+    else if name == "text_from"
+        return plain([takes("address", type: address.copy()), takes("length", type: types.Type.integer)], result: types.Type.text)
+    else if name == "as_integer"
+        return plain([takes("address", type: address.copy())], result: types.Type.integer)
+    else if name == "as_address"
+        return plain([takes("number", type: types.Type.integer)], result: address.copy())
+    else if name == "atomic_read"
+        return plain([takes("address", type: address.copy()), at.copy()], result: types.Type.integer)
+    else if name == "atomic_write"
+        return plain([takes("address", type: address.copy()), at.copy(), takes("value", type: types.Type.integer)], result: types.Type.no_value)
+    else if name == "atomic_add"  // gives back what was there before
+        return plain([takes("address", type: address.copy()), at.copy(), takes("by", type: types.Type.integer)], result: types.Type.integer)
+    else if name == "atomic_swap_if"  // writes `value` if `expected` is there, and says whether it did
+        return plain([takes("address", type: address.copy()), at.copy(), takes("expected", type: types.Type.integer), takes("value", type: types.Type.integer)], result: types.Type.boolean)
+    else if name == "call_0"
+        return plain([takes("function", type: address.copy())], result: address.copy())
+    else if name == "regrow"  // regrow: the block with room for `size` bytes, the first `before` kept
+        return plain([takes("address", type: address.copy()), takes("before", type: types.Type.integer), takes("size", type: types.Type.integer)], result: address.copy())
+    else if name == "hash_of"  // hash_of: the hash of a value, with the program's secret key
+        return plain([takes("description", type: address.copy()), takes("value", type: address.copy())], result: types.Type.sized(name: "UInt64"))
+    else if name == "wipe"  // wipe: zeros over `size` bytes, while a secret is given back
+        return plain([takes("address", type: address.copy()), takes("size", type: types.Type.integer)], result: types.Type.no_value)
+    else if name == "change_wiping"  // wiping += by: while above zero, what is given back is wiped first
+        return plain([takes("by", type: types.Type.integer)], result: types.Type.no_value)
+    else if name == "drop_channel"  // channel_drop: what is in the channel, and the channel's own parts
+        return plain([takes("channel", type: address.copy())], result: types.Type.no_value)
+    else if name == "shut_connection"  // connection_shut
+        return plain([takes("connection", type: address.copy())], result: types.Type.no_value)
+    else if name == "new_bytes"  // bytes_from: new Bytes with a copy of `length` bytes
+        return plain([takes("address", type: address.copy()), takes("length", type: types.Type.integer)], result: address.copy())
+    else if name == "new_box"  // box_new: a value of an interface, which owns `value`
+        return plain([takes("description", type: address.copy()), takes("functions", type: address.copy()), takes("value", type: address.copy())], result: address.copy())
+    else if name == "buffer_add"  // buffer_add: `count` bytes from `from` at the end of the text being built
+        return plain([takes("buffer", type: address.copy()), takes("from", type: address.copy()), takes("count", type: types.Type.integer)], result: types.Type.no_value)
+    else if name == "scratch"  // a kernel's: 4 KB in its image, for a message when its memory may be what is wrong
+        return plain([], result: address.copy())
+    else if name == "frame"  // natively: where the frame of the function is, its caller's frame and return address first
+        return plain([], result: types.Type.integer)
+    else if name == "state"  // a program's built natively: 4 KB in its image, for what its platform keeps
+        return plain([], result: address.copy())
+    else if name == "thread"  // a program's built for Linux: a thread that runs the code at `code` (primer_thread)
+        return plain([takes("code", type: types.Type.integer), takes("stack", type: types.Type.integer), takes("first", type: types.Type.integer), takes("second", type: types.Type.integer), takes("third", type: types.Type.integer), takes("task", type: types.Type.integer)], result: types.Type.integer)
+    else if name == "float_bits"  // a program's built natively: the 64 bits of a Float, as they are
+        return plain([takes("value", type: types.Type.float)], result: types.Type.integer)
+    else if name == "float_of_bits"
+        return plain([takes("bits", type: types.Type.integer)], result: types.Type.float)
+    else if name == "product_high"  // a program's built natively: the highest 64 bits of the product of two without a sign
+        return plain([takes("first", type: types.Type.sized(name: "UInt64")), takes("second", type: types.Type.sized(name: "UInt64"))], result: types.Type.sized(name: "UInt64"))
+    else if name == "leading_zeros"  // a program's built natively: how many of the 64 bits are 0 before the first 1 (64 for 0)
+        return plain([takes("value", type: types.Type.integer)], result: types.Type.integer)
+    else if name == "written_text"  // a program's built natively: whether a Text is one of a text written in the program, in the image
+        return plain([takes("text", type: address.copy())], result: types.Type.boolean)
+    else if name == "outside"  // a program's built natively: `index < 0 or index >= count`, as one comparison of 64 bits without a sign
+        return plain([takes("index", type: types.Type.integer), takes("count", type: types.Type.integer)], result: types.Type.boolean)
+    else if name == "offset_words"  // a program's built natively: `address` and `count` words of 8 bytes, as the processor adds them
+        return plain([takes("address", type: address.copy()), takes("count", type: types.Type.integer)], result: address.copy())
+    else if name == "constants"  // a program's built natively: whole numbers written in a list, kept in its image, 8 bytes each
+        return plain([takes("values", type: types.Type.list(item: types.Type.integer))], result: address.copy())
+    else if name == "product_error"  // a program's built natively: `first * second` less the Float nearest it, exactly
+        return plain([takes("first", type: types.Type.float), takes("second", type: types.Type.float)], result: types.Type.float)
+    else if name == "owned_text"  // a program's built natively: a Text made at an address, which is given to whoever has it
+        return plain([takes("address", type: address.copy())], result: types.Type.text)
+    else if name == "owned_bytes"
+        return plain([takes("address", type: address.copy())], result: types.Type.bytes)
+    else if name == "system_call"  // a program's built for Linux: a system call, and what it gives back
+        return plain([takes("number", type: types.Type.integer), takes("first", type: types.Type.integer), takes("second", type: types.Type.integer), takes("third", type: types.Type.integer), takes("fourth", type: types.Type.integer), takes("fifth", type: types.Type.integer), takes("sixth", type: types.Type.integer)], result: types.Type.integer)
+    else if name == "text_view"  // a kernel's: the Text that is at an address, as it is
+        return plain([takes("address", type: address.copy())], result: types.Type.text)
+    else if name == "trace_store"  // trace_store: a long text or long bytes kept once in a recording, as what names it there
+        return plain([takes("data", type: address.copy()), takes("length", type: types.Type.integer), takes("bytes", type: types.Type.boolean)], result: types.Type.text)
+    else if name == "trace_connection"  // a connection or a listener as a recording has it, numbered when first written
+        return plain([takes("connection", type: address.copy())], result: types.Type.text)
+    else if name == "recorded_connection"  // a connection of a replay, which holds no socket
+        return plain([takes("number", type: types.Type.integer), takes("port", type: types.Type.integer), takes("listens", type: types.Type.boolean)], result: address.copy())
+    else if name == "json_float"  // json_write_float: a Float as JSON writes it, which reads back as itself
+        return plain([takes("buffer", type: address.copy()), takes("value", type: types.Type.float)], result: types.Type.no_value)
+    else if name == "show_float"  // float_show: the shortest digits that read back as the same Float
+        return plain([takes("buffer", type: address.copy()), takes("value", type: types.Type.float)], result: types.Type.no_value)
+    else if name == "nothing_of"  // nothing_of: `nothing` of a type, as the value that stands for it
+        return plain([takes("description", type: address.copy())], result: address.copy())
+    else if name == "call_closure"  // CALL_1: a function value of the program, with what it reads
+        return plain([takes("closure", type: address.copy()), takes("with", type: address.copy())], result: address.copy())
+    else if name == "copy_value"  // value_copy: a value of the type that `description` describes
+        return plain([takes("description", type: address.copy()), takes("value", type: address.copy())], result: address.copy())
+    else if name == "drop_value"  // value_drop
+        return plain([takes("description", type: address.copy()), takes("value", type: address.copy())], result: types.Type.no_value)
+    else if name == "new_text"  // text_new: a text that the runtime owns as an address, not a Text of this code
+        return plain([takes("address", type: address.copy()), takes("length", type: types.Type.integer)], result: address.copy())
+    else if name == "new_list"  // list_new
+        return plain([takes("room", type: types.Type.integer)], result: address.copy())
+    else if name == "list_add"  // list_add
+        return plain([takes("list", type: address.copy()), takes("value", type: address.copy())], result: types.Type.no_value)
+    else if name == "stop"  // panic: the program stops at `line` of the program, saying `message`
+        return plain([takes("line", type: types.Type.integer), takes("message", type: types.Type.text)], result: types.Type.no_value)
+    else if name == "call_1"
+        return plain([takes("function", type: address.copy()), takes("with", type: address.copy())], result: address.copy())
+    else if name == "call_2"
+        return plain([takes("function", type: address.copy()), takes("with", type: address.copy()), takes("and", type: address.copy())], result: address.copy())
+    end
+    // `address_of` and `description_of` take a value of any type, and `function_address` the name of a
+    // function: the checker looks at those itself.
+    return nothing
+end
+
+public function module_function(module_name: Text, name: Text) returns Signature?
+    const full = "{module_name}.{name}"
+    if module_name == "memory"
+        return memory_function(name)
+    end
+    if module_name == "log" and log_levels().contains(name)  // and `fields:`, which the checker looks at itself
+        return plain([takes("message", type: types.Type.text)], result: types.Type.no_value)
+    end
+    if module_name == "hardware"  // the memory and the devices of the machine, by address: for a kernel
+        if ["barrier", "enable_interrupts", "disable_interrupts", "wait", "instruction_barrier", "forget_translations"].contains(name)
+            return plain([], result: types.Type.no_value)
+        else if name == "read_system"  // a register of the processor, by its name, as `"cntfrq_el0"`
+            return plain([takes("register", type: types.Type.text)], result: types.Type.integer)
+        else if name == "write_system"
+            return plain([takes("register", type: types.Type.text), takes("value", type: types.Type.integer)], result: types.Type.no_value)
+        else if name.starts_with("read_")
+            return plain([takes("address", type: types.Type.integer)], result: types.Type.integer)
+        end
+        return plain([takes("address", type: types.Type.integer), takes("value", type: types.Type.integer)], result: types.Type.no_value)
+    end
+    if full == "console.print"
+        return plain([takes("text", type: types.Type.text)], result: types.Type.no_value)
+    else if full == "console.print_error"
+        return plain([takes("text", type: types.Type.text)], result: types.Type.no_value)
+    else if full == "console.read_line"
+        return plain([], result: types.Type.optional(inner: types.Type.text))
+    else if full == "console.read_bytes"
+        return plain([takes("count", type: types.Type.integer)], result: types.Type.optional(inner: types.Type.bytes))
+    else if full == "console.write"
+        return plain([takes("text", type: types.Type.text)], result: types.Type.no_value)
+    else if full == "console.write_bytes"
+        return plain([takes("data", type: types.Type.bytes)], result: types.Type.no_value)
+    else if full == "console.is_terminal"
+        return plain([], result: types.Type.boolean)
+    else if full == "files.read"
+        return failing([takes("path", type: types.Type.text)], result: types.Type.text, problem: "FileError")
+    else if full == "files.write"
+        return failing([takes("path", type: types.Type.text), takes("contents", type: types.Type.text)], result: types.Type.no_value, problem: "FileError")
+    else if full == "files.read_bytes"
+        return failing([takes("path", type: types.Type.text)], result: types.Type.bytes, problem: "FileError")
+    else if full == "files.write_bytes" or full == "files.replace"
+        return failing([takes("path", type: types.Type.text), takes("contents", type: types.Type.bytes)], result: types.Type.no_value, problem: "FileError")
+    else if full == "files.size"
+        return failing([takes("path", type: types.Type.text)], result: types.Type.integer, problem: "FileError")
+    else if full == "files.read_part"
+        return failing([takes("path", type: types.Type.text), takes("from", type: types.Type.integer), takes("length", type: types.Type.integer)], result: types.Type.bytes, problem: "FileError")
+    else if full == "files.write_part"
+        return failing([takes("path", type: types.Type.text), takes("at", type: types.Type.integer), takes("contents", type: types.Type.bytes)], result: types.Type.no_value, problem: "FileError")
+    else if full == "files.append"
+        return failing([takes("path", type: types.Type.text), takes("contents", type: types.Type.text)], result: types.Type.no_value, problem: "FileError")
+    else if full == "files.append_bytes"
+        return failing([takes("path", type: types.Type.text), takes("contents", type: types.Type.bytes)], result: types.Type.no_value, problem: "FileError")
+    else if full == "files.shorten"
+        return failing([takes("path", type: types.Type.text), takes("to", type: types.Type.integer)], result: types.Type.no_value, problem: "FileError")
+    else if full == "files.sync" or full == "files.remove" or full == "files.remove_all" or full == "files.make_folder" or full == "files.make_folder_all" or full == "files.remove_folder" or full == "files.lock" or full == "files.lock_shared" or full == "files.unlock"
+        return failing([takes("path", type: types.Type.text)], result: types.Type.no_value, problem: "FileError")
+    else if full == "files.rename"
+        return failing([takes("path", type: types.Type.text), takes("to", type: types.Type.text)], result: types.Type.no_value, problem: "FileError")
+    else if full == "files.copy"
+        return failing([takes("from", type: types.Type.text), takes("to", type: types.Type.text)], result: types.Type.no_value, problem: "FileError")
+    else if full == "files.modified_time"
+        return failing([takes("path", type: types.Type.text)], result: types.Type.float, problem: "FileError")
+    else if full == "files.permissions"
+        return failing([takes("path", type: types.Type.text)], result: types.Type.text, problem: "FileError")
+    else if full == "files.set_permissions"
+        return failing([takes("path", type: types.Type.text), takes("to", type: types.Type.text)], result: types.Type.no_value, problem: "FileError")
+    else if full == "files.list"
+        return failing([takes("path", type: types.Type.text)], result: text_list(), problem: "FileError")
+    else if full == "files.absolute"
+        return failing([takes("path", type: types.Type.text)], result: types.Type.text, problem: "FileError")
+    else if full == "files.temporary_folder" or full == "files.temporary_file"
+        return failing([], result: types.Type.text, problem: "FileError")
+    else if full == "files.open" or full == "files.create" or full == "files.open_append" or full == "files.open_read_write"
+        return failing([takes("path", type: types.Type.text)], result: types.file_type(), problem: "FileError")
+    else if full == "files.exists" or full == "files.is_file" or full == "files.is_folder" or full == "files.is_link"
+        return plain([takes("path", type: types.Type.text)], result: types.Type.boolean)
+    else if full == "clock.now" or full == "clock.monotonic"
+        return plain([], result: types.Type.float)
+    else if full == "clock.sleep"
+        return plain([takes("seconds", type: types.Type.float)], result: types.Type.no_value)
+    else if full == "random.integer"
+        return plain([takes("from", type: types.Type.integer), takes("to", type: types.Type.integer)], result: types.Type.integer)
+    else if full == "random.float"
+        return plain([], result: types.Type.float)
+    else if full == "random.secure_bytes"
+        return plain([takes("count", type: types.Type.integer)], result: types.Type.bytes)
+    else if full == "network.connect"
+        return failing([takes("host", type: types.Type.text), takes("port", type: types.Type.integer)], result: types.connection_type(), problem: "NetError")
+    else if full == "network.listen"
+        return failing([takes("host", type: types.Type.text), takes("port", type: types.Type.integer)], result: types.listener_type(), problem: "NetError")
+    else if full == "network.bind_udp"
+        return failing([takes("host", type: types.Type.text), takes("port", type: types.Type.integer)], result: types.udp_socket_type(), problem: "NetError")
+    else if full == "network.trusted_certificates"
+        return plain([], result: types.Type.text)
+    else if full == "process.exit"
+        return plain([takes("code", type: types.Type.integer)], result: types.Type.no_value)
+    else if full == "process.watch_signals"
+        return failing([takes("names", type: text_list())], result: types.Type.no_value, problem: "ProcessError")
+    else if full == "process.take_signal"
+        return plain([], result: types.Type.optional(inner: types.Type.text))
+    else if full == "process.wait_signal"
+        return plain([], result: types.Type.text)
+    else if full == "process.run"
+        return failing([takes("program", type: types.Type.text), takes("arguments", type: text_list())], result: types.plain("ProcessResult"), problem: "ProcessError")
+    else if full == "process.run_with_input"
+        return failing([takes("program", type: types.Type.text), takes("arguments", type: text_list()), takes("input", type: types.Type.bytes)], result: types.plain("ProcessResult"), problem: "ProcessError")
+    else if full == "process.run_in"
+        return failing([takes("program", type: types.Type.text), takes("arguments", type: text_list()), takes("folder", type: types.Type.text), takes("environment", type: types.Type.map(key: types.Type.text, value: types.Type.text))], result: types.plain("ProcessResult"), problem: "ProcessError")
+    else if full == "process.start"
+        return failing([takes("program", type: types.Type.text), takes("arguments", type: text_list())], result: types.child_type(), problem: "ProcessError")
+    else if full == "environment.arguments"
+        return plain([], result: text_list())
+    else if full == "environment.current_directory"
+        return plain([], result: types.Type.text)
+    else if full == "environment.all"
+        return plain([], result: types.Type.map(key: types.Type.text, value: types.Type.text))
+    else if full == "environment.variable"
+        return plain([takes("name", type: types.Type.text)], result: types.Type.optional(inner: types.Type.text))
+    end
+    return nothing
+end
+
+public function global_function(name: Text) returns Signature?
+    if name == "range"
+        return plain([takes("from", type: types.Type.integer), takes("to", type: types.Type.integer)], result: types.Type.list(item: types.Type.integer))
+    end
+    return nothing
+end
+
+public function range_below() returns Signature
+    return plain([takes("from", type: types.Type.integer), takes("below", type: types.Type.integer)], result: types.Type.list(item: types.Type.integer))
+end
+
+function text_method(name: Text) returns Signature?
+    if name == "length"
+        return plain([], result: types.Type.integer)
+    else if name == "is_empty" or name == "is_digit" or name == "is_letter" or name == "is_whitespace"
+        return plain([], result: types.Type.boolean)
+    else if name == "characters" or name == "lines"
+        return plain([], result: text_list())
+    else if name == "bytes"
+        return plain([], result: types.Type.list(item: types.Type.integer))
+    else if name == "slice"
+        return plain([takes("start", type: types.Type.integer), takes("length", type: types.Type.integer)], result: types.Type.text)
+    else if name == "index_of" or name == "last_index_of"
+        return plain([takes("part", type: types.Type.text)], result: types.Type.optional(inner: types.Type.integer))
+    else if name == "split"
+        return plain([takes("separator", type: types.Type.text)], result: text_list())
+    else if name == "trim" or name == "trim_start" or name == "trim_end" or name == "to_upper" or name == "to_lower"
+        return plain([], result: types.Type.text)
+    else if name == "trim_prefix"
+        return plain([takes("prefix", type: types.Type.text)], result: types.Type.text)
+    else if name == "trim_suffix"
+        return plain([takes("suffix", type: types.Type.text)], result: types.Type.text)
+    else if name == "repeat"
+        return plain([takes("count", type: types.Type.integer)], result: types.Type.text)
+    else if name == "contains"
+        return plain([takes("part", type: types.Type.text)], result: types.Type.boolean)
+    else if name == "starts_with"
+        return plain([takes("prefix", type: types.Type.text)], result: types.Type.boolean)
+    else if name == "ends_with"
+        return plain([takes("suffix", type: types.Type.text)], result: types.Type.boolean)
+    else if name == "replace"
+        return plain([takes("target", type: types.Type.text), takes("with", type: types.Type.text)], result: types.Type.text)
+    else if name == "to_integer"
+        return failing([], result: types.Type.integer, problem: "ConversionError")
+    else if name == "to_decimal"
+        return failing([], result: types.Type.decimal, problem: "ConversionError")
+    else if name == "to_float"
+        return failing([], result: types.Type.float, problem: "ConversionError")
+    else if name == "to_int128"
+        return failing([], result: types.Type.sized(name: "Int128"), problem: "ConversionError")
+    else if name == "to_uint128"
+        return failing([], result: types.Type.sized(name: "UInt128"), problem: "ConversionError")
+    else if name == "to_bytes"
+        return plain([], result: types.Type.bytes)
+    end
+    return nothing
+end
+
+function float_method(name: Text) returns Signature?
+    if name == "to_integer"
+        return plain([], result: types.Type.integer)
+    else if name == "to_decimal"
+        return plain([], result: types.Type.decimal)
+    else if name == "to_text"
+        return plain([], result: types.Type.text)
+    else if name == "round"
+        return plain([takes("places", type: types.Type.integer)], result: types.Type.float)
+    else if name == "floor" or name == "ceiling" or name == "absolute" or name == "square_root"
+        return plain([], result: types.Type.float)
+    else if ["exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan"].contains(name)
+        return plain([], result: types.Type.float)
+    else if name == "power"
+        return plain([takes("exponent", type: types.Type.float)], result: types.Type.float)
+    else if name == "minimum" or name == "maximum"
+        return plain([takes("other", type: types.Type.float)], result: types.Type.float)
+    end
+    return nothing
+end
+
+function bytes_method(name: Text) returns Signature?
+    if name == "length"
+        return plain([], result: types.Type.integer)
+    else if name == "is_empty"
+        return plain([], result: types.Type.boolean)
+    else if name == "add"
+        return changing([takes("byte", type: types.Type.byte)], moves: [])
+    else if name == "add_all"
+        return changing([takes("bytes", type: types.Type.bytes)], moves: [])
+    else if name == "add_text"
+        return changing([takes("text", type: types.Type.text)], moves: [])
+    else if name == "clear"
+        return changing([], moves: [])
+    else if name == "slice"
+        return plain([takes("start", type: types.Type.integer), takes("length", type: types.Type.integer)], result: types.Type.bytes)
+    else if name == "first" or name == "last"
+        return plain([], result: types.Type.optional(inner: types.Type.byte))
+    else if name == "contains"
+        return plain([takes("byte", type: types.Type.byte)], result: types.Type.boolean)
+    else if name == "index_of"
+        return plain([takes("byte", type: types.Type.byte)], result: types.Type.optional(inner: types.Type.integer))
+    else if name == "starts_with"
+        return plain([takes("prefix", type: types.Type.bytes)], result: types.Type.boolean)
+    else if name == "ends_with"
+        return plain([takes("suffix", type: types.Type.bytes)], result: types.Type.boolean)
+    else if name == "at"
+        return plain([takes("index", type: types.Type.integer)], result: types.Type.optional(inner: types.Type.byte))
+    else if name == "to_text"
+        return failing([], result: types.Type.text, problem: "ConversionError")
+    end
+    return nothing
+end
+
+function list_method(receiver: types.Type, item: types.Type, name: Text) returns Signature?
+    if name == "length"
+        return plain([], result: types.Type.integer)
+    else if name == "is_empty"
+        return plain([], result: types.Type.boolean)
+    else if name == "add"
+        return changing([takes("item", type: item.copy())], moves: ["item"])
+    else if name == "add_all"
+        return changing([takes("other", type: receiver.copy())], moves: [])
+    else if name == "pop"
+        return Signature(parameters: [], returns: types.optional_of(item.copy()), fails: [], mutates: true, moves: [], special: "")
+    else if name == "clear"
+        return changing([], moves: [])
+    else if name == "remove_at"
+        return changing([takes("index", type: types.Type.integer)], moves: [])
+    else if name == "take_at"  // the item leaves the list, and belongs to whoever took it
+        return Signature(parameters: [takes("index", type: types.Type.integer)], returns: item.copy(), fails: [], mutates: true, moves: [], special: "")
+    else if name == "slice"
+        return plain([takes("start", type: types.Type.integer), takes("length", type: types.Type.integer)], result: receiver.copy())
+    else if name == "first" or name == "last"
+        return plain([], result: types.optional_of(item.copy()))
+    else if name == "at"
+        return plain([takes("index", type: types.Type.integer)], result: types.optional_of(item.copy()))
+    else if name == "contains"
+        return plain([takes("item", type: item.copy())], result: types.Type.boolean)
+    else if name == "index_of"
+        return plain([takes("item", type: item.copy())], result: types.Type.optional(inner: types.Type.integer))
+    else if name == "filter"
+        return plain([takes("test", type: types.Type.callable(parameters: [item.copy()], result: types.Type.boolean, fails: [], effects: types.any_effects()))], result: receiver.copy())
+    else if name == "map" or name == "sort_by"
+        return special(name)
+    else if name == "sort" and types.is_ordered(item)
+        return plain([], result: receiver.copy())
+    else if name == "sort_in_place" and types.is_ordered(item)
+        return changing([], moves: [])
+    else if name == "reverse"
+        return plain([], result: receiver.copy())
+    else if name == "reverse_in_place"
+        return changing([], moves: [])
+    else if name == "insert"
+        return changing([takes("item", type: item.copy()), takes("at", type: types.Type.integer)], moves: ["item"])
+    else if name == "any" or name == "all"
+        return plain([takes("test", type: types.Type.callable(parameters: [item.copy()], result: types.Type.boolean, fails: [], effects: types.any_effects()))], result: types.Type.boolean)
+    else if name == "find"
+        return plain([takes("test", type: types.Type.callable(parameters: [item.copy()], result: types.Type.boolean, fails: [], effects: types.any_effects()))], result: types.optional_of(item.copy()))
+    else if name == "sum" and (item == types.Type.integer or item == types.Type.decimal or item == types.Type.float)
+        return plain([], result: item.copy())
+    else if (name == "minimum" or name == "maximum") and types.is_ordered(item)
+        return plain([], result: types.optional_of(item.copy()))
+    else if name == "join" and item == types.Type.text
+        return plain([takes("separator", type: types.Type.text)], result: types.Type.text)
+    else if name == "to_set"  // the checker asks that the items can be in a set
+        return plain([], result: types.Type.set(item: item.copy()))
+    else if name == "to_queue"
+        return plain([], result: types.Type.queue(item: item.copy()))
+    end
+    return nothing
+end
+
+// The built-in functions of a set. `receiver` is the type of the set itself.
+function set_method(receiver: types.Type, item: types.Type, name: Text) returns Signature?
+    if name == "length"
+        return plain([], result: types.Type.integer)
+    else if name == "is_empty"
+        return plain([], result: types.Type.boolean)
+    else if name == "add"
+        return changing([takes("item", type: item.copy())], moves: ["item"])
+    else if name == "remove"
+        return changing([takes("item", type: item.copy())], moves: [])
+    else if name == "clear"
+        return changing([], moves: [])
+    else if name == "contains"
+        return plain([takes("item", type: item.copy())], result: types.Type.boolean)
+    else if name == "union" or name == "intersection" or name == "difference"
+        return plain([takes("other", type: receiver.copy())], result: receiver.copy())
+    else if name == "is_subset_of"
+        return plain([takes("other", type: receiver.copy())], result: types.Type.boolean)
+    else if name == "filter"
+        return plain([takes("test", type: types.Type.callable(parameters: [item.copy()], result: types.Type.boolean, fails: [], effects: types.any_effects()))], result: receiver.copy())
+    else if name == "map"
+        return special("map")
+    else if name == "sort" and types.is_ordered(item)
+        return plain([], result: types.Type.list(item: item.copy()))
+    else if name == "any" or name == "all"
+        return plain([takes("test", type: types.Type.callable(parameters: [item.copy()], result: types.Type.boolean, fails: [], effects: types.any_effects()))], result: types.Type.boolean)
+    else if name == "find"
+        return plain([takes("test", type: types.Type.callable(parameters: [item.copy()], result: types.Type.boolean, fails: [], effects: types.any_effects()))], result: types.optional_of(item.copy()))
+    else if name == "to_list"
+        return plain([], result: types.Type.list(item: item.copy()))
+    end
+    return nothing
+end
+
+function map_method(key: types.Type, value: types.Type, name: Text) returns Signature?
+    if name == "length"
+        return plain([], result: types.Type.integer)
+    else if name == "is_empty"
+        return plain([], result: types.Type.boolean)
+    else if name == "get"
+        return plain([takes("key", type: key.copy())], result: types.optional_of(value.copy()))
+    else if name == "has"
+        return plain([takes("key", type: key.copy())], result: types.Type.boolean)
+    else if name == "set"
+        return changing([takes("key", type: key.copy()), takes("value", type: value.copy())], moves: ["key", "value"])
+    else if name == "get_or_set"
+        return Signature(parameters: [takes("key", type: key.copy()), takes("default", type: value.copy())], returns: value.copy(), fails: [], mutates: true, moves: ["key", "default"], special: "")
+    else if name == "remove"
+        return changing([takes("key", type: key.copy())], moves: [])
+    else if name == "take"
+        return Signature(parameters: [takes("key", type: key.copy())], returns: types.optional_of(value.copy()), fails: [], mutates: true, moves: [], special: "")
+    else if name == "clear"
+        return changing([], moves: [])
+    else if name == "keys"
+        return plain([], result: types.Type.list(item: key.copy()))
+    else if name == "values"
+        return plain([], result: types.Type.list(item: value.copy()))
+    end
+    return nothing
+end
+
+// The built-in functions of a queue: items are added at the back and taken from the front.
+function queue_method(item: types.Type, name: Text) returns Signature?
+    if name == "length"
+        return plain([], result: types.Type.integer)
+    else if name == "is_empty"
+        return plain([], result: types.Type.boolean)
+    else if name == "add"
+        return changing([takes("item", type: item.copy())], moves: ["item"])
+    else if name == "take"  // the first item leaves the queue, and belongs to whoever took it
+        return Signature(parameters: [], returns: types.optional_of(item.copy()), fails: [], mutates: true, moves: [], special: "")
+    else if name == "clear"
+        return changing([], moves: [])
+    else if name == "first"
+        return plain([], result: types.optional_of(item.copy()))
+    else if name == "filter"
+        return plain([takes("test", type: types.Type.callable(parameters: [item.copy()], result: types.Type.boolean, fails: [], effects: types.any_effects()))], result: types.Type.queue(item: item.copy()))
+    else if name == "map"
+        return special("map")
+    else if name == "sort" and types.is_ordered(item)
+        return plain([], result: types.Type.list(item: item.copy()))
+    else if name == "any" or name == "all"
+        return plain([takes("test", type: types.Type.callable(parameters: [item.copy()], result: types.Type.boolean, fails: [], effects: types.any_effects()))], result: types.Type.boolean)
+    else if name == "find"
+        return plain([takes("test", type: types.Type.callable(parameters: [item.copy()], result: types.Type.boolean, fails: [], effects: types.any_effects()))], result: types.optional_of(item.copy()))
+    else if name == "to_list"
+        return plain([], result: types.Type.list(item: item.copy()))
+    end
+    return nothing
+end
+
+// The whole-number type of a fixed size that a function of Integer converts to: "Int8" for `to_int8`.
+// Empty text for any other name.
+public function converts_to(name: Text) returns Text
+    for size in types.sized_names()
+        if name == "to_{size.to_lower()}"
+            return size.copy()
+        end
+    end
+    return ""
+end
+
+// The type a whole number converts to without a check, for `to_uint64`, `to_int32` and the like: a type
+// where every value of `receiver` fits. Empty text for any other name.
+public function widens_to(receiver: types.Type, name: Text) returns Text
+    const from = types.small_name(receiver)
+    if from.is_empty() or types.is_wide(receiver)
+        return ""
+    end
+    const from_bits = types.bits_of(from)
+    if types.is_unsigned(from)
+        for size in ["UInt16", "UInt32", "UInt64", "UInt128"]
+            if name == "to_{size.to_lower()}" and types.bits_of(size) > from_bits
+                return size.copy()
+            end
+        end
+        for size in ["Int16", "Int32"]
+            if name == "to_{size.to_lower()}" and types.bits_of(size) > from_bits
+                return size.copy()
+            end
+        end
+        return ""
+    end
+    for size in ["Int16", "Int32"]
+        if name == "to_{size.to_lower()}" and types.bits_of(size) > from_bits
+            return size.copy()
+        end
+    end
+    return ""
+end
+
+// The type that `wrapping_to_byte` and the like give: an unsigned type with fewer bits than the
+// receiver, which keeps its lowest bits. Empty text for any other name.
+public function narrows_to(receiver: types.Type, name: Text) returns Text
+    const from = types.small_name(receiver)
+    if not types.is_unsigned(from)
+        return ""
+    end
+    for size in ["Byte", "UInt16", "UInt32", "UInt64"]
+        if name == "wrapping_to_{size.to_lower()}" and types.bits_of(size) < types.bits_of(from)
+            return size.copy()
+        end
+    end
+    return ""
+end
+
+// The built-in function `name` for a Byte or a whole number of a fixed size, if there is one.
+function small_method(receiver: types.Type, name: Text) returns Signature?
+    if not widens_to(receiver, name: name).is_empty()
+        return plain([], result: sized_or_byte(widens_to(receiver, name: name)))
+    else if not narrows_to(receiver, name: name).is_empty()
+        return plain([], result: sized_or_byte(narrows_to(receiver, name: name)))
+    else if name == "to_integer" and (types.is_uint64(receiver) or types.is_wide(receiver))
+        return failing([], result: types.Type.integer, problem: "ConversionError")
+    else if name == "to_int128" and types.small_name(receiver) == "UInt128"
+        return failing([], result: types.Type.sized(name: "Int128"), problem: "ConversionError")
+    else if name == "to_int128" and not types.is_wide(receiver)  // every value of the smaller types fits
+        return plain([], result: types.Type.sized(name: "Int128"))
+    else if name == "to_uint128" and types.small_name(receiver) == "Int128"
+        return failing([], result: types.Type.sized(name: "UInt128"), problem: "ConversionError")
+    else if name == "to_uint64" and types.is_wide(receiver)
+        return failing([], result: types.Type.sized(name: "UInt64"), problem: "ConversionError")
+    else if name == "to_byte" and not types.is_wide(receiver) and types.small_name(receiver) != "Byte"
+        return failing([], result: types.Type.byte, problem: "ConversionError")
+    else if not types.is_wide(receiver) and not converts_to(name).is_empty() and converts_to(name) != "Int128" and converts_to(name) != "UInt128" and converts_to(name) != types.small_name(receiver)
+        return failing([], result: types.Type.sized(name: converts_to(name)), problem: "ConversionError")
+    else if name == "to_integer"
+        return plain([], result: types.Type.integer)
+    else if name == "to_text"
+        return plain([], result: types.Type.text)
+    else if name == "divided_by"
+        return plain([takes("divisor", type: receiver.copy())], result: receiver.copy())
+    else if name == "absolute" and not types.is_unsigned(types.small_name(receiver))
+        return plain([], result: receiver.copy())
+    else if ["bit_and", "bit_or", "bit_xor", "wrapping_add", "wrapping_subtract", "wrapping_multiply"].contains(name)
+        return plain([takes("other", type: receiver.copy())], result: receiver.copy())
+    else if name == "bit_not"
+        return plain([], result: receiver.copy())
+    else if name == "shifted_left" or name == "shifted_right" or name == "wrapping_shifted_left"
+        return plain([takes("by", type: types.Type.integer)], result: receiver.copy())
+    end
+    return nothing
+end
+
+function sized_or_byte(name: Text) returns types.Type
+    if name == "Byte"
+        return types.Type.byte
+    end
+    return types.Type.sized(name: name.copy())
+end
+
+// The built-in function `name` for a value of type `receiver`, if there is one.
+public function method(receiver: types.Type, name: Text) returns Signature?
+    match receiver
+        case text
+            return text_method(name)
+        case integer
+            if name == "to_decimal"
+                return plain([], result: types.Type.decimal)
+            else if name == "to_float"
+                return plain([], result: types.Type.float)
+            else if name == "to_byte"
+                return failing([], result: types.Type.byte, problem: "ConversionError")
+            else if converts_to(name) == "Int128"  // every Integer fits
+                return plain([], result: types.Type.sized(name: "Int128"))
+            else if not converts_to(name).is_empty()
+                return failing([], result: types.Type.sized(name: converts_to(name)), problem: "ConversionError")
+            else if name == "to_text"
+                return plain([], result: types.Type.text)
+            else if name == "divided_by"
+                return plain([takes("divisor", type: types.Type.integer)], result: types.Type.integer)
+            else if name == "absolute"
+                return plain([], result: types.Type.integer)
+            else if name == "bit_and" or name == "bit_or" or name == "bit_xor"
+                return plain([takes("other", type: types.Type.integer)], result: types.Type.integer)
+            else if name == "bit_not"
+                return plain([], result: types.Type.integer)
+            else if name == "shifted_left" or name == "shifted_right"
+                return plain([takes("by", type: types.Type.integer)], result: types.Type.integer)
+            else if name == "power"
+                return plain([takes("exponent", type: types.Type.integer)], result: types.Type.integer)
+            else if name == "gcd" or name == "lcm" or name == "minimum" or name == "maximum"
+                return plain([takes("other", type: types.Type.integer)], result: types.Type.integer)
+            end
+            return nothing
+        case decimal
+            if name == "to_integer"
+                return plain([], result: types.Type.integer)
+            else if name == "to_text"
+                return plain([], result: types.Type.text)
+            else if name == "round"
+                return plain([takes("places", type: types.Type.integer)], result: types.Type.decimal)
+            else if name == "round_with"
+                return plain([takes("places", type: types.Type.integer), takes("mode", type: types.Type.text)], result: types.Type.decimal)
+            else if name == "divided_by"
+                return plain([takes("divisor", type: types.Type.decimal), takes("places", type: types.Type.integer)], result: types.Type.decimal)
+            else if name == "absolute"
+                return plain([], result: types.Type.decimal)
+            else if name == "to_float"
+                return plain([], result: types.Type.float)
+            else if name == "power"
+                return plain([takes("exponent", type: types.Type.integer)], result: types.Type.decimal)
+            else if name == "minimum" or name == "maximum"
+                return plain([takes("other", type: types.Type.decimal)], result: types.Type.decimal)
+            end
+            return nothing
+        case float
+            return float_method(name)
+        case byte
+            return small_method(receiver, name: name)
+        case sized(size)
+            return small_method(receiver, name: name)
+        case bytes
+            return bytes_method(name)
+        case boolean
+            if name == "to_text"
+                return plain([], result: types.Type.text)
+            end
+            return nothing
+        case list(item)
+            return list_method(receiver, item: item, name: name)
+        case channel(item)
+            if name == "send"
+                return Signature(parameters: [takes("value", type: item.copy())], returns: types.Type.no_value, fails: [], mutates: false, moves: ["value"], special: "")
+            else if name == "receive"
+                return plain([], result: types.optional_of(item.copy()))
+            else if name == "close"
+                return plain([], result: types.Type.no_value)
+            end
+            return nothing
+        case map(key, value)
+            return map_method(key, value: value, name: name)
+        case set(item)
+            return set_method(receiver, item: item, name: name)
+        case queue(item)
+            return queue_method(item, name: name)
+        else
+            return opened_method(receiver, name: name)
+    end
+end
+
+// The names of the built-in functions of a value of type `receiver`, in the order of the alphabet,
+// for an editor to offer after a dot.
+public function method_names(receiver: types.Type) returns List<Text>
+    example method_names(types.Type.boolean) == ["to_text"]
+    example method_names(types.Type.channel(item: types.Type.integer)) == ["close", "receive", "send"]
+    example method_names(types.Type.text).contains("starts_with")
+    example not method_names(types.Type.text).contains("add")
+    example not method_names(types.Type.list(item: types.Type.boolean)).contains("sum")
+
+    const known = ["absolute", "accept", "acos", "asin", "atan", "cos", "exp", "gcd", "lcm", "log", "log10", "log2", "power", "sin", "tan", "add", "add_all", "add_text", "all", "any", "at", "bit_and", "bit_not", "bit_or", "bit_xor", "bytes", "ceiling",
+        "characters", "clear", "close", "close_input", "close_write", "contains", "difference", "divided_by", "ends_with", "filter", "find", "first", "floor", "get", "get_or_set", "has", "index_of", "insert", "intersection",
+        "is_digit", "is_empty", "is_letter", "is_subset_of", "is_whitespace", "join", "keys", "kill", "last", "last_index_of", "length", "lines", "map", "maximum", "minimum", "pop", "port", "read", "read_errors", "read_output",
+        "receive", "receive_from", "remove", "remove_at", "repeat", "replace", "reverse", "round", "round_with", "send", "send_to", "set", "shifted_left", "shifted_right", "slice", "sort", "sort_by",
+        "split", "square_root", "starts_with", "sum", "take", "take_at", "to_byte", "to_bytes", "to_decimal", "to_float", "to_int128", "to_int16", "to_int32", "to_int8",
+        "to_integer", "to_list", "to_lower", "to_queue", "to_set", "to_text", "to_uint128", "to_uint16", "to_uint32", "to_uint64", "to_upper", "trim", "trim_end", "trim_prefix", "trim_start", "trim_suffix", "union", "values", "wait", "wrapping_add", "wrapping_multiply",
+        "wrapping_shifted_left", "wrapping_subtract", "wrapping_to_byte", "wrapping_to_uint16", "wrapping_to_uint32", "wrapping_to_uint64", "write", "write_input"]
+    var names: List<Text> = []
+    for name in known
+        if const found = method(receiver, name: name)
+            names.add(name.copy())
+        end
+    end
+    return names
+end
+
+// The functions of a connection and of a listener (`primer.network`).
+function opened_method(receiver: types.Type, name: Text) returns Signature?
+    const word = types.opened_word(receiver)
+    if word == "connection" and name == "read"
+        return failing([], result: types.Type.optional(inner: types.Type.bytes), problem: "NetError")
+    else if word == "connection" and name == "write"
+        return failing([takes("data", type: types.Type.bytes)], result: types.Type.no_value, problem: "NetError")
+    else if word == "connection" and name == "close_write"
+        return failing([], result: types.Type.no_value, problem: "NetError")
+    else if word == "listener" and name == "accept"
+        return failing([], result: types.connection_type(), problem: "NetError")
+    else if word == "listener" and name == "port"
+        return plain([], result: types.Type.integer)
+    else if word == "udp" and name == "send_to"
+        return failing([takes("data", type: types.Type.bytes), takes("host", type: types.Type.text), takes("port", type: types.Type.integer)], result: types.Type.no_value, problem: "NetError")
+    else if word == "udp" and name == "receive_from"
+        return failing([takes("limit", type: types.Type.integer)], result: types.plain("Datagram"), problem: "NetError")
+    else if word == "udp" and name == "port"
+        return plain([], result: types.Type.integer)
+    else if word == "udp" and name == "close"
+        return plain([], result: types.Type.no_value)
+    else if word == "file" and name == "read"
+        return failing([takes("count", type: types.Type.integer)], result: types.Type.optional(inner: types.Type.bytes), problem: "FileError")
+    else if word == "file" and name == "write"
+        return failing([takes("data", type: types.Type.bytes)], result: types.Type.no_value, problem: "FileError")
+    else if word == "file" and name == "write_text"
+        return failing([takes("text", type: types.Type.text)], result: types.Type.no_value, problem: "FileError")
+    else if word == "file" and name == "flush"
+        return failing([], result: types.Type.no_value, problem: "FileError")
+    else if word == "file" and name == "seek"
+        return failing([takes("to", type: types.Type.integer)], result: types.Type.no_value, problem: "FileError")
+    else if word == "file" and name == "position"
+        return failing([], result: types.Type.integer, problem: "FileError")
+    else if word == "file" and name == "size"
+        return failing([], result: types.Type.integer, problem: "FileError")
+    else if word == "file" and name == "close"
+        return plain([], result: types.Type.no_value)
+    else if word == "child" and name == "write_input"
+        return failing([takes("data", type: types.Type.bytes)], result: types.Type.no_value, problem: "ProcessError")
+    else if word == "child" and name == "close_input"
+        return plain([], result: types.Type.no_value)
+    else if word == "child" and name == "read_output"
+        return failing([takes("count", type: types.Type.integer)], result: types.Type.optional(inner: types.Type.bytes), problem: "ProcessError")
+    else if word == "child" and name == "read_errors"
+        return failing([takes("count", type: types.Type.integer)], result: types.Type.optional(inner: types.Type.bytes), problem: "ProcessError")
+    else if word == "child" and name == "wait"
+        return failing([], result: types.Type.integer, problem: "ProcessError")
+    else if word == "child" and name == "kill"
+        return plain([], result: types.Type.no_value)
+    end
+    return nothing
+end

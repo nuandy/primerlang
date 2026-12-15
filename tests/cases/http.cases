@@ -1,0 +1,465 @@
+=== checker: a failure must be handled
+--- file main.primer
+module main
+import primer.console
+import primer.http
+import primer.network
+function page(url: Text) returns Integer
+ uses network
+ return http.get(url).status
+end
+--- check
+--- problems
+main.primer:7:14 `http.get` can fail with HttpError. Handle it with `else`, or pass it on with `try`.
+=== checker: a program that is right
+--- file main.primer
+module main
+import primer.console
+import primer.http
+import primer.network
+function page(url: Text) returns http.Response fails http.HttpError
+ uses network
+ return try http.get(url)
+end
+function hello(connection: network.Connection) fails http.HttpError
+ const request = (try http.read_request(connection, limit: 1000)) else return
+ try http.write_response(connection, response: http.reply(200, text: "hello {request.path()}"))
+end
+--- check
+=== checker: a scope goes with the call
+--- file main.primer
+module main
+import primer.console
+import primer.http
+import primer.network
+function page(url: Text) returns Integer
+ uses network to "api.example.com"
+ const got = http.get(url) else return 0
+ return got.status
+end
+--- check
+=== checker: asking needs the network
+--- file main.primer
+module main
+import primer.console
+import primer.http
+import primer.network
+function page(url: Text) returns Integer
+ const got = http.get(url) else return 0
+ return got.status
+end
+--- check
+--- problems
+main.primer:6:19 Function `http.get` uses `network`, but function `page` does not declare it. Add `uses network` under its signature.
+=== checker: not inside atomically
+--- file main.primer
+module main
+import primer.console
+import primer.http
+import primer.network
+function page(url: Text) returns Integer
+ uses network
+ var status = 0
+ atomically
+  const got = http.get(url) else return 0
+  status = got.status
+ end
+ return status
+end
+--- check
+--- problems
+main.primer:9:20 Function `http.get` uses `network`, which cannot be held back until the block ends, so it cannot be used inside `atomically`.
+main.primer:9:20 Function `http.get` cannot be called inside `atomically`: it leads to function `send_once`, which uses `write` (line 90 of `primer.http`), and waiting cannot be held back.
+=== example: the example
+--- primer run $PRIMER/examples/http.primer
+--- prints
+The server answered: GET /hello?name=Primer: 200, GET /nowhere: 404, POST /shout: 200
+200 Hello, Primer!
+200 QUIET WORDS
+404 There is no page at /nowhere.
+No answer: Cannot connect to example.com: it is outside `network to "localhost"`, which is all that `ask` and the functions it calls may use
+No answer: Cannot use https://localhost/: `primer.http` asks without TLS. An https:// address is asked with `primer.https`
+=== client: get
+--- primer run $PRIMER/tests/programs/http.primer get ${port}
+--- beside http_peer
+--- prints
+200 (text/plain) hello Primer
+404 (text/plain) no such page
+200 (text/plain) the front page
+--- leaves requests.txt
+GET /hello?name=Primer HTTP/1.1
+    connection: close
+    host: localhost:${port}
+    the body, 0 bytes: 
+GET /missing HTTP/1.1
+    connection: close
+    host: localhost:${port}
+    the body, 0 bytes: 
+GET / HTTP/1.1
+    connection: close
+    host: localhost:${port}
+    the body, 0 bytes: 
+=== client: post and other methods
+--- primer run $PRIMER/tests/programs/http.primer post ${port}
+--- beside http_peer
+--- prints
+200 (text/plain) three
+lines
+of text
+200 (text/upper) LOUD asked by primer
+200 0 bytes
+--- leaves requests.txt
+POST /echo HTTP/1.1
+    connection: close
+    content-length: 19
+    content-type: text/plain
+    host: localhost:${port}
+    the body, 19 bytes: three\nlines\nof text
+PUT /echo HTTP/1.1
+    connection: close
+    content-length: 4
+    content-type: text/upper
+    host: localhost:${port}
+    x-asked-by: primer
+    the body, 4 bytes: loud
+POST /echo HTTP/1.1
+    connection: close
+    content-length: 0
+    content-type: text/plain
+    host: localhost:${port}
+    the body, 0 bytes: 
+=== client: the forms an answer can have
+--- primer run $PRIMER/tests/programs/http.primer forms ${port}
+--- beside http_peer
+--- prints
+200 (text/plain) hello world
+200 (text/plain) all of it
+200 (text/plain) after
+200 (text/plain, more) two
+200 (text/plain) the end
+200 9 0
+302 to /hello
+204 (no type) 
+=== client: answers that send the request on are followed
+--- primer run $PRIMER/tests/programs/http.primer redirects ${port}
+--- beside http_peer
+--- prints
+200 (text/plain) hello you
+200 (text/plain) hello there
+found: 200 (text/plain) GET with 0 bytes and
+see-other: 200 (text/plain) GET with 0 bytes and
+temporary: 200 (text/plain) POST with 4 bytes and content-length, content-type
+permanent: 200 (text/plain) POST with 4 bytes and content-length, content-type
+put: 200 (text/plain) PUT with 4 bytes and authorization, content-length
+elsewhere: 200 (text/plain) GET with 0 bytes and x-kept
+http://localhost:PORT/secure sent the request on to https://localhost/, which `primer.http` cannot ask. An https:// address is asked with `primer.https`
+http://localhost:PORT/loop sent the request on more than 10 times in a row. The last address was http://localhost:PORT/loop
+Cannot connect to 127.0.0.1: it is outside `network to "localhost"`, which is all that `fetch_local` and the functions it calls may use
+=== client: what can go wrong
+--- primer run $PRIMER/tests/programs/http.primer wrong ${port}
+--- beside http_peer
+--- prints
+The answer does not begin as HTTP does: hello there
+The server closed the connection without answering
+The connection was closed before the whole message had arrived
+The header content-length is not a number: many
+The length of a piece of the message is not a number: zz
+This line of the message is not a header: no colon here
+Cannot use https://localhost:${port}/: `primer.http` asks without TLS. An https:// address is asked with `primer.https`
+Cannot use localhost:${port}/: a web address begins with http://
+Cannot use http://localhost:${port}/a b: a web address has no spaces or line ends in it. A space is written %20
+Cannot use http://localhost:0/: 0 is not a port (1 to 65535)
+Cannot use http://:80/: it names no host
+0 (text/plain; charset=utf-8) A method is written in capital letters, such as GET, and this is get
+0 (text/plain; charset=utf-8) The header x-one has a line end in it
+=== client: nobody listens
+--- primer run $PRIMER/tests/programs/http.primer get ${port}
+--- beside network_peer nobody
+--- prints
+Cannot connect to localhost port ${port}: Connection refused
+Cannot connect to localhost port ${port}: Connection refused
+Cannot connect to localhost port ${port}: Connection refused
+=== client: a scope goes with the call
+--- primer run $PRIMER/tests/programs/http.primer scoped ${port}
+--- beside http_peer
+--- prints
+200 (text/plain) hello scoped
+Cannot connect to 127.0.0.1: it is outside `network to "localhost"`, which is all that `fetch_local` and the functions it calls may use
+200 (text/plain) hello free
+=== server: the program as a server
+--- link callers.primer $PRIMER/tests/programs/callers.primer
+--- file main.primer
+module main
+
+import callers
+import primer.clock
+import primer.console
+import primer.environment
+import primer.network
+import primer.process
+
+// Runs tests/programs/http.primer as a server for ten callers, and gives what it printed.
+function served(primer: Text, port: Integer) returns Text
+    uses process
+
+    const done = process.run("{primer}/primer", arguments: ["run", "{primer}/tests/programs/http.primer", "serve", "{port}", "10"]) else return error.message.copy()
+    return "{callers.text_of(done.output)}{callers.text_of(done.errors)}The server ended with status {done.exit_code}."
+end
+
+function shown(reply: callers.Reply) returns Text
+    return "{reply.status} {callers.text_of(reply.body)}"
+end
+
+// What came back, with its line ends made visible.
+function raw(text: Text) returns Text
+    return text.replace("\r\n", with: "\\r\\n")
+end
+
+function calls(port: Integer) returns Text
+    uses clock, console, network
+
+    const first = callers.ask(port, method: "GET", target: "/hello?name=Primer+tests", body: [], headers: [])
+    console.print("{shown(first)} ({callers.headers_of(first)})")
+    console.print(shown(callers.ask(port, method: "GET", target: "/hello", body: [], headers: [])))
+    const echoed = callers.ask(port, method: "POST", target: "/echo", body: [0, 1, 32, 98, 121, 116, 101, 115], headers: ["Content-Type: application/x-thing"])
+    console.print("{echoed.status} {echoed.body} ({callers.headers_of(echoed)})")
+    console.print(raw(callers.exchange(port, request: "POST /echo HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nsen\r\nb\r\nt in pieces\r\n0\r\n\r\n")))
+    console.print(shown(callers.ask(port, method: "GET", target: "/nowhere%20else", body: [], headers: [])))
+    console.print(shown(callers.ask(port, method: "DELETE", target: "/hello", body: [], headers: [])))
+    console.print(raw(callers.exchange(port, request: "hello\r\n\r\n")))
+    console.print(raw(callers.exchange(port, request: "POST /echo HTTP/1.1\r\nContent-Length: 2000\r\n\r\n")))
+    console.print("[{callers.exchange(port, request: "")}]")
+    console.print(raw(callers.exchange_in_two(port, first: "POST /echo HTTP/1.1\r\nExpect: 100-continue\r\nContent-Length: 5\r\n\r\n", wanted: "HTTP/1.1 100 Continue\r\n\r\n", second: "later")))
+    return ""
+end
+
+function main()
+    uses clock, console, environment, network, process
+
+    const port = callers.free_port()
+    var said: List<Text> = []
+    together
+        start served(environment.arguments()[0], port: port)
+        start calls(port)
+    end into said
+    console.print(said[0])
+end
+--- run
+--- arguments
+$PRIMER
+--- prints
+200 hello Primer tests (connection: close, content-length: 18, content-type: text/plain; charset=utf-8)
+200 hello you
+200 [0, 1, 32, 98, 121, 116, 101, 115] (connection: close, content-length: 8, content-type: application/x-thing, x-length: 8)
+HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\nx-length: 14\r\ncontent-length: 14\r\nconnection: close\r\n\r\nsent in pieces
+404 nothing at /nowhere else
+405 DELETE is not for /hello
+HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 46\r\nconnection: close\r\n\r\nThe request does not begin as HTTP does: hello
+HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 65\r\nconnection: close\r\n\r\nThe message is 2000 bytes long, and the most that is read is 1000
+[]
+HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\nx-length: 5\r\ncontent-length: 5\r\nconnection: close\r\n\r\nlater
+GET /hello?name=Primer+tests -> 200
+GET /hello -> 200
+POST /echo -> 200
+POST /echo -> 200
+GET /nowhere%20else -> 404
+DELETE /hello -> 405
+The request does not begin as HTTP does: hello
+The message is 2000 bytes long, and the most that is read is 1000
+closed without a request
+POST /echo -> 200
+The server ended with status 0.
+=== server: a request that leaves a doubt about where it ends is refused
+--- link callers.primer $PRIMER/tests/programs/callers.primer
+--- file main.primer
+module main
+
+import callers
+import primer.clock
+import primer.console
+import primer.environment
+import primer.network
+import primer.process
+
+// Runs tests/programs/http.primer as a server for seven callers, and gives what it printed.
+function served(primer: Text, port: Integer) returns Text
+    uses process
+
+    const done = process.run("{primer}/primer", arguments: ["run", "{primer}/tests/programs/http.primer", "serve", "{port}", "7"]) else return error.message.copy()
+    return "{callers.text_of(done.output)}{callers.text_of(done.errors)}The server ended with status {done.exit_code}."
+end
+
+function shown(reply: callers.Reply) returns Text
+    return "{reply.status} {callers.text_of(reply.body)}"
+end
+
+// What came back, with its line ends made visible.
+function raw(text: Text) returns Text
+    return text.replace("\r\n", with: "\\r\\n")
+end
+
+function calls(port: Integer) returns Text
+    uses clock, console, network
+
+    // Two headers that say in two ways where the request ends: what follows could be read as a second request.
+    console.print(raw(callers.exchange(port, request: "POST /echo HTTP/1.1\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /hidden HTTP/1.1\r\n\r\n")))
+    console.print(raw(callers.exchange(port, request: "POST /echo HTTP/1.1\r\nTransfer-Encoding: xchunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n")))
+    console.print(raw(callers.exchange(port, request: "POST /echo HTTP/1.1\r\nTransfer-Encoding: gzip, chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n")))
+    console.print(raw(callers.exchange(port, request: "POST /echo HTTP/1.1\r\nContent-Length: +4\r\n\r\nabcd")))
+    console.print(raw(callers.exchange(port, request: "POST /echo HTTP/1.1\r\nContent-Length: 4\r\nContent-Length: 4\r\n\r\nabcd")))
+    // Lines after the last piece, more of them than a whole request may be long.
+    var lines = ""
+    for number in range(1, to: 40)
+        lines = lines + "x-line-{number}: thirty letters of nothing at all\r\n"
+    end
+    console.print(raw(callers.exchange(port, request: "POST /echo HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n{lines}\r\n")))
+    console.print(raw(callers.exchange(port, request: "POST /echo HTTP/1.1\r\nTransfer-Encoding: Chunked\r\n\r\n3\r\nabc\r\n0\r\nx-line: one\r\n\r\n")))
+    return ""
+end
+
+function main()
+    uses clock, console, environment, network, process
+
+    const port = callers.free_port()
+    var said: List<Text> = []
+    together
+        start served(environment.arguments()[0], port: port)
+        start calls(port)
+    end into said
+    console.print(said[0])
+end
+--- run
+--- arguments
+$PRIMER
+--- prints
+HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 111\r\nconnection: close\r\n\r\nThe message has the header transfer-encoding and the header content-length, which say in two ways where it ends
+HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 92\r\nconnection: close\r\n\r\nThe header transfer-encoding is `xchunked`, and `chunked` is the only one that is understood
+HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 97\r\nconnection: close\r\n\r\nThe header transfer-encoding is `gzip, chunked`, and `chunked` is the only one that is understood
+HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 45\r\nconnection: close\r\n\r\nThe header content-length is not a number: +4
+HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 47\r\nconnection: close\r\n\r\nThe header content-length is not a number: 4, 4
+HTTP/1.1 400 Bad Request\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: 69\r\nconnection: close\r\n\r\nThe message is longer than 1000 bytes, which is the most that is read
+HTTP/1.1 200 OK\r\ncontent-type: application/octet-stream\r\nx-length: 3\r\ncontent-length: 3\r\nconnection: close\r\n\r\nabc
+The message has the header transfer-encoding and the header content-length, which say in two ways where it ends
+The header transfer-encoding is `xchunked`, and `chunked` is the only one that is understood
+The header transfer-encoding is `gzip, chunked`, and `chunked` is the only one that is understood
+The header content-length is not a number: +4
+The header content-length is not a number: 4, 4
+The message is longer than 1000 bytes, which is the most that is read
+POST /echo -> 200
+The server ended with status 0.
+=== example: a server and the programs that ask it, in one program
+--- primer run $PRIMER/examples/http.primer
+--- prints
+The server answered: GET /hello?name=Primer: 200, GET /nowhere: 404, POST /shout: 200
+200 Hello, Primer!
+200 QUIET WORDS
+404 There is no page at /nowhere.
+No answer: Cannot connect to example.com: it is outside `network to "localhost"`, which is all that `ask` and the functions it calls may use
+No answer: Cannot use https://localhost/: `primer.http` asks without TLS. An https:// address is asked with `primer.https`
+=== example: what the example may touch
+--- primer check --effects $PRIMER/examples/http.primer
+--- prints
+console
+network to localhost
+=== replay: asking for pages
+--- primer run --record run.trace $PRIMER/tests/programs/http.primer get ${port}
+--- beside http_peer
+--- prints
+200 (text/plain) hello Primer
+404 (text/plain) no such page
+200 (text/plain) the front page
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+200 (text/plain) hello Primer
+404 (text/plain) no such page
+200 (text/plain) the front page
+--- says
+The replay did what was recorded.
+=== replay: every form an answer can have
+--- primer run --record run.trace $PRIMER/tests/programs/http.primer forms ${port}
+--- beside http_peer
+--- prints
+200 (text/plain) hello world
+200 (text/plain) all of it
+200 (text/plain) after
+200 (text/plain, more) two
+200 (text/plain) the end
+200 9 0
+302 to /hello
+204 (no type) 
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+200 (text/plain) hello world
+200 (text/plain) all of it
+200 (text/plain) after
+200 (text/plain, more) two
+200 (text/plain) the end
+200 9 0
+302 to /hello
+204 (no type) 
+--- says
+The replay did what was recorded.
+=== replay: a scope that went with a call
+--- primer run --record run.trace $PRIMER/tests/programs/http.primer scoped ${port}
+--- beside http_peer
+--- prints
+200 (text/plain) hello scoped
+Cannot connect to 127.0.0.1: it is outside `network to "localhost"`, which is all that `fetch_local` and the functions it calls may use
+200 (text/plain) hello free
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay run.trace
+--- prints
+200 (text/plain) hello scoped
+Cannot connect to 127.0.0.1: it is outside `network to "localhost"`, which is all that `fetch_local` and the functions it calls may use
+200 (text/plain) hello free
+--- says
+The replay did what was recorded.
+=== http: an answer in pieces that comes a few bytes at a time is looked at once
+--- file main.primer
+module main
+
+import primer.console
+import primer.http
+
+function main()
+    uses console
+    // 300 pieces of one byte each, as a caller gets them from a connection: a few bytes more each time.
+    var whole = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n"
+    for piece in range(1, to: 300)
+        whole = whole + "1\r\nx\r\n"
+    end
+    whole = whole + "0\r\nlast: line\r\n\r\n"
+    const all = whole.to_bytes()
+    var seen = http.nothing_seen()
+    var come: Bytes = []
+    var looks = 0
+    var at = 0
+    while at < all.length()
+        var step = 7
+        if at + step > all.length()
+            step = all.length() - at
+        end
+        come.add_all(all.slice(at, length: step))
+        at = at + step
+        looks = looks + 1
+        const found = http.answer_after(come, head_only: false, ended: false, seen: change seen) else
+            console.print(error.message)
+            return
+        end
+        if const answer = found
+            console.print("after {looks} looks: {answer.status}, {answer.body.length()} bytes, the same as in one look: {found == (http.answer_in(all, head_only: false, ended: false) else http.failed())}")
+            console.print("everything had come: {at == all.length()}")
+            return
+        end
+    end
+    console.print("no answer")
+end
+--- run
+--- prints
+after 267 looks: 200, 300 bytes, the same as in one look: true
+everything had come: true

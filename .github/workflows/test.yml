@@ -1,0 +1,116 @@
+# The checks of Primer on GitHub.
+#
+# For each push to main and each pull request, a short check on Linux on x86-64 (`check`): the compiler is
+# built from the release, it makes itself the same twice (bootstrap/update.sh), every file is in the
+# layout, and a few groups of cases that take little time run. Every case runs only when it is started by
+# hand (Actions, Tests, Run workflow; or `gh workflow run test.yml`), on Linux and on macOS, and on all four
+# platforms for each release (release.yml). Started by hand with check_memory (`gh workflow run test.yml -f check_memory=true`),
+# every program on Linux is made with the memory checker, which takes longer: the groups are shared among
+# four machines (`sh tests/run.sh --part`), each of which lets a program have four times as many mappings
+# of memory as Linux does (the checker makes one for each block, with a page after it): more, and a program
+# that makes too many runs the machine out of memory, which then shuts down, in place of stopping itself.
+#
+# The compiler is kept between runs, under a hash of what it is built from, with the release it was built
+# with (bootstrap/stage0/): a change to the cases or the documents alone does not build it again, nor check
+# again that it makes itself the same twice, which the same source did before. A case that builds the
+# compiler the first time still has that release to build it with.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      check_memory:
+        description: Every program made with the memory checker (sh tests/run.sh --check-memory), on Linux only
+        type: boolean
+        default: false
+
+jobs:
+  check:
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: The compiler, if the same source built it before
+        id: built
+        uses: actions/cache@v6
+        with:
+          path: |
+            primerc
+            primerc.id
+            bootstrap/stage0
+          key: primerc-${{ runner.os }}-${{ hashFiles('compiler/**', 'library/**', 'bootstrap/**') }}
+      - name: Build the compiler, which makes itself the same twice
+        if: steps.built.outputs.cache-hit != 'true'
+        run: sh bootstrap/update.sh
+      - name: The compiler that was kept is newer than its source, which was just checked out
+        if: steps.built.outputs.cache-hit == 'true'
+        run: touch primerc
+      - name: Every file in the layout
+        run: ./primer format --check .
+      - name: A few groups of cases
+        run: sh tests/run.sh syntax format options
+
+  linux:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.check_memory && 60 || 25 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.check_memory && '[1, 2, 3, 4]' || '[1]') }}
+    name: ${{ inputs.check_memory && format('linux, checked, part {0} of 4', matrix.part) || 'linux' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: The compiler, if the same source built it before
+        id: built
+        uses: actions/cache@v6
+        with:
+          path: |
+            primerc
+            primerc.id
+            bootstrap/stage0
+          key: primerc-${{ runner.os }}-${{ hashFiles('compiler/**', 'library/**', 'bootstrap/**') }}
+      - name: Build the compiler
+        if: steps.built.outputs.cache-hit != 'true'
+        run: sh bootstrap/build.sh
+      - name: The compiler that was kept is newer than its source, which was just checked out
+        if: steps.built.outputs.cache-hit == 'true'
+        run: touch primerc
+      - name: A debugger, for the case that tries one with a program made with --debug
+        run: command -v gdb > /dev/null || { sudo apt-get update -q && sudo apt-get install -y -q gdb; }
+      - name: Run the cases
+        run: |
+          if [ "${{ inputs.check_memory }}" = true ]; then
+            sudo sysctl -q -w vm.max_map_count=262144
+            PRIMER_TESTS_PATIENCE=900 sh tests/run.sh --check-memory --part ${{ matrix.part }}/4
+          else
+            sh tests/run.sh
+          fi
+
+  macos:
+    if: github.event_name == 'workflow_dispatch' && !inputs.check_memory
+    runs-on: macos-latest  # Apple silicon
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: The compiler, if the same source built it before
+        id: built
+        uses: actions/cache@v6
+        with:
+          path: |
+            primerc
+            primerc.id
+            bootstrap/stage0
+          key: primerc-${{ runner.os }}-${{ hashFiles('compiler/**', 'library/**', 'bootstrap/**') }}
+      - name: Build the compiler
+        if: steps.built.outputs.cache-hit != 'true'
+        run: sh bootstrap/build.sh
+      - name: The compiler that was kept is newer than its source, which was just checked out
+        if: steps.built.outputs.cache-hit == 'true'
+        run: touch primerc
+      - name: Run the cases
+        run: sh tests/run.sh

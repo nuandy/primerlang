@@ -1,0 +1,4031 @@
+// Machine code for ARM64 from the intermediate form (`ir`): the native backend's first target, a kernel on
+// QEMU's `virt` machine.
+//
+// Each value of a function has a word of its frame, at `sp` plus eight times its number, and each step
+// reads what it needs from there into x9 to x12 and writes what it makes back: no value is kept in a
+// register from one step to the next yet.
+//
+// What is made is a list of instructions, each with its encoding (the 32 bits the processor reads, as the
+// Arm Architecture Reference Manual gives them) and its text in assembly. A branch to a label is encoded
+// once every label has its place (`code`). The text is for reading, and for checking the encodings: an
+// assembler given it makes the same bytes. Everything is in one piece, and refers only to labels of it,
+// from where it is used, so nothing is left for a linker: the piece is put at the address the machine
+// starts from (`elf`).
+module arm64
+
+import ir
+
+// One thing of the code.
+public variant Op
+    label(name: Text)
+    word(value: Integer, text: Text)                 // an instruction, encoded
+    words(values: List<Integer>, texts: List<Text>)  // instructions that go together
+    // `b`, `bl`, `b.cond`, `cbz`, `cbnz` or `adr` to a label: encoded when the labels have their places
+    to_label(kind: Text, register: Integer, condition: Integer, target: Text)
+    data(values: List<Integer>)           // bytes
+    difference(target: Text, from: Text)  // 8 bytes: how far `target` is after `from`
+    address(target: Text)                 // 8 bytes: where `target` is, which the system's linker writes
+    // where the thread's own word for its task is (`primer_task_tls`), into the register: for a program for
+    // Linux linked with the C library, whose threads have that word; 12 bytes, which put 0 there otherwise
+    task_slot(register: Integer)
+    space(count: Integer)  // that many zeros
+    align(to: Integer)     // up to a multiple of `to` bytes
+end
+
+public record Problem
+    message: Text
+end
+
+// ----- a kernel -----
+
+// The code of a kernel: where the machine starts, which gives it a stack and calls `main`, then the
+// functions, then the bytes of the texts written in the program, then the stack.
+public function kernel(unit: ir.Unit) returns List<Op>
+    // The machine starts here: the table of exceptions, a stack, and `main`. When `main` ends, it waits.
+    var ops = [Op.label(name: "_start"), to_label("adr", register: 9, target: "exceptions"), plain(3575169033, text: "msr vbar_el1, x9"), plain(3573759967, text: "isb")]
+    // the floating point unit, which is off when the machine starts: a Float's instructions would fault
+    ops.add(plain(3533702665, text: "mov x9, #3145728"))
+    ops.add(plain(3575124041, text: "msr cpacr_el1, x9"))
+    ops.add(plain(3573759967, text: "isb"))
+    ops.add(to_label("adr", register: 9, target: "stack_top"))
+    ops.add(add_immediate(31, from: 9, number: 0))
+    ops.add(to_label("bl", register: 0, target: unit.main.copy()))
+    ops.add(Op.label(name: "halt"))
+    ops.add(plain(3573751903, text: "wfe"))
+    ops.add(to_label("b", register: 0, target: "halt"))
+    // What stops the program, with the line in x0 and what goes in the message in x2: `stop`, of
+    // `primer.kernel`, makes the message and gives it to the kernel's `stopped`.
+    const reasons = ["primer_stop_overflow", "primer_stop_division", "primer_stop_ended", "primer_stop_shift", "", "", "primer_stop_float", "", "primer_stop_root", "primer_stop_float_integer"]
+    for position, reason in reasons
+        if not reason.is_empty()
+            ops.add(Op.label(name: reason.copy()))
+            constant(change ops, register: 1, number: position + 1)
+            ops.add(to_label("b", register: 0, target: "primer_stop"))
+        end
+    end
+    ops.add(Op.label(name: "primer_stop"))
+    ops.add(move_wide(3531603968, register: 3, piece: 0, shift: 0, name: "movz"))
+    ops.add(to_label("bl", register: 0, target: "f_primer_kernel_stop"))
+    ops.add(to_label("b", register: 0, target: "halt"))
+    exception_table(change ops, faulted: unit.hooks.get("faulted") else "halt")
+    interrupt_entry(change ops, interrupted: unit.hooks.get("interrupted") else "halt")
+    for position, routine in unit.functions
+        function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: false)
+    end
+    for position, text in unit.texts
+        var bytes: List<Integer> = []
+        for byte in text.bytes()
+            bytes.add(byte)
+        end
+        bytes.add(0)
+        ops.add(Op.align(to: 8))  // words can be copied from it
+        ops.add(Op.label(name: "text_{position}"))
+        ops.add(Op.data(values: move bytes))
+    end
+    tables(change ops, unit: unit)
+    text_headers(change ops, unit: unit)
+    ops.add(Op.align(to: 16))
+    ops.add(Op.label(name: "stack_bottom"))
+    ops.add(Op.space(count: 65536))
+    ops.add(Op.label(name: "stack_top"))
+    ops.add(Op.space(count: 8192))             // the stack an exception is reported on: the kernel's own may be what went wrong
+    ops.add(Op.label(name: "exception_stack_top"))
+    ops.add(Op.label(name: "primer_scratch"))  // `memory.scratch()`: where a message is made when memory may be wrong
+    ops.add(Op.space(count: 4096))
+    ops.add(Op.label(name: "primer_state"))    // `memory.state()`
+    ops.add(Op.space(count: 4096))
+    return far_addresses(ops)
+end
+
+// ----- a program for Linux -----
+
+// `primer_c_NAME` for each function of C the program calls: it is given words, as every function here is,
+// and calls the C function as C does: a Float in a register of its own (d0 on), the others one after
+// another (x0 on), and what comes back made a word: a Float's bits, a smaller number widened as its type
+// says, a `bool`'s byte, or a pair (`struct primer_bytes`) put at the place it was given last.
+function foreign_stubs(change ops: List<Op>, unit: ir.Unit, prefix: Text)
+    for one in unit.foreign
+        ops.add(Op.label(name: "primer_c_{one.name}"))
+        ops.add(plain(2847833085, text: "stp x29, x30, [sp, #-32]!"))
+        ops.add(add_immediate(29, from: 31, number: 0))
+        if one.result == "bytes"
+            ops.add(store(8, register: one.floats.length() - 1, base: 31, offset: 16))
+        end
+        var given = one.floats.length()
+        if one.result == "bytes"
+            given = given - 1
+        end
+        var next_float = 0
+        for position, float in one.floats
+            if float and position < given
+                ops.add(plain(2657550336 + position * 32 + next_float, text: "fmov d{next_float}, x{position}"))
+                next_float = next_float + 1
+            end
+        end
+        var next_word = 0
+        for position, float in one.floats
+            if not float and position < given
+                if position != next_word
+                    ops.add(moved(next_word, from: position))
+                end
+                next_word = next_word + 1
+            end
+        end
+        ops.add(to_label("bl", register: 0, target: "{prefix}{one.name}"))
+        if one.result == "float"
+            ops.add(plain(2657484800, text: "fmov x0, d0"))
+        else if one.result == "int8"
+            ops.add(plain(2470452224, text: "sxtb x0, w0"))
+        else if one.result == "int16"
+            ops.add(plain(2470460416, text: "sxth x0, w0"))
+        else if one.result == "int32"
+            ops.add(plain(2470476800, text: "sxtw x0, w0"))
+        else if one.result == "uint8" or one.result == "bool"
+            ops.add(plain(2453675008, text: "and x0, x0, #0xff"))
+        else if one.result == "uint16"
+            ops.add(plain(2453683200, text: "and x0, x0, #0xffff"))
+        else if one.result == "uint32"
+            ops.add(plain(704644064, text: "mov w0, w0"))
+        else if one.result == "bytes"
+            ops.add(load(8, register: 9, base: 31, offset: 16))
+            ops.add(pair(2835349504, first: 0, second: 1, base: 9, offset: 0, form: "stp"))
+        end
+        ops.add(plain(2831318013, text: "ldp x29, x30, [sp], #32"))
+        ops.add(plain(3596551104, text: "ret"))
+    end
+end
+
+// The code as the system's assembler reads it, for a program that is linked with C code by the system's
+// linker: `_start` is also `main` (named `main_name`, as C names it there), and what the program writes is
+// in the data, from `primer_writable` on, so the code reaches it by how far it is, which the linker works
+// out (as `far_addresses` does for any address in a large program).
+public function linked_listing(ops: List<Op>, main_name: Text) returns Text
+    var writable: List<Text> = []
+    var after = false
+    for one in ops
+        match one
+            case label(name)
+                if name == "primer_writable"
+                    after = true
+                end
+                if after
+                    writable.add(name.copy())
+                end
+            else
+        end
+    end
+    var none: List<Text> = []
+    const data_labels = none.to_set()
+    var labelled = data_labels.copy()
+    for name in writable
+        labelled.add(name.copy())
+    end
+    var lines = ["// A program written in Primer, linked with C code.", "    .text", "    .globl {main_name}", "    .p2align 2"]
+    const conditions = ["eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le"]
+    var count = 0
+    for position, one in ops
+        match one
+            case label(name)
+                if name == "primer_writable"
+                    lines.add("    .data")
+                    lines.add("    .p2align 4")
+                end
+                if name == "_start"
+                    lines.add("{main_name}:")
+                end
+                lines.add("{name}:")
+            case word(value, text)
+                lines.add("    {text}")
+            case words(values, texts)
+                for text in texts
+                    lines.add("    {text}")
+                end
+            case to_label(kind, register, condition, target)
+                if kind == "adr" and labelled.contains(target)  // in the data: by how far it is
+                    const word = "linked_far_{count}"
+                    count = count + 1
+                    lines.add("    adr x{register}, {word}")
+                    lines.add("    ldr x17, [x{register}]")
+                    lines.add("    add x{register}, x{register}, x17")
+                    lines.add("    b {word}_after")
+                    lines.add("    .p2align 3")
+                    lines.add("{word}:")
+                    lines.add("    .quad {target} - {word}")
+                    lines.add("{word}_after:")
+                else if kind == "b.cond"
+                    lines.add("    b.{conditions[condition]} {target}")
+                else if kind == "ldr_d"
+                    lines.add("    ldr d{register}, {target}")
+                else if kind == "cbz" or kind == "cbnz" or kind == "adr"
+                    lines.add("    {kind} x{register}, {target}")
+                else
+                    lines.add("    {kind} {target}")
+                end
+            case data(values)
+                if not values.is_empty()
+                    var shown: List<Text> = []
+                    for value in values
+                        shown.add(value.to_text())
+                    end
+                    lines.add("    .byte {shown.join(", ")}")
+                end
+            case space(count_of)
+                if count_of > 0
+                    lines.add("    .space {count_of}")
+                end
+            case difference(target, from)
+                lines.add("    .quad {target} - {from}")
+            case address(target)
+                lines.add("    .quad {target}")
+            case task_slot(register)  // a thread-local word of the executable: local-exec
+                lines.add("    mrs x{register}, tpidr_el0")
+                lines.add("    add x{register}, x{register}, #:tprel_hi12:primer_task_tls, lsl #12")
+                lines.add("    add x{register}, x{register}, #:tprel_lo12_nc:primer_task_tls")
+            case align(to)
+                var next_is_writable = false
+                if position + 1 < ops.length()
+                    match ops[position + 1]
+                        case label(name)
+                            next_is_writable = name == "primer_writable"
+                        else
+                            next_is_writable = false
+                    end
+                end
+                if not next_is_writable  // the data begins a section of its own
+                    lines.add("    .balign {to}")
+                end
+        end
+    end
+    if main_name == "main"  // Linux: the thread's own word for its task, and a stack that is not run
+        lines.add("    .section .tbss,\"awT\",@nobits")
+        lines.add("    .p2align 3")
+        lines.add("primer_task_tls:")
+        lines.add("    .zero 8")
+        lines.add("    .section .note.GNU-stack,\"\",@progbits")
+    end
+    lines.add("")
+    return lines.join("\n")
+end
+
+// The handler of a signal, as a function of C with the signal in x0: the platform's `signalled`. What it
+// changes of the registers, the system puts back as it returns.
+function signal_handler(change ops: List<Op>, signalled: Text)
+    ops.add(Op.label(name: "primer_signal"))
+    ops.add(plain(2847898621, text: "stp x29, x30, [sp, #-16]!"))
+    ops.add(add_immediate(29, from: 31, number: 0))
+    ops.add(to_label("bl", register: 0, target: signalled.copy()))
+    ops.add(plain(2831252477, text: "ldp x29, x30, [sp], #16"))
+    ops.add(plain(3596551104, text: "ret"))
+end
+
+// Each function of the image, for the platform's `faulted`, which says which of the program's own a
+// program ran out of stack in: where its code is, from the table; its line; and where its name is as
+// written (with a zero after it), from the table, or 0 for a function that is not the program's own. The
+// count first, 8 bytes each.
+function function_table(change ops: List<Op>, unit: ir.Unit, prebuilt: Prebuilt)
+    ops.add(Op.align(to: 8))
+    ops.add(Op.label(name: "primer_functions"))
+    ops.add(Op.data(values: eight_bytes(unit.functions.length() + prebuilt.compiled.length())))
+    var names: List<Op> = []
+    for position, routine in unit.functions
+        ops.add(Op.difference(target: routine.name.copy(), from: "primer_functions"))
+        ops.add(Op.data(values: eight_bytes(routine.line)))
+        const name = unit.named.get(routine.name) else ""
+        if name.is_empty()
+            ops.add(Op.data(values: eight_bytes(0)))
+        else
+            ops.add(Op.difference(target: "primer_function_name_{position}", from: "primer_functions"))
+            names.add(Op.label(name: "primer_function_name_{position}"))
+            var bytes: List<Integer> = []
+            for byte in name.bytes()
+                bytes.add(byte)
+            end
+            bytes.add(0)
+            names.add(Op.data(values: move bytes))
+        end
+    end
+    for one in prebuilt.compiled  // the runtime's, after the program's own: none has a name to say
+        ops.add(Op.difference(target: one.name.copy(), from: "primer_functions"))
+        ops.add(Op.data(values: eight_bytes(one.line)))
+        ops.add(Op.data(values: eight_bytes(0)))
+    end
+    for one in names
+        ops.add(one.copy())
+    end
+end
+
+function eight_bytes(number: Integer) returns List<Integer>
+    var made: List<Integer> = []
+    var shift = 0
+    while shift < 64
+        made.add(number.shifted_right(shift).bit_and(255))
+        shift = shift + 8
+    end
+    return made
+end
+
+// `primer_thread`: a thread of the system that runs the code at x0 with x2 to x4 as its arguments, on the
+// stack whose top is x1; x5 is the task's place, which becomes the thread's own register (TPIDR_EL0), and in
+// whose word (at 8) Linux writes the thread's number as it starts, and 0 as it ends (CLONE_PARENT_SETTID
+// and CLONE_CHILD_CLEARTID). The new thread shares everything with this one, as a thread does. This one
+// gets the thread's number, or what went wrong; the new one runs the code, and then the platform's
+// `task_ended`, which lets the next task begin and ends the thread.
+function thread_start(change ops: List<Op>, ended: Text, began: Text)
+    ops.add(Op.label(name: "primer_thread"))
+    ops.add(plain(3506470945, text: "sub x1, x1, #32"))  // the code and its arguments, on the new stack
+    ops.add(pair(2835349504, first: 0, second: 2, base: 1, offset: 0, form: "stp"))
+    ops.add(pair(2835349504, first: 3, second: 4, base: 1, offset: 16, form: "stp"))
+    // CLONE_VM, FS, FILES, SIGHAND, THREAD, SYSVSEM, SETTLS, PARENT_SETTID, CHILD_CLEARTID: 0x3D0F00
+    ops.add(move_wide(3531603968, register: 0, piece: 3840, shift: 0, name: "movz"))
+    ops.add(move_wide(4068474880, register: 0, piece: 61, shift: 1, name: "movk"))
+    ops.add(add_immediate(2, from: 5, number: 8))                                    // the task's word
+    ops.add(moved(3, from: 5))                                                       // the thread's own register: its task
+    ops.add(add_immediate(4, from: 5, number: 8))
+    ops.add(move_wide(3531603968, register: 8, piece: 220, shift: 0, name: "movz"))  // clone
+    ops.add(plain(3556769793, text: "svc #0"))
+    ops.add(to_label("cbz", register: 0, target: "primer_thread_runs"))
+    ops.add(plain(3596551104, text: "ret"))
+    ops.add(Op.label(name: "primer_thread_runs"))                                    // the new thread, on its own stack
+    ops.add(to_label("bl", register: 0, target: began.copy()))                       // below the code and its arguments
+    ops.add(pair(2839543808, first: 9, second: 0, base: 31, offset: 0, form: "ldp"))
+    ops.add(pair(2839543808, first: 1, second: 2, base: 31, offset: 16, form: "ldp"))
+    ops.add(add_immediate(31, from: 31, number: 32))
+    ops.add(move_wide(3531603968, register: 29, piece: 0, shift: 0, name: "movz"))
+    ops.add(plain(3594452992 + 9 * 32, text: "blr x9"))
+    ops.add(to_label("bl", register: 0, target: ended.copy()))                       // ends the thread
+    ops.add(move_wide(3531603968, register: 0, piece: 0, shift: 0, name: "movz"))
+    ops.add(move_wide(3531603968, register: 8, piece: 93, shift: 0, name: "movz"))   // exit: this thread alone, if it came back
+    ops.add(plain(3556769793, text: "svc #0"))
+end
+
+// The code of a program for Linux on ARM64: where the system starts it, with a stack of the system's,
+// which calls `main` and then ends the program; what stops it; the functions; the texts; and the places
+// its platform keeps (compiler/linux.primer). Nothing of a kernel's: no table of exceptions, nothing that
+// only the system itself may run.
+public function linux_program(unit: ir.Unit, linked: Boolean) returns List<Op>
+    return linux_program_with(unit, linked: linked, prebuilt: no_prebuilt())
+end
+
+// The same, with the code of the system's runtime made before (`prebuilt`) after the program's own.
+public function linux_program_with(unit: ir.Unit, linked: Boolean, prebuilt: Prebuilt) returns List<Op>
+    var ops = [Op.label(name: "_start")]
+    if linked  // the C library's `main`: argc is just before argv, where the system put them, and it comes back
+        ops.add(plain(2847898621, text: "stp x29, x30, [sp, #-16]!"))
+        ops.add(plain(2847888371, text: "stp x19, x20, [sp, #-16]!"))
+        ops.add(plain(3506446377, text: "sub x9, x1, #8"))
+        ops.add(to_label("adr", register: 10, target: "primer_state"))
+        ops.add(store(8, register: 9, base: 10, offset: 1024))
+        ops.add(move_wide(3531603968, register: 9, piece: 1, shift: 0, name: "movz"))  // linked, which the platform asks (at 928)
+        ops.add(store(8, register: 9, base: 10, offset: 928))
+    else
+        ops.add(add_immediate(9, from: 31, number: 0))  // the stack the system began with: its arguments and environment
+        ops.add(to_label("adr", register: 10, target: "primer_state"))
+        ops.add(store(8, register: 9, base: 10, offset: 1024))
+    end
+    ops.add(to_label("adr", register: 9, target: "primer_functions"))               // for the platform's `faulted`
+    ops.add(store(8, register: 9, base: 10, offset: 968))
+    ops.add(to_label("adr", register: 9, target: "primer_fault"))
+    ops.add(store(8, register: 9, base: 10, offset: 960))
+    ops.add(to_label("adr", register: 9, target: "primer_signal"))                  // for the platform's `signalled`
+    ops.add(store(8, register: 9, base: 10, offset: 944))
+    ops.add(to_label("adr", register: 9, target: "primer_restorer"))
+    ops.add(store(8, register: 9, base: 10, offset: 936))
+    ops.add(move_wide(3531603968, register: 29, piece: 0, shift: 0, name: "movz"))  // the first frame
+    const started = unit.hooks.get("program_started") else ""
+    if not started.is_empty()
+        ops.add(to_label("bl", register: 0, target: started))  // what the system needs set up first
+    end
+    ops.add(to_label("bl", register: 0, target: unit.main.copy()))
+    if unit.main_gives
+        ops.add(moved(19, from: 0))  // the status `main` gave back, kept through what follows
+    else
+        ops.add(move_wide(3531603968, register: 19, piece: 0, shift: 0, name: "movz"))
+    end
+    const ended = unit.hooks.get("program_ended") else ""
+    if not ended.is_empty()
+        ops.add(to_label("bl", register: 0, target: ended))  // what the program leaves behind
+    end
+    ops.add(moved(0, from: 19))
+    if linked  // the status goes back, and the C library ends the program, with what C code printed written out
+        ops.add(plain(2831242227, text: "ldp x19, x20, [sp], #16"))
+        ops.add(plain(2831252477, text: "ldp x29, x30, [sp], #16"))
+        ops.add(plain(3596551104, text: "ret"))
+    end
+    ops.add(Op.label(name: "exit"))
+    ops.add(move_wide(3531603968, register: 8, piece: 94, shift: 0, name: "movz"))  // exit_group
+    ops.add(plain(3556769793, text: "svc #0"))
+    ops.add(Op.label(name: "halt"))                                                 // a stop that came back, which it does not: the status 2 all the same
+    ops.add(move_wide(3531603968, register: 0, piece: 2, shift: 0, name: "movz"))
+    ops.add(to_label("b", register: 0, target: "exit"))
+    const reasons = ["primer_stop_overflow", "primer_stop_division", "primer_stop_ended", "primer_stop_shift", "", "", "primer_stop_float", "", "primer_stop_root", "primer_stop_float_integer"]
+    for position, reason in reasons
+        if not reason.is_empty()
+            ops.add(Op.label(name: reason.copy()))
+            constant(change ops, register: 1, number: position + 1)
+            ops.add(to_label("b", register: 0, target: "primer_stop"))
+        end
+    end
+    ops.add(Op.label(name: "primer_stop"))
+    ops.add(move_wide(3531603968, register: 3, piece: 0, shift: 0, name: "movz"))
+    ops.add(to_label("bl", register: 0, target: "f_primer_kernel_stop"))
+    ops.add(to_label("b", register: 0, target: "halt"))
+    if linked  // threads of the C library's: the task in the thread's own word
+        pthread_start(change ops, ended: unit.hooks.get("task_ended") else "halt", began: unit.hooks.get("task_began") else "halt", linux: true)
+    else
+        thread_start(change ops, ended: unit.hooks.get("task_ended") else "halt", began: unit.hooks.get("task_began") else "halt")
+    end
+    import_stubs(change ops)
+    foreign_stubs(change ops, unit: unit, prefix: "")
+    // SIGINT, SIGTERM and SIGHUP (compiler/linux.primer): the handler is given the signal, and comes back to
+    // the restorer, which goes back to where the program was.
+    signal_handler(change ops, signalled: unit.hooks.get("signalled") else "halt")
+    ops.add(Op.label(name: "primer_restorer"))
+    ops.add(move_wide(3531603968, register: 8, piece: 139, shift: 0, name: "movz"))  // rt_sigreturn
+    ops.add(plain(3556769793, text: "svc #0"))
+    // SIGSEGV and SIGBUS, on a stack of their own (compiler/linux.primer): Linux calls this with the signal,
+    // the siginfo and the ucontext, and the platform's `faulted` is given the signal, the stack pointer,
+    // the address and where the code was.
+    ops.add(Op.label(name: "primer_fault"))
+    ops.add(moved(10, from: 2))
+    ops.add(load(8, register: 2, base: 1, offset: 16))    // si_addr
+    ops.add(load(8, register: 1, base: 10, offset: 432))  // sp, in the mcontext at 176
+    ops.add(load(8, register: 3, base: 10, offset: 440))  // pc
+    ops.add(move_wide(3531603968, register: 29, piece: 0, shift: 0, name: "movz"))
+    ops.add(to_label("bl", register: 0, target: unit.hooks.get("faulted") else "halt"))
+    ops.add(to_label("b", register: 0, target: "halt"))
+    for position, routine in unit.functions
+        function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: false)
+    end
+    for one in prebuilt.compiled  // the runtime's, with its texts and tables after the program's
+        for op in one.ops
+            ops.add(op_moved(op, texts: prebuilt.texts, table_offset: prebuilt.tables))
+        end
+    end
+    for position, text in unit.texts
+        var bytes: List<Integer> = []
+        for byte in text.bytes()
+            bytes.add(byte)
+        end
+        bytes.add(0)
+        ops.add(Op.align(to: 8))  // words can be copied from it
+        ops.add(Op.label(name: "text_{position}"))
+        ops.add(Op.data(values: move bytes))
+    end
+    tables(change ops, unit: unit)
+    function_table(change ops, unit: unit, prebuilt: prebuilt)
+    ops.add(Op.align(to: 16))
+    ops.add(Op.label(name: "primer_writable"))
+    import_slots(change ops, linked: linked, chained: false)
+    text_headers(change ops, unit: unit)
+    ops.add(Op.align(to: 16))
+    ops.add(Op.label(name: "primer_scratch"))
+    ops.add(Op.space(count: 4096))
+    ops.add(Op.label(name: "primer_state"))
+    ops.add(Op.space(count: 4096))
+    return far_addresses(ops)
+end
+
+// The functions of libSystem that a program for macOS imports, in the order of their places in the image
+// (`primer_import_slot_N`), where dyld writes where each is before the program starts. In the platform's
+// code, `memory.system_call` with the number 1000000 + N calls the Nth, as a function of C
+// (compiler/lower.primer), by way of `primer_import_N`.
+public function macos_imports() returns List<Text>
+    return ["_pthread_create", "_pthread_exit", "_pthread_attr_init", "_pthread_attr_setstacksize", "_pthread_attr_setdetachstate", "_pthread_key_create", "_sigaction", "_free"]
+end
+
+// The code of a program for macOS on ARM64 (compiler/macho.primer puts it in a file). dyld calls it as a C
+// function, with the number of the program's arguments in x0, where they are in x1 and where its
+// environment is in x2, which go to the platform's place (compiler/macos.primer): at 1000, 1008 and 1016.
+// The key of the slot of each thread's own data that holds its task is made then (at 992). The program
+// ends with the system call `exit`. What it writes in its image comes last, from a page of 16 KB of its
+// own (`primer_writable`), which is where the file's __DATA begins: first the places of the imports.
+public function macos_program(unit: ir.Unit, linked: Boolean) returns List<Op>
+    return macos_program_with(unit, linked: linked, prebuilt: no_prebuilt())
+end
+
+public function macos_program_with(unit: ir.Unit, linked: Boolean, prebuilt: Prebuilt) returns List<Op>
+    var ops = [Op.label(name: "_start")]
+    if linked  // a function of C that the program's `main` is, which comes back to libSystem as it ends
+        ops.add(plain(2847898621, text: "stp x29, x30, [sp, #-16]!"))
+        ops.add(plain(2847888371, text: "stp x19, x20, [sp, #-16]!"))
+    end
+    ops.add(to_label("adr", register: 10, target: "primer_state"))
+    ops.add(store(8, register: 0, base: 10, offset: 1000))                          // argc
+    ops.add(store(8, register: 1, base: 10, offset: 1008))                          // argv
+    ops.add(store(8, register: 2, base: 10, offset: 1016))                          // envp
+    ops.add(to_label("adr", register: 9, target: "primer_functions"))               // for the platform's `faulted`
+    ops.add(store(8, register: 9, base: 10, offset: 968))
+    ops.add(to_label("adr", register: 9, target: "primer_fault"))
+    ops.add(store(8, register: 9, base: 10, offset: 960))
+    ops.add(to_label("adr", register: 9, target: "primer_signal"))                  // for the platform's `signalled`
+    ops.add(store(8, register: 9, base: 10, offset: 944))
+    ops.add(add_immediate(0, from: 10, number: 992))
+    ops.add(move_wide(3531603968, register: 1, piece: 0, shift: 0, name: "movz"))
+    ops.add(to_label("bl", register: 0, target: "primer_import_5"))                 // pthread_key_create
+    ops.add(move_wide(3531603968, register: 29, piece: 0, shift: 0, name: "movz"))  // the first frame
+    const started = unit.hooks.get("program_started") else ""
+    if not started.is_empty()
+        ops.add(to_label("bl", register: 0, target: started))
+    end
+    ops.add(to_label("bl", register: 0, target: unit.main.copy()))
+    if unit.main_gives
+        ops.add(moved(19, from: 0))
+    else
+        ops.add(move_wide(3531603968, register: 19, piece: 0, shift: 0, name: "movz"))
+    end
+    const ended = unit.hooks.get("program_ended") else ""
+    if not ended.is_empty()
+        ops.add(to_label("bl", register: 0, target: ended))
+    end
+    ops.add(moved(0, from: 19))
+    if linked  // the status goes back, and libSystem ends the program, with what C code printed written out
+        ops.add(plain(2831242227, text: "ldp x19, x20, [sp], #16"))
+        ops.add(plain(2831252477, text: "ldp x29, x30, [sp], #16"))
+        ops.add(plain(3596551104, text: "ret"))
+    end
+    ops.add(Op.label(name: "exit"))
+    ops.add(move_wide(3531603968, register: 16, piece: 1, shift: 0, name: "movz"))  // exit
+    ops.add(plain(3556773889, text: "svc #0x80"))
+    ops.add(Op.label(name: "halt"))
+    ops.add(move_wide(3531603968, register: 0, piece: 2, shift: 0, name: "movz"))
+    ops.add(to_label("b", register: 0, target: "exit"))
+    const reasons = ["primer_stop_overflow", "primer_stop_division", "primer_stop_ended", "primer_stop_shift", "", "", "primer_stop_float", "", "primer_stop_root", "primer_stop_float_integer"]
+    for position, reason in reasons
+        if not reason.is_empty()
+            ops.add(Op.label(name: reason.copy()))
+            constant(change ops, register: 1, number: position + 1)
+            ops.add(to_label("b", register: 0, target: "primer_stop"))
+        end
+    end
+    ops.add(Op.label(name: "primer_stop"))
+    ops.add(move_wide(3531603968, register: 3, piece: 0, shift: 0, name: "movz"))
+    ops.add(to_label("bl", register: 0, target: "f_primer_kernel_stop"))
+    ops.add(to_label("b", register: 0, target: "halt"))
+    pthread_start(change ops, ended: unit.hooks.get("task_ended") else "halt", began: unit.hooks.get("task_began") else "halt", linux: false)
+    import_stubs(change ops)
+    foreign_stubs(change ops, unit: unit, prefix: "_")
+    // SIGINT, SIGTERM and SIGHUP (compiler/macos.primer), by way of libSystem's `sigaction`, whose
+    // trampoline goes back to where the program was.
+    signal_handler(change ops, signalled: unit.hooks.get("signalled") else "halt")
+    // SIGSEGV and SIGBUS, on a stack of their own (compiler/macos.primer): macOS calls this, as the
+    // signal's trampoline, with the handler, the style, the signal, the siginfo and the ucontext, and the
+    // platform's `faulted` is given the signal, the stack pointer, the address and where the code was.
+    ops.add(Op.label(name: "primer_fault"))
+    ops.add(load(8, register: 9, base: 4, offset: 48))   // uc_mcontext
+    ops.add(moved(0, from: 2))
+    ops.add(load(8, register: 2, base: 3, offset: 24))   // si_addr
+    ops.add(load(8, register: 1, base: 9, offset: 264))  // sp, after the exception state and x0 to lr
+    ops.add(load(8, register: 3, base: 9, offset: 272))  // pc
+    ops.add(move_wide(3531603968, register: 29, piece: 0, shift: 0, name: "movz"))
+    ops.add(to_label("bl", register: 0, target: unit.hooks.get("faulted") else "halt"))
+    ops.add(to_label("b", register: 0, target: "halt"))
+    for position, routine in unit.functions
+        function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: true)
+    end
+    for one in prebuilt.compiled  // the runtime's, with its texts and tables after the program's
+        for op in one.ops
+            ops.add(op_moved(op, texts: prebuilt.texts, table_offset: prebuilt.tables))
+        end
+    end
+    for position, text in unit.texts
+        var bytes: List<Integer> = []
+        for byte in text.bytes()
+            bytes.add(byte)
+        end
+        bytes.add(0)
+        ops.add(Op.align(to: 8))
+        ops.add(Op.label(name: "text_{position}"))
+        ops.add(Op.data(values: move bytes))
+    end
+    tables(change ops, unit: unit)
+    function_table(change ops, unit: unit, prebuilt: prebuilt)
+    ops.add(Op.align(to: 16384))
+    ops.add(Op.label(name: "primer_writable"))
+    import_slots(change ops, linked: linked, chained: true)
+    text_headers(change ops, unit: unit)
+    ops.add(Op.align(to: 16))
+    ops.add(Op.label(name: "primer_scratch"))
+    ops.add(Op.space(count: 4096))
+    ops.add(Op.label(name: "primer_state"))
+    ops.add(Op.space(count: 4096))
+    return far_addresses(ops)
+end
+
+// `primer_thread` of a program for macOS: a thread of libSystem's (`pthread_create`), detached, with a
+// stack of 1 MB that it gives back as it ends, for the task whose place is x5. The code and its first
+// argument are in the task's place (at 32 and 40), where compiler/macos.primer keeps them; x0 to x4 are
+// not used. This one gets 0, or what went wrong as a negative number. The new thread begins at
+// `primer_thread_runs`, with its task in x0: it puts it in its own slot (the key at 992 of the platform's
+// place), runs the code, and then the platform's `task_ended`, which ends the thread.
+function pthread_start(change ops: List<Op>, ended: Text, began: Text, linux: Boolean)
+    ops.add(Op.label(name: "primer_thread"))
+    ops.add(plain(2847898621, text: "stp x29, x30, [sp, #-16]!"))
+    ops.add(add_immediate(29, from: 31, number: 0))
+    ops.add(plain(2847888371, text: "stp x19, x20, [sp, #-16]!"))
+    ops.add(plain(3506537471, text: "sub sp, sp, #96"))              // the attributes (64 bytes), and the thread (at 64)
+    ops.add(moved(19, from: 5))
+    ops.add(add_immediate(0, from: 31, number: 0))
+    ops.add(to_label("bl", register: 0, target: "primer_import_2"))  // pthread_attr_init
+    ops.add(add_immediate(0, from: 31, number: 0))
+    ops.add(move_wide(3531603968, register: 1, piece: 128, shift: 1, name: "movz"))
+    ops.add(to_label("bl", register: 0, target: "primer_import_3"))  // pthread_attr_setstacksize: 8 MB, as C's
+    ops.add(add_immediate(0, from: 31, number: 0))
+    if linux                                                         // PTHREAD_CREATE_DETACHED: 1 on Linux, 2 on macOS
+        ops.add(move_wide(3531603968, register: 1, piece: 1, shift: 0, name: "movz"))
+    else
+        ops.add(move_wide(3531603968, register: 1, piece: 2, shift: 0, name: "movz"))
+    end
+    ops.add(to_label("bl", register: 0, target: "primer_import_4"))  // pthread_attr_setdetachstate: PTHREAD_CREATE_DETACHED
+    ops.add(add_immediate(0, from: 31, number: 64))
+    ops.add(add_immediate(1, from: 31, number: 0))
+    ops.add(to_label("adr", register: 2, target: "primer_thread_runs"))
+    ops.add(moved(3, from: 19))
+    ops.add(to_label("bl", register: 0, target: "primer_import_0"))  // pthread_create: 0, or the errno
+    ops.add(plain(3405775840, text: "neg x0, x0"))
+    ops.add(add_immediate(31, from: 31, number: 96))
+    ops.add(plain(2831242227, text: "ldp x19, x20, [sp], #16"))
+    ops.add(plain(2831252477, text: "ldp x29, x30, [sp], #16"))
+    ops.add(plain(3596551104, text: "ret"))
+    ops.add(Op.label(name: "primer_thread_runs"))
+    ops.add(moved(19, from: 0))
+    if linux                                                         // the thread's own word, of the executable
+        ops.add(Op.task_slot(register: 12))
+    else  // its slot of libSystem's thread data, by the key at 992
+        ops.add(to_label("adr", register: 10, target: "primer_state"))
+        ops.add(load(8, register: 11, base: 10, offset: 992))
+        ops.add(plain(3577466976 + 12, text: "mrs x12, tpidrro_el0"))
+        ops.add(plain(2457727372, text: "and x12, x12, #0xfffffffffffffff8"))  // the low bits are not of the address
+        ops.add(plain(2332757388, text: "add x12, x12, x11, lsl #3"))
+    end
+    ops.add(store(8, register: 19, base: 12, offset: 0))
+    ops.add(to_label("bl", register: 0, target: began.copy()))  // x19 is kept across it
+    ops.add(load(8, register: 9, base: 19, offset: 32))
+    ops.add(load(8, register: 0, base: 19, offset: 40))
+    ops.add(move_wide(3531603968, register: 1, piece: 0, shift: 0, name: "movz"))
+    ops.add(move_wide(3531603968, register: 2, piece: 0, shift: 0, name: "movz"))
+    ops.add(move_wide(3531603968, register: 29, piece: 0, shift: 0, name: "movz"))
+    ops.add(plain(3594452992 + 9 * 32, text: "blr x9"))
+    ops.add(to_label("bl", register: 0, target: ended.copy()))
+    ops.add(to_label("b", register: 0, target: "halt"))
+end
+
+// Each import is called by way of its place: x16 is free to use at a call, as the system's code has it.
+function import_stubs(change ops: List<Op>)
+    for position, name in macos_imports()
+        ops.add(Op.label(name: "primer_import_{position}"))
+        ops.add(to_label("adr", register: 16, target: "primer_import_slot_{position}"))
+        ops.add(load(8, register: 16, base: 16, offset: 0))
+        ops.add(plain(3592356352, text: "br x16"))
+    end
+end
+
+// The places of the imports, at the start of the writable part. Linked by the system's linker, each is
+// the address of its function (on Linux without a leading `_`). On macOS otherwise, each holds, until dyld
+// writes the address there, what dyld is to write: a bind of DYLD_CHAINED_PTR_64 (bit 63), to the import
+// of its number, with how far on the next one is, in 4 bytes (bits 51 to 62), or 0 for the last. A
+// program for Linux on its own has none, and never calls one.
+function import_slots(change ops: List<Op>, linked: Boolean, chained: Boolean)
+    ops.add(Op.label(name: "primer_imports"))
+    const imports = macos_imports()
+    for position, name in imports
+        var next = 2
+        if position == imports.length() - 1
+            next = 0
+        end
+        ops.add(Op.label(name: "primer_import_slot_{position}"))
+        if linked and chained
+            ops.add(Op.address(target: name.copy()))
+        else if linked
+            ops.add(Op.address(target: name.slice(1, length: name.length() - 1)))
+        else if chained
+            ops.add(Op.data(values: [position, 0, 0, 0, 0, 0, (next % 32) * 8, 128 + next.divided_by(32)]))
+        else
+            ops.add(Op.space(count: 8))
+        end
+    end
+end
+
+// The table of exceptions, which VBAR_EL1 points at: sixteen entries of 128 bytes, by what was taken (an
+// exception, an interrupt, a fast interrupt, an error of the machine) and from where. Each says which
+// entry it is, and the kernel's `faulted` reports it with why (ESR_EL1), what was accessed
+// (FAR_EL1) and where (ELR_EL1), on a stack of its own. The machine then waits: nothing is handled yet.
+function exception_table(change ops: List<Op>, faulted: Text)
+    ops.add(Op.align(to: 2048))
+    ops.add(Op.label(name: "exceptions"))
+    var entry = 0
+    while entry < 16
+        ops.add(Op.align(to: 128))
+        if entry == 5  // an interrupt, while the kernel runs on its own stacks: see `interrupt_entry`
+            ops.add(to_label("b", register: 0, target: "interrupt_entry"))
+        else
+            constant(change ops, register: 0, number: entry)
+            ops.add(to_label("b", register: 0, target: "exception_report"))
+        end
+        entry = entry + 1
+    end
+    ops.add(Op.align(to: 128))
+    ops.add(Op.label(name: "exception_report"))
+    ops.add(plain(3577238017, text: "mrs x1, esr_el1"))
+    ops.add(plain(3577241602, text: "mrs x2, far_el1"))
+    ops.add(plain(3577233443, text: "mrs x3, elr_el1"))
+    ops.add(to_label("adr", register: 9, target: "exception_stack_top"))
+    ops.add(add_immediate(31, from: 9, number: 0))
+    ops.add(to_label("bl", register: 0, target: faulted.copy()))
+    ops.add(to_label("b", register: 0, target: "halt"))
+end
+
+// The frame: the values, then the rooms, then the registers that are kept for the caller, rounded up to
+// 16 bytes as the stack must be.
+function frame_size(routine: ir.Function, slots: Integer, saved: Integer) returns Integer
+    const size = slots * 8 + routine.rooms * 24 + saved * 8
+    return (size + 15).divided_by(16) * 16
+end
+
+// ----- values in registers -----
+//
+// The values a function uses most live in x19 to x28, which every function keeps for its caller: it saves
+// those it uses as it begins and puts them back as it leaves, so a value there lives through calls. A
+// use inside a loop counts as many, nine for each loop around it. The others are in the frame, and so is
+// a value whose place in the frame is taken (`frame_address`), as something writes it there. An interrupt
+// keeps every register, and a task's frame has its own, so neither sees a difference.
+
+// For each value of the function, the register it lives in, or -1 for its place in the frame. A value
+// earns one when it is used enough to pay for saving and restoring the register: six times, or once in a
+// loop.
+// For each step, how many loops are around it: a jump back closes one.
+function loop_depths(routine: ir.Function) returns List<Integer>
+    var labels: Map<Integer, Integer> = [:]
+    for position, one in routine.steps
+        match one
+            case label(label_number)
+                labels.set(label_number, value: position)
+            else
+                continue
+        end
+    end
+    var depth: List<Integer> = []
+    for one in routine.steps
+        depth.add(0)
+    end
+    for position, one in routine.steps
+        var target = -1
+        match one
+            case jump(to)
+                target = to
+            case jump_if_zero(tested, to)
+                target = to
+            case jump_if_not_zero(tested, to)
+                target = to
+            else
+                target = -1
+        end
+        const back = labels.get(target) else position
+        if back < position
+            var at = back
+            while at <= position
+                depth[at] = depth[at] + 1
+                at = at + 1
+            end
+        end
+    end
+    return depth
+end
+
+// A number made before a loop that reads it, which takes more than one instruction to make, or which an
+// operation on Floats reads (a load from the function's pool each time): it is made once, where it is
+// made, and kept in a register, as any value, and not made again where it is used.
+function held_in_loops(routine: ir.Function, change known: List<Boolean>, numbers: List<Integer>)
+    const depth = loop_depths(routine)
+    var made_depth: List<Integer> = []
+    var read_depth: List<Integer> = []
+    var floating: List<Boolean> = []
+    for index in range(1, to: routine.values)
+        made_depth.add(0)
+        read_depth.add(0)
+        floating.add(false)
+    end
+    for position, one in routine.steps
+        const made = constant_made(one)
+        if made >= 0 and made < routine.values
+            made_depth[made] = depth[position]
+        end
+        for value in step_reads(one)
+            if value >= 0 and value < routine.values and depth[position] > read_depth[value]
+                read_depth[value] = depth[position]
+            end
+        end
+        var operands: List<Integer> = []
+        match one
+            case arithmetic(into, operator, left, right, line)
+                if operator.starts_with("float_")
+                    operands = [left, right]
+                end
+            case compare(into, operator, left, right)
+                if operator.starts_with("f")
+                    operands = [left, right]
+                end
+            else
+                continue
+        end
+        for value in operands
+            if value >= 0 and value < routine.values
+                floating[value] = true
+            end
+        end
+    end
+    for value in range(0, to: routine.values - 1)
+        if known[value] and read_depth[value] > made_depth[value]
+            var made: List<Op> = []
+            constant(change made, register: 9, number: numbers[value])
+            if made.length() > 1 or (floating[value] and numbers[value] != 0)
+                known[value] = false
+            end
+        end
+    end
+end
+
+// Conditional branches that jump over a short straight-line block ending in a call that never returns
+// (or `ended`): for each branch step, the last step of its cold block (or -1), and `cold` marks every step
+// inside such a block. Emitting them in `stops` keeps the hot path straight-line and out of the branch
+// predictor, and stops cold error-reporting arguments from taking hot callee-saved registers.
+function cold_blocks(routine: ir.Function, endless: List<Text>, change cold: List<Boolean>) returns List<Integer>
+    var labels: Map<Integer, Integer> = [:]
+    var cold_end: List<Integer> = []
+    for position, one in routine.steps
+        cold.add(false)
+        cold_end.add(-1)
+        match one
+            case label(label_number)
+                labels.set(label_number, value: position)
+            else
+                continue
+        end
+    end
+    var position = 0
+    while position < routine.steps.length()
+        var target = -1
+        match routine.steps[position]
+            case jump_if_zero(value, to)
+                target = to
+            case jump_if_not_zero(value, to)
+                target = to
+            else
+                target = -1
+        end
+        if target >= 0
+            const skip = labels.get(target) else -1
+            if skip > position + 1 and skip <= position + 16
+                var ends_cold = false
+                match routine.steps[skip - 1]
+                    case call(into, name, arguments)
+                        ends_cold = endless.contains(name) and arguments.length() <= 4
+                    case ended(line)
+                        ends_cold = true
+                    else
+                        ends_cold = false
+                end
+                if ends_cold
+                    var clean = true
+                    var at = position + 1
+                    while at < skip - 1
+                        match routine.steps[at]
+                            case label(n)
+                                clean = false
+                            case jump(to)
+                                clean = false
+                            case jump_if_zero(v, to)
+                                clean = false
+                            case jump_if_not_zero(v, to)
+                                clean = false
+                            case call(into, name, arguments)
+                                clean = false
+                            case call_value(into, t, arguments)
+                                clean = false
+                            case system_call(into, n, arguments)
+                                clean = false
+                            case atomic(into, op, a, v, o, b, s, k, l)
+                                clean = false
+                            case give(v)
+                                clean = false
+                            case leave
+                                clean = false
+                            case ended(l)
+                                clean = false
+                            else
+                        end
+                        if not clean
+                            break
+                        end
+                        at = at + 1
+                    end
+                    if clean
+                        cold_end[position] = skip - 1
+                        at = position + 1
+                        while at < skip
+                            cold[at] = true
+                            at = at + 1
+                        end
+                        position = skip
+                        continue
+                    end
+                end
+            end
+        end
+        position = position + 1
+    end
+    return cold_end
+end
+
+function homes_of(routine: ir.Function, endless: List<Text>, known: List<Boolean>, bases: List<Integer>, folded: List<Boolean>, cold: List<Boolean>) returns List<Integer>
+    var weights: List<Integer> = []
+    var pinned: List<Boolean> = []
+    var value = 0
+    while value < routine.values
+        weights.add(0)
+        pinned.add(false)
+        value = value + 1
+    end
+    const depth = loop_depths(routine)
+    for position, one in routine.steps
+        match one
+            case frame_address(into, of)
+                if of >= 0 and of < routine.values
+                    pinned[of] = true
+                end
+            else
+        end
+        if cold[position]
+            continue
+        end
+        var weight = 1
+        var level = 0
+        while level < depth[position] and level < 4
+            weight = weight * 9
+            level = level + 1
+        end
+        for used in step_values(one)
+            if used >= 0 and used < routine.values
+                weights[used] = weights[used] + weight
+            end
+        end
+    end
+    for index, is_constant in known
+        if is_constant or bases[index] >= 0 or folded[index]  // put where it is used, and never kept
+            pinned[index] = true
+        end
+    end
+    var homes: List<Integer> = []
+    for one in weights
+        homes.add(-1)
+    end
+    float_homes(routine, homes: change homes, pinned: pinned, endless: endless, cold: cold)
+    var register = 19
+    while register <= 28  // the heaviest value that is left, each time
+        var best = -1
+        var candidate = 0
+        while candidate < routine.values
+            if not pinned[candidate] and homes[candidate] < 0 and weights[candidate] >= 6 and (best < 0 or weights[candidate] > weights[best])
+                best = candidate
+            end
+            candidate = candidate + 1
+        end
+        if best < 0
+            break
+        end
+        homes[best] = register
+        register = register + 1
+    end
+    passing_values(routine, homes: change homes, pinned: pinned)
+    return homes
+end
+
+// A register of Floats as a value's home: d16 to d31, written 80 to 95 (64 more than the number).
+function is_float_home(home: Integer) returns Boolean
+    return home >= 64
+end
+
+// The values that Floats are worked out from and into, which live through no call, are kept in d16 to d31,
+// which no other code here uses and no call keeps: an operation on Floats works on them where they are.
+// A value lives from the first step that has it to the last; one that is in a loop and also before or
+// after it lives through all of the loop, as the loop comes back to where it is used. The registers go
+// to the values in the order they begin, each taking one that is free again (linear scan).
+function float_homes(routine: ir.Function, change homes: List<Integer>, pinned: List<Boolean>, endless: List<Text>, cold: List<Boolean>)
+    var first: List<Integer> = []
+    var last: List<Integer> = []
+    var floating: List<Boolean> = []
+    for one in homes
+        first.add(-1)
+        last.add(-1)
+        floating.add(false)
+    end
+    var parameter = 0
+    while parameter < routine.parameters
+        first[parameter] = 0
+        last[parameter] = 0
+        parameter = parameter + 1
+    end
+    var labels: Map<Integer, Integer> = [:]
+    var calls: List<Integer> = []  // where a call is: what is in d16 to d31 does not live through it
+    for position, one in routine.steps
+        for value in step_values(one)
+            if value >= 0 and value < homes.length()
+                if first[value] < 0
+                    first[value] = position
+                end
+                last[value] = position
+            end
+        end
+        match one
+            case label(label_number)
+                labels.set(label_number, value: position)
+            case call(into, name, arguments)
+                if not endless.contains(name)  // one that never comes back needs nothing kept
+                    calls.add(position)
+                end
+            case call_value(into, target, arguments)
+                calls.add(position)
+            case system_call(into, call_number, arguments)
+                calls.add(position)
+            case atomic(into, operation, address, value, other, bits, signed, kind, line)
+                calls.add(position)
+            case arithmetic(into, operator, left, right, line)
+                if operator.starts_with("float_")
+                    var float_values: List<Integer> = [into, left, right]
+                    if operator == "float_of_integer"
+                        float_values = [into]
+                    else if operator == "float_to_integer"
+                        float_values = [left]
+                    end
+                    for value in float_values
+                        if value >= 0 and value < homes.length()
+                            floating[value] = true
+                        end
+                    end
+                end
+            case compare(into, operator, left, right)
+                if operator.starts_with("f")
+                    for value in [left, right]
+                        if value >= 0 and value < homes.length()
+                            floating[value] = true
+                        end
+                    end
+                end
+            else
+        end
+    end
+    var spreading = true  // what a Float is copied to or from is one too
+    while spreading
+        spreading = false
+        for one in routine.steps
+            match one
+                case copy(into, from)
+                    if into >= 0 and from >= 0 and into < homes.length() and from < homes.length() and floating[into] != floating[from]
+                        floating[into] = true
+                        floating[from] = true
+                        spreading = true
+                    end
+                else
+                    continue
+            end
+        end
+    end
+    var loops: List<List<Integer>> = []  // from the label to the jump back to it
+    for position, one in routine.steps
+        var target = -1
+        match one
+            case jump(to)
+                target = to
+            case jump_if_zero(tested, to)
+                target = to
+            case jump_if_not_zero(tested, to)
+                target = to
+            else
+                target = -1
+        end
+        const back = labels.get(target) else position
+        if back < position
+            loops.add([back, position])
+        end
+    end
+    var value = 0
+    while value < homes.length()
+        if first[value] >= 0
+            var changed = true
+            while changed
+                changed = false
+                for loop in loops
+                    if first[value] <= loop[1] and last[value] >= loop[0] and (first[value] < loop[0] or last[value] > loop[1])
+                        if first[value] > loop[0]
+                            first[value] = loop[0]
+                            changed = true
+                        end
+                        if last[value] < loop[1]
+                            last[value] = loop[1]
+                            changed = true
+                        end
+                    end
+                end
+            end
+        end
+        value = value + 1
+    end
+    var copied_from: List<Integer> = []  // a value that begins as a copy: of which
+    var in_calls: List<Boolean> = []     // a value a call is given or makes: it goes through x0 to x7
+    for one in homes
+        copied_from.add(-1)
+        in_calls.add(false)
+    end
+    for position, one in routine.steps
+        match one
+            case copy(into, from)
+                if into >= 0 and from >= 0 and into < homes.length() and from < homes.length() and first[into] == position
+                    copied_from[into] = from
+                end
+            case call(into, name, arguments)
+                if not (cold[position] and endless.contains(name) and arguments.length() <= 4)
+                    for given in step_values(one)
+                        if given >= 0 and given < homes.length()
+                            in_calls[given] = true
+                        end
+                    end
+                end
+            case call_value(into, target, arguments)
+                for given in step_values(one)
+                    if given >= 0 and given < homes.length()
+                        in_calls[given] = true
+                    end
+                end
+            case system_call(into, call_number, arguments)
+                for given in step_values(one)
+                    if given >= 0 and given < homes.length()
+                        in_calls[given] = true
+                    end
+                end
+            else
+                continue
+        end
+    end
+    var through_calls: List<Boolean> = []
+    var floats: List<Boolean> = []
+    value = 0
+    while value < homes.length()
+        var from = first[value]
+        if value < routine.parameters  // in its register before the first step
+            from = -1
+        end
+        through_calls.add(first[value] < 0 or called_between(calls, from: from, to: last[value]))
+        floats.add(floating[value] and not pinned[value] and not through_calls[value])
+        value = value + 1
+    end
+    var registers: List<Integer> = []
+    for register in range(80, to: 95)
+        registers.add(register)
+    end
+    linear_scan(routine, homes: change homes, eligible: floats, registers: registers, first: first, last: last, copied_from: copied_from)
+    // then whole numbers, in x1 to x7, which only calls use: so not one a call is given, nor a parameter,
+    // which comes in them
+    var wholes: List<Boolean> = []
+    value = 0
+    while value < homes.length()
+        wholes.add(homes[value] < 0 and not pinned[value] and not through_calls[value] and not in_calls[value] and value >= routine.parameters)
+        value = value + 1
+    end
+    linear_scan(routine, homes: change homes, eligible: wholes, registers: [1, 2, 3, 4, 5, 6, 7, 8, 13], first: first, last: last, copied_from: copied_from)
+end
+
+// Registers for the values that may have them, in the order they begin, each taking one that is free
+// again; a copy at the end of the value it copies takes that value's, and is no instruction.
+function linear_scan(routine: ir.Function, change homes: List<Integer>, eligible: List<Boolean>, registers: List<Integer>, first: List<Integer>, last: List<Integer>, copied_from: List<Integer>)
+    var starting: List<List<Integer>> = []  // the values that begin at each step
+    for one in routine.steps
+        starting.add([])
+    end
+    for value, may in eligible
+        if may and homes[value] < 0 and first[value] >= 0 and first[value] < starting.length()
+            starting[first[value]].add(value)
+        end
+    end
+    var free_from: List<Integer> = []  // for each register: the step after which it is free again
+    for register in registers
+        free_from.add(-1)
+    end
+    for position, values in starting
+        for value in values
+            const source = copied_from[value]
+            var slot = -1
+            if source >= 0 and last[source] == position
+                for index, register in registers
+                    if register == homes[source] and free_from[index] == position
+                        slot = index
+                    end
+                end
+            end
+            if slot < 0
+                var index = 0
+                while index < free_from.length()
+                    if free_from[index] < first[value]
+                        slot = index
+                        break
+                    end
+                    index = index + 1
+                end
+            end
+            if slot >= 0
+                homes[value] = registers[slot]
+                free_from[slot] = last[value]
+            end
+        end
+    end
+end
+
+// Whether a call is strictly between two steps: one at either end reads the value before, or makes it after.
+function called_between(calls: List<Integer>, from: Integer, to: Integer) returns Boolean
+    for at in calls
+        if at > from and at < to
+            return true
+        end
+    end
+    return false
+end
+
+// A value made by one step and read once, by a later one, with only steps between that leave x14 and x15
+// alone, is kept in one of them and never goes to the frame: most values are such, as an expression's
+// parts are worked out just before it.
+function passing_values(routine: ir.Function, change homes: List<Integer>, pinned: List<Boolean>)
+    var made_at: List<Integer> = []
+    var read_at: List<Integer> = []
+    var makes: List<Integer> = []
+    var reads: List<Integer> = []
+    for one in homes
+        made_at.add(-1)
+        read_at.add(-1)
+        makes.add(0)
+        reads.add(0)
+    end
+    for position, one in routine.steps
+        for value in step_reads(one)
+            if value >= 0 and value < homes.length()
+                reads[value] = reads[value] + 1
+                read_at[value] = position
+            end
+        end
+        for value in step_writes(one)
+            if value >= 0 and value < homes.length()
+                makes[value] = makes[value] + 1
+                made_at[value] = position
+            end
+        end
+    end
+    var free_from = [-1, -1]  // for x14 and x15: the step from which each is free again
+    var candidate = routine.parameters
+    while candidate < homes.length()
+        const from = made_at[candidate]
+        const to = read_at[candidate]
+        if not pinned[candidate] and homes[candidate] < 0 and makes[candidate] == 1 and reads[candidate] == 1 and from < to and from >= 0 and quiet_between(routine, from: from, to: to)
+            var slot = 0
+            while slot < 2
+                if free_from[slot] <= from
+                    homes[candidate] = 14 + slot
+                    free_from[slot] = to
+                    break
+                end
+                slot = slot + 1
+            end
+        end
+        candidate = candidate + 1
+    end
+end
+
+// Whether the steps strictly between two leave x14 and x15 as they are, and go on in a line: no label,
+// no jump, no call, no atomic, nothing that waits.
+function quiet_between(routine: ir.Function, from: Integer, to: Integer) returns Boolean
+    var at = from + 1
+    while at < to
+        match routine.steps[at]
+            case whole(into, number)
+                at = at + 1
+            case no_integer(into)
+                at = at + 1
+            case bytes(into, literal)
+                at = at + 1
+            case symbol(into, name)
+                at = at + 1
+            case copy(into, source)
+                at = at + 1
+            case arithmetic(into, operator, left, right, line)
+                at = at + 1
+            case compare(into, operator, left, right)
+                at = at + 1
+            case negate(into, source, line)
+                at = at + 1
+            case not_of(into, source)
+                at = at + 1
+            case load(into, address, bits)
+                at = at + 1
+            case store(address, value, bits)
+                at = at + 1
+            case function_address(into, name)
+                at = at + 1
+            else
+                return false
+        end
+    end
+    return true
+end
+
+// The values a step reads, and those it makes.
+function step_reads(one: ir.Step) returns List<Integer>
+    match one
+        case copy(into, from)
+            return [from]
+        case arithmetic(into, operator, left, right, line)
+            return [left, right]
+        case compare(into, operator, left, right)
+            return [left, right]
+        case negate(into, from, line)
+            return [from]
+        case not_of(into, from)
+            return [from]
+        case call(into, name, arguments)
+            return arguments.copy()
+        case jump_if_zero(value, target)
+            return [value]
+        case jump_if_not_zero(value, target)
+            return [value]
+        case load(into, address, bits)
+            return [address]
+        case store(address, value, bits)
+            return [address, value]
+        case call_value(into, target, arguments)
+            var made = arguments.copy()
+            made.add(target)
+            return made
+        case system_write(register, value)
+            return [value]
+        case atomic(into, operation, address, value, other, bits, signed, kind, line)
+            return [address, value, other]
+        case system_call(into, call_number, arguments)
+            var made = arguments.copy()
+            made.add(call_number)
+            return made
+        case give(value)
+            return [value]
+        case frame_address(into, of)
+            return [of]
+        else
+            return []
+    end
+end
+
+function step_writes(one: ir.Step) returns List<Integer>
+    match one
+        case whole(into, number)
+            return [into]
+        case no_integer(into)
+            return [into]
+        case text(into, literal)
+            return [into]
+        case bytes(into, literal)
+            return [into]
+        case symbol(into, name)
+            return [into]
+        case room(into, room_number)
+            return [into]
+        case copy(into, from)
+            return [into]
+        case frame_address(into, of)
+            return [into]
+        case arithmetic(into, operator, left, right, line)
+            return [into]
+        case compare(into, operator, left, right)
+            return [into]
+        case negate(into, from, line)
+            return [into]
+        case not_of(into, from)
+            return [into]
+        case call(into, name, arguments)
+            return [into]
+        case load(into, address, bits)
+            return [into]
+        case function_address(into, name)
+            return [into]
+        case call_value(into, target, arguments)
+            return [into]
+        case system_read(into, register)
+            return [into]
+        case atomic(into, operation, address, value, other, bits, signed, kind, line)
+            return [into]
+        case system_call(into, call_number, arguments)
+            return [into]
+        else
+            return []
+    end
+end
+
+// The values a step reads or writes.
+function step_values(one: ir.Step) returns List<Integer>
+    match one
+        case whole(into, number)
+            return [into]
+        case no_integer(into)
+            return [into]
+        case text(into, literal)
+            return [into]
+        case bytes(into, literal)
+            return [into]
+        case symbol(into, name)
+            return [into]
+        case room(into, room_number)
+            return [into]
+        case copy(into, from)
+            return [into, from]
+        case frame_address(into, of)
+            return [into]
+        case arithmetic(into, operator, left, right, line)
+            return [into, left, right]
+        case compare(into, operator, left, right)
+            return [into, left, right]
+        case negate(into, from, line)
+            return [into, from]
+        case not_of(into, from)
+            return [into, from]
+        case call(into, name, arguments)
+            var made = arguments.copy()
+            made.add(into)
+            return made
+        case jump_if_zero(value, target)
+            return [value]
+        case jump_if_not_zero(value, target)
+            return [value]
+        case load(into, address, bits)
+            return [into, address]
+        case store(address, value, bits)
+            return [address, value]
+        case function_address(into, name)
+            return [into]
+        case call_value(into, target, arguments)
+            var made = arguments.copy()
+            made.add(into)
+            made.add(target)
+            return made
+        case system_read(into, register)
+            return [into]
+        case system_write(register, value)
+            return [value]
+        case atomic(into, operation, address, value, other, bits, signed, kind, line)
+            return [into, address, value, other]
+        case system_call(into, call_number, arguments)
+            var made = arguments.copy()
+            made.add(into)
+            made.add(call_number)
+            return made
+        case give(value)
+            return [value]
+        else
+            return []
+    end
+end
+
+// Where each value of a function is: `registers` has its register (x0 to x30, or 80 to 95 for d16 to d31),
+// or -1 for its place in the frame; a value made once by a whole number (`known`) is in none, and is put
+// where it is used.
+record Homes
+    registers: List<Integer>
+    slots: List<Integer>     // the place in the frame of each value that has no register, as a number of words; -1 for one that has
+    slot_count: Integer
+    known: List<Boolean>
+    numbers: List<Integer>
+    bases: List<Integer>     // an address only loads and stores use, made once as a value and a number: the value
+    offsets: List<Integer>   // and the number, which goes in the instruction
+    indexes: List<Integer>   // or, for a value and a number of words, the number (in its register), or -1
+    folded: List<Boolean>    // a value made only for such an address: it is never made
+    deferred: List<Boolean>  // a Float whose check the one operation that reads it makes (`checks_deferred`)
+    nonneg: List<Boolean>    // values proven >= 0 at every point they are read (`non_negative_values`)
+end
+
+// The registers of x19 to x28 that a function uses, in order.
+function saved_registers(homes: Homes) returns List<Integer>
+    var made: List<Integer> = []
+    for one in homes.registers
+        if one >= 19 and one <= 28 and not made.contains(one)
+            made.add(one)
+        end
+    end
+    return made
+end
+
+// A value into `register`: from its own register, or from its place in the frame.
+function value_in(homes: Homes, value: Integer, register: Integer) returns Op
+    if is_known(homes, value: value)
+        return constant_op(register, number: homes.numbers[value])
+    end
+    if value >= 0 and value < homes.registers.length() and is_float_home(homes.registers[value])
+        return float_to_whole(register, from: homes.registers[value] - 64)
+    end
+    if value >= 0 and value < homes.registers.length() and homes.registers[value] >= 0
+        return moved(register, from: homes.registers[value])
+    end
+    return load(8, register: register, base: 31, offset: homes.slots[value] * 8)
+end
+
+// `register` into a value: to its own register, or to its place in the frame.
+function value_out(homes: Homes, value: Integer, register: Integer) returns Op
+    if value >= 0 and value < homes.registers.length() and is_float_home(homes.registers[value])
+        return whole_to_float(homes.registers[value] - 64, from: register)
+    end
+    if value >= 0 and value < homes.registers.length() and homes.registers[value] >= 0
+        return moved(homes.registers[value], from: register)
+    end
+    return store(8, register: register, base: 31, offset: homes.slots[value] * 8)
+end
+
+// The register a value is read from: its own, or `scratch`, which it is loaded into first.
+function operand(change ops: List<Op>, homes: Homes, value: Integer, scratch: Integer) returns Integer
+    if is_known(homes, value: value)
+        ops.add(constant_op(scratch, number: homes.numbers[value]))
+        return scratch
+    end
+    if value >= 0 and value < homes.registers.length() and is_float_home(homes.registers[value])
+        ops.add(float_to_whole(scratch, from: homes.registers[value] - 64))
+        return scratch
+    end
+    if value >= 0 and value < homes.registers.length() and homes.registers[value] >= 0
+        return homes.registers[value]
+    end
+    ops.add(load(8, register: scratch, base: 31, offset: homes.slots[value] * 8))
+    return scratch
+end
+
+// The register a value is made in: its own, or `scratch`, which `kept` then stores in the frame.
+function destination(homes: Homes, value: Integer, scratch: Integer) returns Integer
+    if value >= 0 and value < homes.registers.length() and homes.registers[value] >= 0 and not is_float_home(homes.registers[value])
+        return homes.registers[value]
+    end
+    return scratch
+end
+
+function kept(change ops: List<Op>, homes: Homes, value: Integer, register: Integer)
+    if not (value >= 0 and value < homes.registers.length() and homes.registers[value] == register)
+        ops.add(value_out(homes, value: value, register: register))
+    end
+end
+
+// The label of a word of the function's pool with these bits: a new one if there is none.
+function pool_label(change constants: List<Integer>, value: Integer, owner: Integer) returns Text
+    var index = 0
+    while index < constants.length() and constants[index] != value
+        index = index + 1
+    end
+    if index == constants.length()
+        constants.add(value)
+    end
+    return ".Lk{owner}_{index}"
+end
+
+// The addresses that are a value and a number (`base + 16`), made once, and read only as the address of
+// a load or a store: those put the number in the instruction, and the address is never made. The number
+// must suit every load and store of it: a multiple of their size, below 4,096 of them.
+function addresses_of(routine: ir.Function, known: List<Boolean>, numbers: List<Integer>, change bases: List<Integer>, change offsets: List<Integer>, change indexes: List<Integer>, change folded: List<Boolean>)
+    var makes: List<Integer> = []
+    var suits: List<Boolean> = []
+    var made_at: List<Integer> = []
+    var words: List<Integer> = []  // a value made once as a number of words (`index << 3`): the number
+    var reads: List<Integer> = []
+    for index in range(1, to: routine.values)
+        bases.add(-1)
+        offsets.add(0)
+        indexes.add(-1)
+        folded.add(false)
+        makes.add(0)
+        suits.add(true)
+        made_at.add(-1)
+        words.add(-1)
+        reads.add(0)
+    end
+    for one in routine.steps
+        for value in step_reads(one)
+            if value >= 0 and value < routine.values
+                reads[value] = reads[value] + 1
+            end
+        end
+    end
+    for one in routine.steps
+        const made = ir.made_by(one)
+        if made >= 0 and made < routine.values
+            makes[made] = makes[made] + 1
+        end
+    end
+    for position, one in routine.steps
+        match one
+            case arithmetic(into, operator, left, right, line)
+                if into >= 0 and into < routine.values
+                    made_at[into] = position
+                end
+                if operator == "bits_shifted_left" and into >= routine.parameters and into < routine.values and right >= 0 and right < routine.values and known[right] and numbers[right] == 3 and left >= 0 and left != into
+                    words[into] = left
+                end
+                if operator == "wrapping_+" and into >= routine.parameters and into < routine.values and makes[into] == 1 and right >= 0 and right < routine.values and words[right] >= 0 and makes[right] == 1 and reads[right] == 1 and made_at[right] == position - 1 and left >= 0 and left != into
+                    bases[into] = left  // base + index words: the index goes in the instruction as it is
+                    indexes[into] = words[right]
+                else if operator == "wrapping_+" and into >= routine.parameters and into < routine.values and makes[into] == 1 and right >= 0 and right < routine.values and known[right] and numbers[right] >= 0 and numbers[right] < 32760 and left >= 0 and left != into
+                    bases[into] = left
+                    offsets[into] = numbers[right]
+                else if operator == "wrapping_+" and into >= routine.parameters and into < routine.values and makes[into] == 1 and right >= 0 and right < routine.values and not known[right] and words[right] < 0 and left >= 0 and left != into and right != into
+                    bases[into] = left  // base + index bytes: unshifted register index for ldrb/strb
+                    indexes[into] = right
+                    offsets[into] = -1
+                end
+            else
+                continue
+        end
+    end
+    // used for anything but an address that suits it, right after it is made (so its base is still in its
+    // register), it is made after all
+    for position, one in routine.steps
+        match one
+            case load(into, address, bits)
+                if address >= 0 and bases[address] >= 0
+                    const bad_word = indexes[address] >= 0 and offsets[address] >= 0 and bits != 64
+                    const bad_byte = indexes[address] >= 0 and offsets[address] < 0 and bits != 8
+                    const bad_offset = indexes[address] < 0 and not suits_access(offsets[address], bits: bits)
+                    if made_at[address] != position - 1 or bad_word or bad_byte or bad_offset
+                        suits[address] = false
+                    end
+                end
+            case store(address, value, bits)
+                if address >= 0 and bases[address] >= 0
+                    const bad_word = indexes[address] >= 0 and offsets[address] >= 0 and bits != 64
+                    const bad_byte = indexes[address] >= 0 and offsets[address] < 0 and bits != 8
+                    const bad_offset = indexes[address] < 0 and not suits_access(offsets[address], bits: bits)
+                    if made_at[address] != position - 1 or bad_word or bad_byte or bad_offset
+                        suits[address] = false
+                    end
+                end
+                if value >= 0 and value < routine.values
+                    suits[value] = false
+                end
+            else
+                for value in step_reads(one)
+                    if value >= 0 and value < routine.values
+                        suits[value] = false
+                    end
+                end
+        end
+    end
+    for index, fits in suits
+        if not fits
+            bases[index] = -1
+            indexes[index] = -1
+        end
+    end
+    for position, one in routine.steps  // the number of words such an address is made of is never made
+        match one
+            case arithmetic(into, operator, left, right, line)
+                if into >= 0 and into < routine.values and bases[into] >= 0 and indexes[into] >= 0 and offsets[into] >= 0
+                    folded[right] = true
+                end
+            else
+                continue
+        end
+    end
+end
+
+function suits_access(offset: Integer, bits: Integer) returns Boolean
+    const size = bits.divided_by(8)
+    return offset % size == 0 and offset.divided_by(size) < 4096
+end
+
+// The value a whole number or a copy makes, or -1.
+function constant_made(one: ir.Step) returns Integer
+    match one
+        case whole(into, value)
+            return into
+        case copy(into, from)
+            return into
+        else
+            return -1
+    end
+end
+
+function folded_address(homes: Homes, step: ir.Step) returns Boolean
+    match step
+        case arithmetic(into, operator, left, right, line)
+            return into >= 0 and into < homes.bases.length() and (homes.bases[into] >= 0 or homes.folded[into])
+        else
+            return false
+    end
+end
+
+function is_known(homes: Homes, value: Integer) returns Boolean
+    return value >= 0 and value < homes.known.length() and homes.known[value]
+end
+
+function is_nonneg(homes: Homes, value: Integer) returns Boolean
+    return value >= 0 and value < homes.nonneg.length() and homes.nonneg[value]
+end
+
+// A whole number into a register, as one op of up to four instructions.
+function constant_op(register: Integer, number: Integer) returns Op
+    var made: List<Op> = []
+    constant(change made, register: register, number: number)
+    if made.length() == 1
+        return made[0].copy()
+    end
+    var values: List<Integer> = []
+    var texts: List<Text> = []
+    for one in made
+        match one
+            case word(value, text)
+                values.add(value)
+                texts.add(text.copy())
+            else
+                continue
+        end
+    end
+    return Op.words(values: move values, texts: move texts)
+end
+
+// Whether a comparison is read only by the jump right after it.
+function fused(one: ir.Step, next: ir.Step, reads: List<Integer>, homes: Homes) returns Boolean
+    match one
+        case compare(into, operator, left, right)
+            if into < 0 or into >= reads.length() or reads[into] != 1 or is_known(homes, value: into)
+                return false
+            end
+            match next
+                case jump_if_zero(value, target)
+                    return value == into
+                case jump_if_not_zero(value, target)
+                    return value == into
+                else
+                    return false
+            end
+        else
+            return false
+    end
+end
+
+// `cmp` of two Integers: with the second in the instruction, if it is a number of 12 bits.
+function compared(change ops: List<Op>, homes: Homes, left: Integer, right: Integer)
+    const a = operand(change ops, homes: homes, value: left, scratch: 9)
+    const amount = immediate_of(homes, value: right)
+    if amount >= 0
+        ops.add(plain(4043309087 + amount * 1024 + a * 32, text: "cmp x{a}, #{amount}"))
+        return
+    end
+    const b = operand(change ops, homes: homes, value: right, scratch: 10)
+    ops.add(three(3942645760, into: 31, first: a, second: b, name: "cmp"))
+end
+
+// The condition of a comparison of the IR, as `b.cond` and `cset` name it.
+function condition_name(operator: Text) returns Text
+    if operator == "<"
+        return "lt"
+    else if operator == "<="
+        return "le"
+    else if operator == ">"
+        return "gt"
+    else if operator == ">="
+        return "ge"
+    else if operator == "!="
+        return "ne"
+    else if operator == "u<"
+        return "cc"
+    else if operator == "u<="
+        return "ls"
+    else if operator == "u>"
+        return "hi"
+    else if operator == "u>="
+        return "cs"
+    else if operator == "f<"
+        return "mi"
+    else if operator == "f<="
+        return "ls"
+    else if operator == "f>"
+        return "gt"
+    else if operator == "f>="
+        return "ge"
+    else if operator == "f!="
+        return "ne"
+    end
+    return "eq"
+end
+
+// A comparison only a jump right after reads: the comparison, and a branch on its condition (or the
+// opposite, for `jump_if_zero`), without its 1 or 0.
+function compare_and_branch(change ops: List<Op>, homes: Homes, operator: Text, left: Integer, right: Integer, when_true: Boolean, target: Text, change constants: List<Integer>, owner: Integer)
+    if operator.starts_with("f")
+        const a = float_source(change ops, homes: homes, value: left, scratch: 0, constants: change constants, owner: owner)
+        const b = float_source(change ops, homes: homes, value: right, scratch: 1, constants: change constants, owner: owner)
+        ops.add(plain(509616128 + b * 65536 + a * 32, text: "fcmp d{a}, d{b}"))
+    else
+        compared(change ops, homes: homes, left: left, right: right)
+    end
+    var condition = condition_of(condition_name(operator))
+    if not when_true
+        condition = condition.bit_xor(1)
+    end
+    ops.add(branch_if(condition, target: target))
+end
+
+// -2 to 63, the one pattern of 64 bits that is no Integer, is the one that 0 less it overflows: `cmp xzr`
+// sets V for it alone.
+function not_missing(change ops: List<Op>, register: Integer, target: Text)
+    ops.add(plain(3942646783 + register * 65536, text: "cmp xzr, x{register}"))
+    ops.add(branch_if(condition_of("vs"), target: target))
+end
+
+// After `adds` or `subs`: V stays if it overflowed, and else is set for the one pattern that is none.
+function missing_unless_overflowed(register: Integer) returns Op
+    return plain(4198527969 + register * 65536, text: "ccmp xzr, x{register}, #1, vc")
+end
+
+// The amount of a shift that is a number from 0 to 63, or -1.
+function shift_of(homes: Homes, value: Integer) returns Integer
+    if is_known(homes, value: value) and homes.numbers[value] >= 0 and homes.numbers[value] <= 63
+        return homes.numbers[value]
+    end
+    return -1
+end
+
+// `lsl`, `lsr` and `asr` by a number: `ubfm` and `sbfm`.
+function shifted_by(left: Boolean, arithmetic: Boolean, into: Integer, from: Integer, by: Integer) returns Op
+    if left
+        return plain(3544186880 + ((64 - by) % 64) * 65536 + (63 - by) * 1024 + from * 32 + into, text: "lsl x{into}, x{from}, #{by}")
+    else if arithmetic
+        return plain(2470509568 + by * 65536 + from * 32 + into, text: "asr x{into}, x{from}, #{by}")
+    end
+    return plain(3544251392 + by * 65536 + from * 32 + into, text: "lsr x{into}, x{from}, #{by}")
+end
+
+function odd_beyond_one(number: Integer) returns Boolean
+    return number.bit_and(1) == 1 and number != 1 and number != -1
+end
+
+// The number of a value that is known, if it fits in 12 bits for an immediate.
+function immediate_of(homes: Homes, value: Integer) returns Integer
+    if is_known(homes, value: value) and homes.numbers[value] >= 0 and homes.numbers[value] < 4096
+        return homes.numbers[value]
+    end
+    return -1
+end
+
+// `fmov xN, dM` and `fmov dN, xM`: the 64 bits from one kind of register to the other.
+function float_to_whole(into: Integer, from: Integer) returns Op
+    return plain(2657484800 + from * 32 + into, text: "fmov x{into}, d{from}")
+end
+
+function whole_to_float(into: Integer, from: Integer) returns Op
+    if from == 31  // the zero register, which GNU's assembler takes only as `xzr`
+        return plain(2657550336 + 31 * 32 + into, text: "fmov d{into}, xzr")
+    end
+    return plain(2657550336 + from * 32 + into, text: "fmov d{into}, x{from}")
+end
+
+// A `mov` that moves back what the `mov` just before it moved is left out: the registers hold the same.
+// A branch to the label right after it is left out too.
+function without_moves_back(change ops: List<Op>, from: Integer)
+    var own: List<Op> = []  // the function's own, from `from`: what came before is left as it is
+    var index = from
+    while index < ops.length()
+        if index > from and is_move_back(ops[index - 1], second: ops[index])
+            index = index + 1
+            continue
+        end
+        if index + 1 < ops.length() and is_jump_to_next(ops[index], next: ops[index + 1])
+            index = index + 1
+            continue
+        end
+        own.add(ops[index].copy())
+        index = index + 1
+    end
+    while ops.length() > from
+        const gone = ops.take_at(ops.length() - 1)
+    end
+    for one in own
+        ops.add(one.copy())
+    end
+end
+
+function is_jump_to_next(first: Op, next: Op) returns Boolean
+    match first
+        case to_label(kind, register, condition, target)
+            if kind != "b"
+                return false
+            end
+            match next
+                case label(name)
+                    return target == name
+                else
+                    return false
+            end
+        else
+            return false
+    end
+end
+
+function is_move_back(first: Op, second: Op) returns Boolean
+    match first
+        case word(value, text)
+            match second
+                case word(other, other_text)
+                    const mask = 4292935648  // all but the two registers
+                    if value.bit_and(mask) != 2852127712 or other.bit_and(mask) != 2852127712
+                        return false
+                    end
+                    return value.bit_and(31) == other.shifted_right(16).bit_and(31) and value.shifted_right(16).bit_and(31) == other.bit_and(31)
+                else
+                    return false
+            end
+        else
+            return false
+    end
+end
+
+// `mov`: `orr` with the zero register.
+function moved(into: Integer, from: Integer) returns Op
+    return plain(2852127712 + from * 65536 + into, text: "mov x{into}, x{from}")
+end
+
+function function_ops(change ops: List<Op>, routine: ir.Function, number: Integer, endless: List<Text>, macos: Boolean)
+    if const hoisted = constants_hoisted(routine)
+        routine_ops(change ops, routine: hoisted, number: number, endless: endless, macos: macos)
+    else
+        routine_ops(change ops, routine: routine, number: number, endless: endless, macos: macos)
+    end
+end
+
+// A number made in a loop, that takes more than one instruction to make or that an operation on Floats
+// reads, is made before the outermost loop around it instead, once (`held_in_loops` then keeps it in a
+// register): it is the same number wherever it is made. Not before a loop that a jump from before it
+// enters at its first label, which would pass it by. Nothing if no number moves.
+function constants_hoisted(routine: ir.Function) returns ir.Function?
+    const depth = loop_depths(routine)
+    var labels: Map<Integer, Integer> = [:]
+    for position, one in routine.steps
+        match one
+            case label(label_number)
+                labels.set(label_number, value: position)
+            else
+                continue
+        end
+    end
+    var outermost: List<Integer> = []  // for each step, where the outermost loop around it begins, or -1
+    var entered: List<Boolean> = []    // for each step, whether a jump from before it comes to it
+    for one in routine.steps
+        outermost.add(-1)
+        entered.add(false)
+    end
+    var makes: List<Integer> = []
+    var floating: List<Boolean> = []
+    for index in range(1, to: routine.values)
+        makes.add(0)
+        floating.add(false)
+    end
+    for position, one in routine.steps
+        const made = ir.made_by(one)
+        if made >= 0 and made < routine.values
+            makes[made] = makes[made] + 1
+        end
+        var target = -1
+        var operands: List<Integer> = []
+        match one
+            case jump(to)
+                target = to
+            case jump_if_zero(tested, to)
+                target = to
+            case jump_if_not_zero(tested, to)
+                target = to
+            case arithmetic(into, operator, left, right, line)
+                if operator.starts_with("float_")
+                    operands = [left, right]
+                end
+            case compare(into, operator, left, right)
+                if operator.starts_with("f")
+                    operands = [left, right]
+                end
+            case frame_address(into, of)  // written where no step sees
+                if of >= 0 and of < routine.values
+                    makes[of] = makes[of] + 2
+                end
+            else
+                target = -1
+        end
+        for value in operands
+            if value >= 0 and value < routine.values
+                floating[value] = true
+            end
+        end
+        const at = labels.get(target) else -1
+        if at > position
+            entered[at] = true
+        else if at >= 0
+            var inside = at
+            while inside <= position
+                if outermost[inside] < 0 or at < outermost[inside]
+                    outermost[inside] = at
+                end
+                inside = inside + 1
+            end
+        end
+    end
+    var before: List<List<ir.Step>> = []  // what goes before each step
+    var gone: List<Boolean> = []
+    for one in routine.steps
+        before.add([])
+        gone.add(false)
+    end
+    var moving = false
+    for position, one in routine.steps
+        match one
+            case whole(into, number)
+                const loop = outermost[position]
+                if depth[position] > 0 and loop >= 0 and not entered[loop] and into >= routine.parameters and into < routine.values and makes[into] == 1
+                    var made: List<Op> = []
+                    constant(change made, register: 9, number: number)
+                    if made.length() > 1 or (floating[into] and number != 0)
+                        before[loop].add(one.copy())
+                        gone[position] = true
+                        moving = true
+                    end
+                end
+            else
+                continue
+        end
+    end
+    if not moving
+        return nothing
+    end
+    var steps: List<ir.Step> = []
+    for position, one in routine.steps
+        for early in before[position]
+            steps.add(early.copy())
+        end
+        if not gone[position]
+            steps.add(one.copy())
+        end
+    end
+    var made = routine.copy()
+    made.steps = move steps
+    return made
+end
+
+// The `+`, `-` and `*` of Floats whose result is not checked where it is made: a result too large (or not a
+// number) makes one of those of whatever it is added to, taken from or multiplied by, so the check of the
+// one operation that reads it finds it, at the same line and with the same words. Only when that one is a
+// `+`, `-` or `*` of the same line, and nothing between the two could stop the program another way: only
+// numbers, copies and those operations of that line are between them.
+function checks_deferred(routine: ir.Function) returns List<Boolean>
+    var deferred: List<Boolean> = []
+    var makes: List<Integer> = []
+    var reads: List<Integer> = []
+    for index in range(1, to: routine.values)
+        deferred.add(false)
+        makes.add(0)
+        reads.add(0)
+    end
+    for one in routine.steps
+        const made = ir.made_by(one)
+        if made >= 0 and made < routine.values
+            makes[made] = makes[made] + 1
+        end
+        for value in step_reads(one)
+            if value >= 0 and value < routine.values
+                reads[value] = reads[value] + 1
+            end
+        end
+    end
+    var open: Map<Integer, Integer> = [:]  // the values whose check waits, and the line they are of
+    for one in routine.steps
+        var line_of = -1
+        var reading: List<Integer> = []
+        var into_value = -1
+        match one
+            case arithmetic(into, operator, left, right, line)
+                if operator == "float_+" or operator == "float_-" or operator == "float_*"
+                    line_of = line
+                    reading = [left, right]
+                    into_value = into
+                end
+            case whole(into, number)
+                continue
+            case copy(into, from)
+                if open.has(from)  // read by a copy: its check is its own
+                    open.remove(from)
+                end
+                continue
+            else
+                line_of = -1
+        end
+        if line_of < 0  // anything else: what waits is checked where it was made
+            open = [:]
+            continue
+        end
+        var others: List<Integer> = []
+        for value in open.keys()
+            if (open.get(value) else -1) != line_of
+                others.add(value)
+            end
+        end
+        if not others.is_empty()  // of another line: checked where it was made
+            open = [:]
+        end
+        for value in reading
+            if open.has(value)  // read here: this one's check finds it
+                deferred[value] = true
+                open.remove(value)
+            end
+        end
+        if into_value >= routine.parameters and into_value < routine.values and makes[into_value] == 1 and reads[into_value] == 1
+            open.set(into_value, value: line_of)
+        end
+    end
+    return deferred
+end
+
+function routine_ops(change ops: List<Op>, routine: ir.Function, number: Integer, endless: List<Text>, macos: Boolean)
+    var known: List<Boolean> = []
+    const numbers = ir.constant_values(routine, known: change known)
+    held_in_loops(routine, known: change known, numbers: numbers)
+    var bases: List<Integer> = []
+    var offsets: List<Integer> = []
+    var indexes: List<Integer> = []
+    var folded: List<Boolean> = []
+    addresses_of(routine, known: known, numbers: numbers, bases: change bases, offsets: change offsets, indexes: change indexes, folded: change folded)
+    var cold: List<Boolean> = []
+    const cold_end = cold_blocks(routine, endless: endless, cold: change cold)
+    const registers = homes_of(routine, endless: endless, known: known, bases: bases, folded: folded, cold: cold)
+    // only a value with no register has a place in the frame, and only one that is ever made there: not a
+    // number made where it is used, an address that goes in the instruction that uses it, or a value no
+    // step has. A frame is as small as it can be: the compiler's own go deep (250 brackets inside one
+    // another), on a stack of 8 MB.
+    var named: List<Boolean> = []
+    for home in registers
+        named.add(false)
+    end
+    for one in routine.steps
+        for value in step_values(one)
+            if value >= 0 and value < named.length()
+                named[value] = true
+            end
+        end
+    end
+    var given = 0  // the parameters, which are written as the function begins
+    while given < routine.parameters and given < named.length()
+        named[given] = true
+        given = given + 1
+    end
+    var slots: List<Integer> = []
+    var slot_count = 0
+    for index, home in registers
+        if home < 0 and named[index] and not known[index] and not folded[index]
+            slots.add(slot_count)
+            slot_count = slot_count + 1
+        else
+            slots.add(-1)
+        end
+    end
+    const homes = Homes(registers: registers.copy(), slots: move slots, slot_count: slot_count, known: move known, numbers: numbers.copy(), bases: move bases, offsets: move offsets, indexes: move indexes, folded: move folded, deferred: checks_deferred(routine), nonneg: ir.non_negative_values(routine))
+    const saved = saved_registers(homes)
+    const start = ops.length()
+    ops.add(Op.label(name: routine.name.copy()))
+    const debugged = ir.made_for_debugger(routine)                                            // its frame, for a debugger: compiler/dwarf.primer
+    ops.add(pair(2843738112, first: 29, second: 30, base: 31, offset: -16, form: "stp pre"))  // stp x29, x30, [sp, #-16]!
+    if debugged
+        ops.add(Op.label(name: ir.frame_label("a", routine: routine.name)))
+    end
+    ops.add(add_immediate(29, from: 31, number: 0))  // mov x29, sp
+    if debugged
+        ops.add(Op.label(name: ir.frame_label("b", routine: routine.name)))
+    end
+    const frame = frame_size(routine, slots: homes.slot_count, saved: saved.length())
+    if frame > 0 and frame < 4096
+        ops.add(plain(3506438144 + frame * 1024 + 31 * 32 + 31, text: "sub sp, sp, #{frame}"))
+    else if frame > 0
+        constant(change ops, register: 16, number: frame)
+        ops.add(plain(3408946175, text: "sub sp, sp, x16"))
+    end
+    if not saved.is_empty()  // kept for the caller, after the rooms
+        frame_place(change ops, into: 16, offset: homes.slot_count * 8 + routine.rooms * 24)
+        var position = 0  // two at a time
+        while position < saved.length()
+            if position + 1 < saved.length()
+                ops.add(pair(2835349504, first: saved[position], second: saved[position + 1], base: 16, offset: position * 8, form: "stp"))
+            else
+                ops.add(store(8, register: saved[position], base: 16, offset: position * 8))
+            end
+            position = position + 2
+        end
+    end
+    var parameter = 0
+    while parameter < routine.parameters
+        ops.add(value_out(homes, value: parameter, register: parameter))
+        parameter = parameter + 1
+    end
+    var stops: List<Op> = []           // the places that stop the program, after the function's code
+    var constants: List<Integer> = []  // the bits of Floats it loads, after the stops
+    var reads: List<Integer> = []
+    for index in range(1, to: routine.values)
+        reads.add(0)
+    end
+    for one in routine.steps
+        for value in step_reads(one)
+            if value >= 0 and value < routine.values
+                reads[value] = reads[value] + 1
+            end
+        end
+    end
+    var skip_until = -1                 // steps already emitted (fused jump, or outlined cold block)
+    for position, one in routine.steps  // each step where it is: a copy of each would be most of the work
+        if position <= skip_until
+            continue
+        end
+        var comparing = false
+        match one
+            case compare(into, operator, left, right)
+                comparing = position + 1 < routine.steps.length()
+            else
+                comparing = false
+        end
+        if comparing
+            const next = routine.steps[position + 1]
+            if fused(one, next: next, reads: reads, homes: homes)
+                const outlined = cold_end[position + 1]
+                match one
+                    case compare(into, operator, left, right)
+                        match next
+                            case jump_if_zero(value, target)
+                                if outlined >= 0
+                                    const cold_label = ".Lcold{number}_{position + 1}"
+                                    compare_and_branch(change ops, homes: homes, operator: operator, left: left, right: right, when_true: true, target: cold_label.copy(), constants: change constants, owner: number)
+                                    emit_cold_block(change stops, routine: routine, number: number, from: position + 2, to: outlined, label: cold_label, homes: homes, constants: change constants, macos: macos)
+                                    skip_until = outlined
+                                else
+                                    compare_and_branch(change ops, homes: homes, operator: operator, left: left, right: right, when_true: false, target: label_name(number, number: target), constants: change constants, owner: number)
+                                    skip_until = position + 1
+                                end
+                            case jump_if_not_zero(value, target)
+                                if outlined >= 0
+                                    const cold_label = ".Lcold{number}_{position + 1}"
+                                    compare_and_branch(change ops, homes: homes, operator: operator, left: left, right: right, when_true: false, target: cold_label.copy(), constants: change constants, owner: number)
+                                    emit_cold_block(change stops, routine: routine, number: number, from: position + 2, to: outlined, label: cold_label, homes: homes, constants: change constants, macos: macos)
+                                    skip_until = outlined
+                                else
+                                    compare_and_branch(change ops, homes: homes, operator: operator, left: left, right: right, when_true: true, target: label_name(number, number: target), constants: change constants, owner: number)
+                                    skip_until = position + 1
+                                end
+                            else
+                        end
+                    else
+                end
+                continue
+            end
+        end
+        if cold_end[position] >= 0
+            const outlined = cold_end[position]
+            const cold_label = ".Lcold{number}_{position}"
+            match one
+                case jump_if_zero(value, target)
+                    const tested = operand(change ops, homes: homes, value: value, scratch: 9)
+                    ops.add(to_label("cbnz", register: tested, target: cold_label.copy()))
+                case jump_if_not_zero(value, target)
+                    const tested = operand(change ops, homes: homes, value: value, scratch: 9)
+                    ops.add(to_label("cbz", register: tested, target: cold_label.copy()))
+                else
+            end
+            emit_cold_block(change stops, routine: routine, number: number, from: position + 1, to: outlined, label: cold_label, homes: homes, constants: change constants, macos: macos)
+            skip_until = outlined
+            continue
+        end
+        step_ops(change ops, one: one, routine: routine, number: number, position: position, stops: change stops, homes: homes, constants: change constants, macos: macos)
+    end
+    for one in stops
+        ops.add(one.copy())
+    end
+    without_moves_back(change ops, from: start)
+    if not constants.is_empty()
+        var bytes: List<Integer> = []
+        ops.add(Op.align(to: 8))
+        for index, value in constants
+            ops.add(Op.label(name: ".Lk{number}_{index}"))
+            var left = value
+            var piece: List<Integer> = []
+            for count in range(1, to: 8)
+                piece.add(left.bit_and(255))
+                left = left.shifted_right(8)
+            end
+            ops.add(Op.data(values: move piece))
+        end
+    end
+    if debugged
+        ops.add(Op.label(name: ir.frame_label("end", routine: routine.name)))
+    end
+end
+
+// The number a function's own labels are made with: from its name, so that its code is the same whatever
+// else the program has (a function's code can be kept from one program to the next). A hash, below 2^55.
+function label_owner(name: Text) returns Integer
+    var made = 0
+    for byte in name.bytes()
+        made = (made * 256 + byte) % 36028797018963913
+    end
+    return made
+end
+
+function label_name(owner: Integer, number: Integer) returns Text
+    return ".L{owner}_{number}"
+end
+
+// Puts a whole number in a register, sixteen bits at a time.
+function constant(change ops: List<Op>, register: Integer, number: Integer)
+    ops.add(move_wide(3531603968, register: register, piece: number.bit_and(65535), shift: 0, name: "movz"))
+    var part = 1
+    while part < 4
+        const piece = number.shifted_right(16 * part).bit_and(65535)
+        if piece != 0
+            ops.add(move_wide(4068474880, register: register, piece: piece, shift: part, name: "movk"))
+        end
+        part = part + 1
+    end
+end
+
+function leaving(change ops: List<Op>, homes: Homes, routine: ir.Function)
+    const saved = saved_registers(homes)
+    if not saved.is_empty()  // the caller's registers, as they were
+        frame_place(change ops, into: 16, offset: homes.slot_count * 8 + routine.rooms * 24)
+        var position = 0
+        while position < saved.length()
+            if position + 1 < saved.length()
+                ops.add(pair(2839543808, first: saved[position], second: saved[position + 1], base: 16, offset: position * 8, form: "ldp"))
+            else
+                ops.add(load(8, register: saved[position], base: 16, offset: position * 8))
+            end
+            position = position + 2
+        end
+    end
+    ops.add(add_immediate(31, from: 29, number: 0))                                           // mov sp, x29
+    ops.add(pair(2831155200, first: 29, second: 30, base: 31, offset: 16, form: "ldp post"))  // ldp x29, x30, [sp], #16
+    ops.add(plain(3596551104, text: "ret"))
+end
+
+// A place that stops the program at `line`, and the name of it, for the branch that goes there.
+function stop_at(change stops: List<Op>, owner: Integer, position: Integer, line: Integer, routine: Text) returns Text
+    const named = ".Lstop{owner}_{position}_{stops.length()}"
+    stops.add(Op.label(name: named.copy()))
+    constant(change stops, register: 0, number: line)
+    stops.add(to_label("b", register: 0, target: routine.copy()))
+    return named
+end
+
+// The same, with a register's value in x2 for the message: the amount of a shift.
+function stop_at_with(change stops: List<Op>, owner: Integer, position: Integer, line: Integer, detail: Integer, routine: Text) returns Text
+    const named = ".Lstop{owner}_{position}_{stops.length()}"
+    stops.add(Op.label(name: named.copy()))
+    stops.add(add_immediate(2, from: detail, number: 0))
+    constant(change stops, register: 0, number: line)
+    stops.add(to_label("b", register: 0, target: routine.copy()))
+    return named
+end
+
+// The conditions of `b.cond` and `cset`.
+function condition_of(name: Text) returns Integer
+    const names = ["eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le"]
+    for position, one in names
+        if one == name
+            return position
+        end
+    end
+    return 0
+end
+
+// Emits a cold block ending in an endless call (at most 4 args) or `ended` into `stops`. Arguments go
+// through x9 to x12 first so caller-saved homes in x1..x8 and x13 cannot overwrite each other.
+function emit_cold_block(change stops: List<Op>, routine: ir.Function, number: Integer, from: Integer, to: Integer, label: Text, homes: Homes, change constants: List<Integer>, macos: Boolean)
+    stops.add(Op.label(name: label.copy()))
+    var extra: List<Op> = []
+    var at = from
+    while at <= to
+        const one = routine.steps[at]
+        var handled = false
+        if at == to
+            match one
+                case call(into, name, arguments)
+                    for place, argument in arguments
+                        stops.add(value_in(homes, value: argument, register: 9 + place))
+                    end
+                    for place, argument in arguments
+                        stops.add(moved(place, from: 9 + place))
+                    end
+                    stops.add(to_label("bl", register: 0, target: name.copy()))
+                    handled = true
+                else
+                    handled = false
+            end
+        end
+        if not handled
+            step_ops(change stops, one: one, routine: routine, number: number, position: at, stops: change extra, homes: homes, constants: change constants, macos: macos)
+        end
+        at = at + 1
+    end
+    for one in extra
+        stops.add(one.copy())
+    end
+end
+
+function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, number: Integer, position: Integer, change stops: List<Op>, homes: Homes, change constants: List<Integer>, macos: Boolean)
+    if is_known(homes, value: constant_made(one))  // made where it is used
+        return
+    end
+    if folded_address(homes, step: one)  // in the instructions that use it
+        return
+    end
+    match one
+        case source(module_name, line)  // no code: where it is, for a debugger
+            ops.add(Op.label(name: ir.source_label(number, position: position, module_name: module_name, line: line)))
+        case no_integer(into)
+            ops.add(move_wide(3531603968, register: 9, piece: 32768, shift: 3, name: "movz"))
+            ops.add(value_out(homes, value: into, register: 9))
+        case whole(into, value)
+            if into >= 0 and into < homes.registers.length() and is_float_home(homes.registers[into])  // from the function's pool
+                const register = homes.registers[into] - 64
+                if value == 0
+                    ops.add(whole_to_float(register, from: 31))
+                else
+                    ops.add(Op.to_label(kind: "ldr_d", register: register, condition: 0, target: pool_label(change constants, value: value, owner: number)))
+                end
+                return
+            end
+            const made = destination(homes, value: into, scratch: 9)
+            constant(change ops, register: made, number: value)
+            kept(change ops, homes: homes, value: into, register: made)
+        case bytes(into, literal)
+            ops.add(to_label("adr", register: 9, target: "text_{literal}"))
+            ops.add(value_out(homes, value: into, register: 9))
+        case text(into, literal)  // its Text in the image: its length, and the address of its bytes, put there at first
+            ops.add(to_label("adr", register: 9, target: "text_header_{literal}"))
+            ops.add(load(8, register: 10, base: 9, offset: 8))
+            ops.add(to_label("cbnz", register: 10, target: ".Lt{number}_{position}"))
+            ops.add(to_label("adr", register: 10, target: "text_{literal}"))
+            ops.add(store(8, register: 10, base: 9, offset: 8))
+            ops.add(Op.label(name: ".Lt{number}_{position}"))
+            ops.add(value_out(homes, value: into, register: 9))
+        case symbol(into, name)  // where something of the kernel's image is
+            ops.add(to_label("adr", register: 9, target: name.copy()))
+            ops.add(value_out(homes, value: into, register: 9))
+        case room(into, room_number)
+            frame_place(change ops, into: 9, offset: homes.slot_count * 8 + room_number * 24)
+            ops.add(pair(2835349504, first: 31, second: 31, base: 9, offset: 0, form: "stp"))
+            ops.add(store(8, register: 31, base: 9, offset: 16))
+            ops.add(value_out(homes, value: into, register: 9))
+        case copy(into, from)
+            if into >= 0 and into < homes.registers.length() and is_float_home(homes.registers[into]) and is_known(homes, value: from)
+                const register = homes.registers[into] - 64
+                if homes.numbers[from] == 0
+                    ops.add(whole_to_float(register, from: 31))
+                else
+                    ops.add(Op.to_label(kind: "ldr_d", register: register, condition: 0, target: pool_label(change constants, value: homes.numbers[from], owner: number)))
+                end
+                return
+            end
+            if into >= 0 and from >= 0 and into < homes.registers.length() and from < homes.registers.length() and is_float_home(homes.registers[into]) and is_float_home(homes.registers[from])
+                if homes.registers[into] != homes.registers[from]
+                    ops.add(plain(509624320 + (homes.registers[from] - 64) * 32 + homes.registers[into] - 64, text: "fmov d{homes.registers[into] - 64}, d{homes.registers[from] - 64}"))
+                end
+                return
+            end
+            if is_known(homes, value: from)
+                const made = destination(homes, value: into, scratch: 9)
+                constant(change ops, register: made, number: homes.numbers[from])
+                kept(change ops, homes: homes, value: into, register: made)
+                return
+            end
+            const source = operand(change ops, homes: homes, value: from, scratch: 9)
+            const made = destination(homes, value: into, scratch: 9)
+            if made != source
+                ops.add(moved(made, from: source))
+            end
+            kept(change ops, homes: homes, value: into, register: made)
+        case frame_address(into, of)
+            const place = homes.slots[of] * 8
+            if place <= 4095
+                frame_place(change ops, into: 9, offset: place)
+            else
+                constant(change ops, register: 9, number: place)
+                ops.add(plain(2334154752 + 9 * 65536 + 31 * 32 + 9, text: "add x9, sp, x9"))
+            end
+            ops.add(value_out(homes, value: into, register: 9))
+        case arithmetic(into, operator, left, right, line)
+            const direct = ["+", "-", "wrapping_+", "wrapping_-", "bits_and", "bits_or", "bits_xor", "bits_shifted_left", "bits_shifted_right"]
+            if (operator == "wrapping_+" or operator == "wrapping_-") and (immediate_of(homes, value: right) >= 0 or (operator == "wrapping_+" and immediate_of(homes, value: left) >= 0))
+                var from = left
+                var amount = immediate_of(homes, value: right)
+                if amount < 0
+                    from = right
+                    amount = immediate_of(homes, value: left)
+                end
+                const a = operand(change ops, homes: homes, value: from, scratch: 9)
+                const made = destination(homes, value: into, scratch: 9)
+                if operator == "wrapping_+"
+                    ops.add(plain(2432696320 + amount * 1024 + a * 32 + made, text: "add x{made}, x{a}, #{amount}"))
+                else
+                    ops.add(plain(3506438144 + amount * 1024 + a * 32 + made, text: "sub x{made}, x{a}, #{amount}"))
+                end
+                kept(change ops, homes: homes, value: into, register: made)
+                return
+            end
+            if (operator == "+" or operator == "-") and (immediate_of(homes, value: right) >= 0 or (operator == "+" and immediate_of(homes, value: left) >= 0))
+                // a number of 12 bits in the instruction itself
+                var from = left
+                var amount = immediate_of(homes, value: right)
+                if amount < 0
+                    from = right
+                    amount = immediate_of(homes, value: left)
+                end
+                const a = operand(change ops, homes: homes, value: from, scratch: 9)
+                const made = destination(homes, value: into, scratch: 9)
+                if operator == "-" and is_nonneg(homes, value: from)
+                    ops.add(plain(3506438144 + amount * 1024 + a * 32 + made, text: "sub x{made}, x{a}, #{amount}"))
+                    kept(change ops, homes: homes, value: into, register: made)
+                    return
+                end
+                const overflow = stop_at(change stops, owner: number, position: position, line: line, routine: "primer_stop_overflow")
+                if operator == "+"
+                    ops.add(plain(2969567232 + amount * 1024 + a * 32 + made, text: "adds x{made}, x{a}, #{amount}"))
+                else
+                    ops.add(plain(4043309056 + amount * 1024 + a * 32 + made, text: "subs x{made}, x{a}, #{amount}"))
+                end
+                if operator == "-" and amount > 0  // x + n is above every Integer's least, and x - n may be the one pattern that is none
+                    ops.add(missing_unless_overflowed(made))
+                end
+                ops.add(branch_if(condition_of("vs"), target: overflow.copy()))
+                kept(change ops, homes: homes, value: into, register: made)
+                return
+            end
+            const by = shift_of(homes, value: right)
+            if (operator == "bits_shifted_left" or operator == "bits_shifted_right") and by >= 0  // the amount in the instruction
+                const a = operand(change ops, homes: homes, value: left, scratch: 9)
+                const made = destination(homes, value: into, scratch: 9)
+                ops.add(shifted_by(operator == "bits_shifted_left", arithmetic: false, into: made, from: a, by: by))
+                kept(change ops, homes: homes, value: into, register: made)
+                return
+            end
+            if direct.contains(operator)  // from the values' registers into the result's
+                const a = operand(change ops, homes: homes, value: left, scratch: 9)
+                const b = operand(change ops, homes: homes, value: right, scratch: 10)
+                const made = destination(homes, value: into, scratch: 9)
+                if operator == "+" or operator == "-"
+                    if operator == "-" and is_nonneg(homes, value: left) and is_nonneg(homes, value: right)
+                        ops.add(three(3405774848, into: made, first: a, second: b, name: "sub"))
+                        kept(change ops, homes: homes, value: into, register: made)
+                        return
+                    end
+                    const overflow = stop_at(change stops, owner: number, position: position, line: line, routine: "primer_stop_overflow")
+                    if operator == "+"
+                        ops.add(three(2868903936, into: made, first: a, second: b, name: "adds"))
+                        if not (is_nonneg(homes, value: left) or is_nonneg(homes, value: right))
+                            ops.add(missing_unless_overflowed(made))  // or the one pattern of 64 bits that is not an Integer
+                        end
+                    else
+                        ops.add(three(3942645760, into: made, first: a, second: b, name: "subs"))
+                        ops.add(missing_unless_overflowed(made))
+                    end
+                    ops.add(branch_if(condition_of("vs"), target: overflow.copy()))
+                else
+                    var opcode = 2332033024
+                    var name = "add"
+                    if operator == "wrapping_-"
+                        opcode = 3405774848
+                        name = "sub"
+                    else if operator == "bits_and"
+                        opcode = 2315255808
+                        name = "and"
+                    else if operator == "bits_or"
+                        opcode = 2852126720
+                        name = "orr"
+                    else if operator == "bits_xor"
+                        opcode = 3388997632
+                        name = "eor"
+                    else if operator == "bits_shifted_left"
+                        opcode = 2596282368
+                        name = "lsl"
+                    else if operator == "bits_shifted_right"
+                        opcode = 2596283392
+                        name = "lsr"
+                    end
+                    ops.add(three(opcode, into: made, first: a, second: b, name: name))
+                end
+                kept(change ops, homes: homes, value: into, register: made)
+                return
+            end
+            if operator == "*"  // in the values' registers too: the high half first, as the result may be made in one of theirs
+                if (is_known(homes, value: right) and homes.numbers[right] == 2) or (is_known(homes, value: left) and homes.numbers[left] == 2)
+                    var from = left
+                    if is_known(homes, value: left) and homes.numbers[left] == 2
+                        from = right
+                    end
+                    const a = operand(change ops, homes: homes, value: from, scratch: 9)
+                    const made = destination(homes, value: into, scratch: 9)
+                    const overflow = stop_at(change stops, owner: number, position: position, line: line, routine: "primer_stop_overflow")
+                    ops.add(three(2868903936, into: made, first: a, second: a, name: "adds"))
+                    if not is_nonneg(homes, value: from)
+                        ops.add(missing_unless_overflowed(made))
+                    end
+                    ops.add(branch_if(condition_of("vs"), target: overflow.copy()))
+                    kept(change ops, homes: homes, value: into, register: made)
+                    return
+                end
+                const a = operand(change ops, homes: homes, value: left, scratch: 9)
+                const b = operand(change ops, homes: homes, value: right, scratch: 10)
+                const made = destination(homes, value: into, scratch: 9)
+                const overflow = stop_at(change stops, owner: number, position: position, line: line, routine: "primer_stop_overflow")
+                ops.add(multiply(2604662784, into: 12, first: a, second: b, added: 31, name: "smulh"))
+                ops.add(multiply(2600468480, into: made, first: a, second: b, added: 31, name: "mul"))
+                // cmp x12, x{made}, asr #63: the high half is what the sign of the low half makes it
+                ops.add(plain(3951820191 + (made - 11) * 65536, text: "cmp x12, x{made}, asr #63"))
+                ops.add(branch_if(condition_of("ne"), target: overflow.copy()))
+                // the one pattern of 64 bits that is not an Integer: no product with an odd number but 1 and
+                // -1 is it, as -2 to 63 has no odd factor
+                const odd_factor = (is_known(homes, value: right) and odd_beyond_one(homes.numbers[right])) or (is_known(homes, value: left) and odd_beyond_one(homes.numbers[left]))
+                if not odd_factor
+                    not_missing(change ops, register: made, target: overflow)
+                end
+                kept(change ops, homes: homes, value: into, register: made)
+                return
+            end
+            if operator.starts_with("float_")  // in the processor's registers of Floats
+                float_operation(change ops, stops: change stops, homes: homes, operator: operator, into: into, left: left, right: right, line: line, owner: number, position: position, constants: change constants)
+                return
+            end
+            ops.add(value_in(homes, value: left, register: 9))
+            ops.add(value_in(homes, value: right, register: 10))
+            if unchecked_operators().contains(operator)  // the 64 bits as they come: the lowering checks what it must
+                unchecked(change ops, operator: operator)
+            else if operator == "unsigned_divided_by" or operator == "unsigned_%"
+                const by_zero = stop_at(change stops, owner: number, position: position, line: line, routine: "primer_stop_division")
+                ops.add(to_label("cbz", register: 10, target: by_zero.copy()))
+                if operator == "unsigned_divided_by"
+                    ops.add(three(2596276224, into: 9, first: 9, second: 10, name: "udiv"))
+                else
+                    ops.add(three(2596276224, into: 11, first: 9, second: 10, name: "udiv"))
+                    ops.add(multiply(2600501248, into: 9, first: 11, second: 10, added: 9, name: "msub"))
+                end
+            else if operator == "+" or operator == "-" or operator == "*"
+                const overflow = stop_at(change stops, owner: number, position: position, line: line, routine: "primer_stop_overflow")
+                if operator == "+"
+                    ops.add(three(2868903936, into: 9, first: 9, second: 10, name: "adds"))
+                    ops.add(branch_if(condition_of("vs"), target: overflow.copy()))
+                else if operator == "-"
+                    ops.add(three(3942645760, into: 9, first: 9, second: 10, name: "subs"))
+                    ops.add(branch_if(condition_of("vs"), target: overflow.copy()))
+                else
+                    ops.add(multiply(2600468480, into: 11, first: 9, second: 10, added: 31, name: "mul"))
+                    ops.add(multiply(2604662784, into: 12, first: 9, second: 10, added: 31, name: "smulh"))
+                    // cmp x12, x11, asr #63: the high half is what the sign of the low half makes it
+                    ops.add(plain(3951820191, text: "cmp x12, x11, asr #63"))
+                    ops.add(branch_if(condition_of("ne"), target: overflow.copy()))
+                    ops.add(add_immediate(9, from: 11, number: 0))
+                end
+                // the one pattern of 64 bits that is not an Integer: no product with an odd number but 1 and
+                // -1 is it, as -2 to 63 has no odd factor
+                const odd_factor = operator == "*" and ((is_known(homes, value: right) and odd_beyond_one(homes.numbers[right])) or (is_known(homes, value: left) and odd_beyond_one(homes.numbers[left])))
+                if not odd_factor
+                    not_missing(change ops, register: 9, target: overflow)
+                end
+            else if operator == "bit_and" or operator == "bit_or" or operator == "bit_xor"
+                var opcode = 2315255808
+                var name = "and"
+                if operator == "bit_or"
+                    opcode = 2852126720
+                    name = "orr"
+                else if operator == "bit_xor"
+                    opcode = 3388997632
+                    name = "eor"
+                end
+                ops.add(three(opcode, into: 9, first: 9, second: 10, name: name))
+                const overflow = stop_at(change stops, owner: number, position: position, line: line, routine: "primer_stop_overflow")
+                not_missing(change ops, register: 9, target: overflow)
+            else if (operator == "shifted_left" or operator == "shifted_right") and by >= 0  // by a number from 0 to 63
+                if operator == "shifted_right"
+                    ops.add(shifted_by(false, arithmetic: true, into: 9, from: 9, by: by))
+                else
+                    const overflow = stop_at(change stops, owner: number, position: position, line: line, routine: "primer_stop_overflow")
+                    ops.add(shifted_by(true, arithmetic: false, into: 11, from: 9, by: by))
+                    ops.add(shifted_by(false, arithmetic: true, into: 12, from: 11, by: by))
+                    ops.add(three(3942645760, into: 31, first: 12, second: 9, name: "cmp"))
+                    ops.add(branch_if(condition_of("ne"), target: overflow.copy()))
+                    ops.add(add_immediate(9, from: 11, number: 0))
+                    not_missing(change ops, register: 9, target: overflow)
+                end
+            else if operator == "shifted_left" or operator == "shifted_right"
+                // a shift by 0 to 63 bits, or the program stops with the amount in x2
+                const out_of_range = stop_at_with(change stops, owner: number, position: position, line: line, detail: 10, routine: "primer_stop_shift")
+                ops.add(plain(4043309087 + 63 * 1024 + 10 * 32, text: "cmp x10, #63"))
+                ops.add(branch_if(condition_of("hi"), target: out_of_range.copy()))
+                if operator == "shifted_right"  // rounds down, also below zero
+                    ops.add(three(2596284416, into: 9, first: 9, second: 10, name: "asr"))
+                else  // the same as multiplying: what is shifted out, and the sign, must stay as they were
+                    const overflow = stop_at(change stops, owner: number, position: position, line: line, routine: "primer_stop_overflow")
+                    ops.add(three(2596282368, into: 11, first: 9, second: 10, name: "lsl"))
+                    ops.add(three(2596284416, into: 12, first: 11, second: 10, name: "asr"))
+                    ops.add(three(3942645760, into: 31, first: 12, second: 9, name: "cmp"))
+                    ops.add(branch_if(condition_of("ne"), target: overflow.copy()))
+                    ops.add(add_immediate(9, from: 11, number: 0))
+                    not_missing(change ops, register: 9, target: overflow)
+                end
+            else
+                if not (is_known(homes, value: right) and homes.numbers[right] != 0)  // a number that is not 0 needs no test
+                    const by_zero = stop_at(change stops, owner: number, position: position, line: line, routine: "primer_stop_division")
+                    ops.add(to_label("cbz", register: 10, target: by_zero.copy()))
+                end
+                if operator == "divided_by"
+                    ops.add(three(2596277248, into: 9, first: 9, second: 10, name: "sdiv"))
+                else
+                    ops.add(three(2596277248, into: 11, first: 9, second: 10, name: "sdiv"))
+                    ops.add(multiply(2600501248, into: 9, first: 11, second: 10, added: 9, name: "msub"))
+                end
+            end
+            ops.add(value_out(homes, value: into, register: 9))
+        case compare(into, operator, left, right)
+            var condition = "eq"
+            if operator == "<"
+                condition = "lt"
+            else if operator == "<="
+                condition = "le"
+            else if operator == ">"
+                condition = "gt"
+            else if operator == ">="
+                condition = "ge"
+            else if operator == "!="
+                condition = "ne"
+            else if operator.starts_with("f")  // of two Floats
+                float_compare(change ops, homes: homes, operator: operator, left: left, right: right, into: into, constants: change constants, owner: number)
+                return
+            else if operator == "u<"  // of the 64 bits as a number without a sign
+                condition = "cc"
+            else if operator == "u<="
+                condition = "ls"
+            else if operator == "u>"
+                condition = "hi"
+            else if operator == "u>="
+                condition = "cs"
+            end
+            compared(change ops, homes: homes, left: left, right: right)
+            // cset, cond: csinc with the zero register and the opposite condition
+            const made = destination(homes, value: into, scratch: 9)
+            ops.add(plain(2594113504 + condition_of(condition).bit_xor(1) * 4096 + made, text: "cset x{made}, {condition}"))
+            kept(change ops, homes: homes, value: into, register: made)
+        case negate(into, from, line)
+            ops.add(value_in(homes, value: from, register: 9))
+            ops.add(plain(3405775840 + 9 * 65536 + 9, text: "neg x9, x9"))
+            ops.add(value_out(homes, value: into, register: 9))
+        case not_of(into, from)
+            ops.add(value_in(homes, value: from, register: 9))
+            ops.add(plain(3527409664 + 9 * 32 + 9, text: "eor x9, x9, #1"))
+            ops.add(value_out(homes, value: into, register: 9))
+        case call(into, name, arguments)
+            for place, argument in arguments
+                ops.add(value_in(homes, value: argument, register: place))
+            end
+            ops.add(to_label("bl", register: 0, target: name.copy()))
+            if into >= 0
+                ops.add(value_out(homes, value: into, register: 0))
+            end
+        case label(label_number)
+            ops.add(Op.label(name: label_name(number, number: label_number)))
+        case jump(target)
+            ops.add(to_label("b", register: 0, target: label_name(number, number: target)))
+        case jump_if_zero(value, target)
+            const tested = operand(change ops, homes: homes, value: value, scratch: 9)
+            ops.add(to_label("cbz", register: tested, target: label_name(number, number: target)))
+        case jump_if_not_zero(value, target)
+            const tested = operand(change ops, homes: homes, value: value, scratch: 9)
+            ops.add(to_label("cbnz", register: tested, target: label_name(number, number: target)))
+        case load(into, address, bits)
+            var base = address
+            var offset = 0
+            if address >= 0 and address < homes.bases.length() and homes.bases[address] >= 0
+                base = homes.bases[address]
+                offset = homes.offsets[address]
+            end
+            const from = operand(change ops, homes: homes, value: base, scratch: 9)
+            if bits == 64 and into >= 0 and into < homes.registers.length() and is_float_home(homes.registers[into])
+                const dt = homes.registers[into] - 64
+                if address >= 0 and address < homes.indexes.length() and homes.bases[address] >= 0 and homes.indexes[address] >= 0
+                    const index = operand(change ops, homes: homes, value: homes.indexes[address], scratch: 11)
+                    ops.add(plain(4234180608 + index * 65536 + from * 32 + dt, text: "ldr d{dt}, [x{from}, x{index}, lsl #3]"))
+                else
+                    ops.add(float_memory_op(4248829952, name: "ldr", register: dt, base: from, offset: offset))
+                end
+                return
+            end
+            const made = destination(homes, value: into, scratch: 10)
+            if address >= 0 and address < homes.indexes.length() and homes.bases[address] >= 0 and homes.indexes[address] >= 0
+                const index = operand(change ops, homes: homes, value: homes.indexes[address], scratch: 11)
+                if offset < 0
+                    ops.add(plain(945842176 + index * 65536 + from * 32 + made, text: "ldrb {register_name(made, size: 1, stack: false)}, [x{from}, x{index}]"))
+                else
+                    ops.add(plain(4167071744 + index * 65536 + from * 32 + made, text: "ldr x{made}, [x{from}, x{index}, lsl #3]"))
+                end
+            else
+                ops.add(load(bits.divided_by(8), register: made, base: from, offset: offset))
+            end
+            kept(change ops, homes: homes, value: into, register: made)
+        case store(address, value, bits)
+            var base = address
+            var offset = 0
+            if address >= 0 and address < homes.bases.length() and homes.bases[address] >= 0
+                base = homes.bases[address]
+                offset = homes.offsets[address]
+            end
+            const into = operand(change ops, homes: homes, value: base, scratch: 9)
+            if bits == 64 and value >= 0 and value < homes.registers.length() and is_float_home(homes.registers[value])
+                const dt = homes.registers[value] - 64
+                if address >= 0 and address < homes.indexes.length() and homes.bases[address] >= 0 and homes.indexes[address] >= 0
+                    const index = operand(change ops, homes: homes, value: homes.indexes[address], scratch: 11)
+                    ops.add(plain(4229986304 + index * 65536 + into * 32 + dt, text: "str d{dt}, [x{into}, x{index}, lsl #3]"))
+                else
+                    ops.add(float_memory_op(4244635648, name: "str", register: dt, base: into, offset: offset))
+                end
+                return
+            end
+            var written = 31
+            if not (is_known(homes, value: value) and homes.numbers[value] == 0)
+                written = operand(change ops, homes: homes, value: value, scratch: 10)
+            end
+            if address >= 0 and address < homes.indexes.length() and homes.bases[address] >= 0 and homes.indexes[address] >= 0
+                const index = operand(change ops, homes: homes, value: homes.indexes[address], scratch: 11)
+                if offset < 0
+                    ops.add(plain(941647872 + index * 65536 + into * 32 + written, text: "strb {register_name(written, size: 1, stack: false)}, [x{into}, x{index}]"))
+                else
+                    ops.add(plain(4162877440 + index * 65536 + into * 32 + written, text: "str {register_name(written, size: 8, stack: false)}, [x{into}, x{index}, lsl #3]"))
+                end
+            else
+                ops.add(store(bits.divided_by(8), register: written, base: into, offset: offset))
+            end
+        case barrier
+            ops.add(plain(3573759903, text: "dsb sy"))
+        case function_address(into, name)
+            ops.add(to_label("adr", register: 9, target: name.copy()))
+            ops.add(value_out(homes, value: into, register: 9))
+        case call_value(into, target, arguments)
+            for place, argument in arguments
+                ops.add(value_in(homes, value: argument, register: place))
+            end
+            ops.add(value_in(homes, value: target, register: 9))
+            ops.add(plain(3594452992 + 9 * 32, text: "blr x9"))
+            if into >= 0
+                ops.add(value_out(homes, value: into, register: 0))
+            end
+        case system_read(into, register)
+            if register == "frame"  // not a register of the system: the frame pointer, x29
+                ops.add(moved(9, from: 29))
+            else if register == "task_slot"
+                ops.add(Op.task_slot(register: 9))
+            else
+                ops.add(plain(system_register(register) + 9, text: "mrs x9, {register}"))
+            end
+            ops.add(value_out(homes, value: into, register: 9))
+        case system_write(register, value)
+            ops.add(value_in(homes, value: value, register: 9))
+            ops.add(plain(system_register(register) - 2097152 + 9, text: "msr {register}, x9"))
+        case interrupts(on)
+            if on
+                ops.add(plain(3573760767, text: "msr daifclr, #2"))
+            else
+                ops.add(plain(3573760735, text: "msr daifset, #2"))
+            end
+        case wait
+            ops.add(plain(3573751935, text: "wfi"))
+        case instruction_barrier
+            ops.add(plain(3573759967, text: "isb"))
+        case forget_translations
+            ops.add(plain(3574105887, text: "tlbi vmalle1"))
+        case system_call(into, call_number, arguments)
+            for place, argument in arguments
+                ops.add(value_in(homes, value: argument, register: place))
+            end
+            if macos  // the number in x16, and a failure with the carry set and its errno in x0: made negative, as Linux gives it
+                ops.add(value_in(homes, value: call_number, register: 16))
+                ops.add(plain(3556773889, text: "svc #0x80"))
+                const fine = "system_{number}_{position}"
+                ops.add(branch_if(3, target: fine))  // b.cc: carry clear, no failure
+                ops.add(plain(3405775840, text: "neg x0, x0"))
+                ops.add(Op.label(name: move fine))
+            else
+                ops.add(value_in(homes, value: call_number, register: 8))
+                ops.add(plain(3556769793, text: "svc #0"))
+            end
+            if into >= 0
+                ops.add(value_out(homes, value: into, register: 0))
+            end
+        case atomic(into, operation, address, value, other, bits, signed, kind, line)
+            atomic_ops(change ops, stops: change stops, homes: homes, operation: operation, address: address, value: value, other: other, bits: bits, signed: signed, kind: kind, line: line, owner: number, position: position)
+            if into >= 0
+                ops.add(value_out(homes, value: into, register: 11))
+            end
+        case give(value)
+            ops.add(value_in(homes, value: value, register: 0))
+            leaving(change ops, homes: homes, routine: routine)
+        case leave
+            leaving(change ops, homes: homes, routine: routine)
+        case ended(line)
+            constant(change ops, register: 0, number: line)
+            ops.add(to_label("b", register: 0, target: "primer_stop_ended"))
+    end
+end
+
+// An interrupt: every register of the code it came in, with where that code was (ELR_EL1) and its state
+// (SPSR_EL1), is kept in a frame of 272 bytes on that code's stack, and the kernel's `interrupted` is given
+// where the frame is. It gives back the frame to go on with: the same one, or that of another
+// task, which is how the kernel goes from one task to another. The registers are taken from that frame,
+// and the code it belongs to goes on.
+function interrupt_entry(change ops: List<Op>, interrupted: Text)
+    ops.add(Op.label(name: "interrupt_entry"))
+    ops.add(plain(3506438144 + 528 * 1024 + 31 * 32 + 31, text: "sub sp, sp, #528"))
+    var register = 0
+    while register < 30
+        ops.add(pair(2835349504, first: register, second: register + 1, base: 31, offset: register * 8, form: "stp"))
+        register = register + 2
+    end
+    ops.add(add_immediate(9, from: 31, number: 272))  // d0 to d31 from 272
+    register = 0
+    while register < 32
+        ops.add(plain(1828716544 + register * 32768 + (register + 1) * 1024 + 9 * 32 + register, text: "stp d{register}, d{register + 1}, [x9, #{register * 8}]"))
+        register = register + 2
+    end
+    ops.add(plain(3577233440, text: "mrs x0, elr_el1"))
+    ops.add(plain(3577233408 + 1, text: "mrs x1, spsr_el1"))
+    ops.add(pair(2835349504, first: 30, second: 0, base: 31, offset: 240, form: "stp"))
+    ops.add(store(8, register: 1, base: 31, offset: 256))
+    ops.add(add_immediate(0, from: 31, number: 0))
+    ops.add(to_label("bl", register: 0, target: interrupted.copy()))
+    ops.add(add_immediate(31, from: 0, number: 0))
+    ops.add(load(8, register: 1, base: 31, offset: 256))
+    ops.add(pair(2839543808, first: 30, second: 0, base: 31, offset: 240, form: "ldp"))
+    ops.add(plain(3575136288, text: "msr elr_el1, x0"))
+    ops.add(plain(3575136256 + 1, text: "msr spsr_el1, x1"))
+    ops.add(add_immediate(9, from: 31, number: 272))
+    register = 0
+    while register < 32
+        ops.add(plain(1832910848 + register * 32768 + (register + 1) * 1024 + 9 * 32 + register, text: "ldp d{register}, d{register + 1}, [x9, #{register * 8}]"))
+        register = register + 2
+    end
+    register = 0
+    while register < 30
+        ops.add(pair(2839543808, first: register, second: register + 1, base: 31, offset: register * 8, form: "ldp"))
+        register = register + 2
+    end
+    ops.add(add_immediate(31, from: 31, number: 528))
+    ops.add(plain(3600745440, text: "eret"))
+end
+
+// The registers of the processor that `primer.hardware` reads and writes by name, with what MRS gives
+// for each, which MSR is 2,097,152 less than. 0 for a name it does not have.
+function system_register(name: Text) returns Integer
+    if name == "cntfrq_el0"  // how many times a second the counter of the timer goes up
+        return 3577470976
+    else if name == "cntvct_el0"  // that counter
+        return 3577471040
+    else if name == "cntv_tval_el0"  // how far it goes before the timer's interrupt comes
+        return 3577471744
+    else if name == "cntv_ctl_el0"  // whether the timer is on
+        return 3577471776
+    else if name == "daif"  // which kinds of interrupt the processor does not take now
+        return 3577430560
+    else if name == "mair_el1"  // the kinds of memory that the page tables name by number
+        return 3577258496
+    else if name == "tcr_el1"  // how addresses are translated
+        return 3577225280
+    else if name == "ttbr0_el1"  // where the first page table is
+        return 3577225216
+    else if name == "sctlr_el1"  // whether the MMU and the caches are on
+        return 3577221120
+    else if name == "tpidrro_el0"  // macOS: where the thread's own data of libSystem is, the low 3 bits aside
+        return 3577466976
+    else if name == "tpidr_el0"  // a word for a thread of its own: a program's task
+        return 3577466944
+    end
+    return 0
+end
+
+// ----- encodings, from the Arm Architecture Reference Manual -----
+
+function plain(value: Integer, text: Text) returns Op
+    return Op.word(value: value, text: text.copy())
+end
+
+// `b`, `bl`, `cbz`, `cbnz` or `adr` to a label.
+function to_label(kind: Text, register: Integer, target: Text) returns Op
+    return Op.to_label(kind: kind.copy(), register: register, condition: 0, target: target.copy())
+end
+
+// `b.cond` to a label.
+function branch_if(condition: Integer, target: Text) returns Op
+    return Op.to_label(kind: "b.cond", register: 0, condition: condition, target: target.copy())
+end
+
+// A register: x0 to x30, and 31, which is `sp` where an address is and `xzr`, zero, where a value is.
+function register_name(number: Integer, size: Integer, stack: Boolean) returns Text
+    if number == 31 and stack
+        return "sp"
+    end
+    var prefix = "x"
+    if size < 8
+        prefix = "w"
+    end
+    if number == 31
+        return prefix + "zr"
+    end
+    return prefix + number.to_text()
+end
+
+// `add xd, xn, #number`, where either may be `sp`: `mov` between them with 0.
+// ----- atomics -----
+//
+// Each is sequentially consistent: `ldar` and `stlr` for a load and a store, and for the others a loop of
+// `ldaxr` and `stlxr`, the exclusive load that acquires and the exclusive store that releases, again until
+// no other processor wrote between them. ARMv8 orders these as sequentially consistent with each other.
+// x9 is the address, x10 the value, x13 the other value, x11 what was there, x14 what is written, and
+// w12 whether the exclusive store failed. What was there ends in x11.
+
+function atomic_ops(change ops: List<Op>, change stops: List<Op>, homes: Homes, operation: Text, address: Integer, value: Integer, other: Integer, bits: Integer, signed: Boolean, kind: Integer, line: Integer, owner: Integer, position: Integer)
+    const wide = bits == 64
+    var size = 4
+    var r = "w"
+    if wide
+        size = 8
+        r = "x"
+    end
+    ops.add(value_in(homes, value: address, register: 9))
+    if value >= 0
+        ops.add(value_in(homes, value: value, register: 10))
+    end
+    if other >= 0
+        ops.add(value_in(homes, value: other, register: 13))
+    end
+    var width_bit = 0  // the size bit of the exclusive and ordered loads and stores: 64 bits
+    if wide
+        width_bit = 1073741824
+    end
+    if operation == "load"
+        ops.add(plain(2296380416 + width_bit + 9 * 32 + 11, text: "ldar {r}11, [x9]"))
+    else if operation == "store"
+        ops.add(plain(2292186112 + width_bit + 9 * 32 + 10, text: "stlr {r}10, [x9]"))
+    else
+        const again = ".Latomic{owner}_{position}"
+        const done = ".Latomic{owner}_{position}_done"
+        ops.add(Op.label(name: again.copy()))
+        ops.add(plain(2287991808 + width_bit + 9 * 32 + 11, text: "ldaxr {r}11, [x9]"))  // ldaxr
+        var written = 14
+        if operation == "exchange"
+            written = 10
+        else if operation == "swap_if"  // not what was expected: nothing is written, and the monitor let go
+            const differ = ".Latomic{owner}_{position}_differ"
+            ops.add(plain(atomic_three(1795162112, wide: wide) + 10 * 65536 + 11 * 32 + 31, text: "cmp {r}11, {r}10"))
+            ops.add(branch_if(condition_of("ne"), target: differ.copy()))
+            ops.add(plain(2281765888 + width_bit + 12 * 65536 + 9 * 32 + 13, text: "stlxr w12, {r}13, [x9]"))
+            ops.add(to_label("cbnz", register: 12, target: again.copy()))
+            constant(change ops, register: 11, number: 1)
+            ops.add(to_label("b", register: 0, target: done.copy()))
+            ops.add(Op.label(name: differ.copy()))
+            ops.add(plain(3573759839, text: "clrex"))
+            constant(change ops, register: 11, number: 0)
+            ops.add(Op.label(name: done.copy()))
+            return
+        else if operation == "clear_bits"  // x10 holds the bits that are kept
+            ops.add(plain(atomic_three(167772160, wide: wide) + 10 * 65536 + 11 * 32 + 14, text: "and {r}14, {r}11, {r}10"))
+        else if operation == "set_bits"
+            ops.add(plain(atomic_three(704643072, wide: wide) + 10 * 65536 + 11 * 32 + 14, text: "orr {r}14, {r}11, {r}10"))
+        else  // add or subtract, which stop when the result leaves the type
+            var opcode = 721420288  // adds
+            var name = "adds"
+            var wrong = "cs"        // a carry: above the largest without a sign
+            if operation == "subtract"
+                opcode = 1795162112  // subs
+                name = "subs"
+                wrong = "cc"         // no carry: below zero
+            end
+            if signed
+                wrong = "vs"
+            end
+            ops.add(plain(atomic_three(opcode, wide: wide) + 10 * 65536 + 11 * 32 + 14, text: "{name} {r}14, {r}11, {r}10"))
+            const overflow = ".Latomic{owner}_{position}_overflow"
+            ops.add(branch_if(condition_of(wrong), target: overflow.copy()))
+            stops.add(Op.label(name: overflow.copy()))
+            stops.add(plain(3573759839, text: "clrex"))
+            constant(change stops, register: 0, number: line)
+            constant(change stops, register: 1, number: kind)
+            stops.add(to_label("b", register: 0, target: "f_primer_kernel_stop_overflow_of"))
+        end
+        ops.add(plain(2281765888 + width_bit + 12 * 65536 + 9 * 32 + written, text: "stlxr w12, {r}{written}, [x9]"))
+        ops.add(to_label("cbnz", register: 12, target: again.copy()))
+    end
+    if signed and not wide  // an Int32: its sign widened to the 64 bits it is kept in
+        ops.add(plain(2470476800 + 11 * 32 + 11, text: "sxtw x11, w11"))
+    end
+end
+
+// An operation of three registers of 32 bits (`wide` false) or 64 (true).
+function atomic_three(opcode: Integer, wide: Boolean) returns Integer
+    if wide
+        return opcode + 2147483648
+    end
+    return opcode
+end
+
+// ----- Floats -----
+//
+// A Float is kept as its 64 bits, as every value is; an operation moves them to d0 and d1 and back. A
+// result that is no number (too large, or what no number is) stops the program, as in every program, so a
+// Float is always a number.
+
+// The register of Floats a value is read from: its own (d16 to d31), or `scratch` (d0 or d1), which it is
+// moved to first.
+function float_source(change ops: List<Op>, homes: Homes, value: Integer, scratch: Integer, change constants: List<Integer>, owner: Integer) returns Integer
+    if is_known(homes, value: value)
+        if homes.numbers[value] == 0
+            ops.add(whole_to_float(scratch, from: 31))
+        else
+            ops.add(Op.to_label(kind: "ldr_d", register: scratch, condition: 0, target: pool_label(change constants, value: homes.numbers[value], owner: owner)))
+        end
+        return scratch
+    end
+    if value >= 0 and value < homes.registers.length() and is_float_home(homes.registers[value])
+        return homes.registers[value] - 64
+    end
+    ops.add(value_in(homes, value: value, register: 9 + scratch))
+    ops.add(whole_to_float(scratch, from: 9 + scratch))
+    return scratch
+end
+
+// An operation on Floats, `into` = `left` `operator` `right`, in their registers of Floats, or in d0 and d1.
+function float_operation(change ops: List<Op>, change stops: List<Op>, homes: Homes, operator: Text, into: Integer, left: Integer, right: Integer, line: Integer, owner: Integer, position: Integer, change constants: List<Integer>)
+    if operator.ends_with("!")  // `primer.kernel`'s own, without a check
+        float_unchecked(change ops, homes: homes, operator: operator.slice(0, length: operator.length() - 1), into: into, left: left, right: right, constants: change constants, owner: owner)
+        return
+    end
+    const unary = ["float_neg", "float_abs", "float_floor", "float_ceiling", "float_sqrt", "float_to_integer"].contains(operator)
+    var a = 0
+    if operator == "float_of_integer"
+        a = operand(change ops, homes: homes, value: left, scratch: 9)
+    else
+        a = float_source(change ops, homes: homes, value: left, scratch: 0, constants: change constants, owner: owner)
+    end
+    var b = 1
+    if not unary and operator != "float_of_integer"
+        b = float_source(change ops, homes: homes, value: right, scratch: 1, constants: change constants, owner: owner)
+    end
+    var made = 0  // the result's own register, or d0
+    if into >= 0 and into < homes.registers.length() and is_float_home(homes.registers[into])
+        made = homes.registers[into] - 64
+    end
+    const names = "d{made}, d{a}, d{b}"
+    var checked = true
+    if operator == "float_/"
+        const by_zero = stop_at(change stops, owner: owner, position: position, line: line, routine: "primer_stop_division")
+        ops.add(plain(509616136 + b * 32, text: "fcmp d{b}, #0.0"))
+        ops.add(branch_if(condition_of("eq"), target: by_zero.copy()))
+        ops.add(plain(509614080 + b * 65536 + a * 32 + made, text: "fdiv {names}"))
+    else if operator == "float_+"
+        ops.add(plain(509618176 + b * 65536 + a * 32 + made, text: "fadd {names}"))
+    else if operator == "float_-"
+        ops.add(plain(509622272 + b * 65536 + a * 32 + made, text: "fsub {names}"))
+    else if operator == "float_*"
+        ops.add(plain(509609984 + b * 65536 + a * 32 + made, text: "fmul {names}"))
+    else if operator == "float_product_error"  // the product's error, exactly, by a fused multiply
+        ops.add(plain(509609984 + b * 65536 + a * 32 + 2, text: "fmul d2, d{a}, d{b}"))
+        ops.add(plain(526417920 + b * 65536 + 2 * 1024 + a * 32 + made, text: "fnmsub {names}, d2"))
+    else
+        checked = false
+        if operator == "float_min"
+            ops.add(plain(509630464 + b * 65536 + a * 32 + made, text: "fmin {names}"))
+        else if operator == "float_max"
+            ops.add(plain(509626368 + b * 65536 + a * 32 + made, text: "fmax {names}"))
+        else if operator == "float_neg"
+            ops.add(plain(509689856 + a * 32 + made, text: "fneg d{made}, d{a}"))
+        else if operator == "float_abs"
+            ops.add(plain(509657088 + a * 32 + made, text: "fabs d{made}, d{a}"))
+        else if operator == "float_floor"
+            ops.add(plain(509952000 + a * 32 + made, text: "frintm d{made}, d{a}"))
+        else if operator == "float_ceiling"
+            ops.add(plain(509919232 + a * 32 + made, text: "frintp d{made}, d{a}"))
+        else if operator == "float_sqrt"  // of a number that is not negative
+            const negative = stop_at(change stops, owner: owner, position: position, line: line, routine: "primer_stop_root")
+            ops.add(plain(509616136 + a * 32, text: "fcmp d{a}, #0.0"))
+            ops.add(branch_if(condition_of("mi"), target: negative.copy()))
+            ops.add(plain(509722624 + a * 32 + made, text: "fsqrt d{made}, d{a}"))
+        else if operator == "float_of_integer"
+            ops.add(plain(2657222656 + a * 32 + made, text: "scvtf d{made}, x{a}"))
+        else  // float_to_integer: toward zero, of one that is more than -2 to 63 and less than 2 to 63
+            const outside = stop_at(change stops, owner: owner, position: position, line: line, routine: "primer_stop_float_integer")
+            constant(change ops, register: 11, number: 4890909195324358656)
+            ops.add(plain(2657550689, text: "fmov d1, x11"))
+            ops.add(plain(509616128 + 65536 + a * 32, text: "fcmp d{a}, d1"))
+            ops.add(branch_if(condition_of("ge"), target: outside.copy()))
+            ops.add(plain(509689889, text: "fneg d1, d1"))
+            ops.add(plain(509616128 + 65536 + a * 32, text: "fcmp d{a}, d1"))
+            ops.add(branch_if(condition_of("ls"), target: outside.copy()))
+            ops.add(plain(2658664448 + a * 32 + 9, text: "fcvtzs x9, d{a}"))
+            ops.add(value_out(homes, value: into, register: 9))
+            return
+        end
+    end
+    if checked and into >= 0 and into < homes.deferred.length() and homes.deferred[into]  // the operation that reads it checks it
+        checked = false
+    end
+    if checked  // a number still: its exponent is all ones only for what is too large and what is not a number,
+        // looked at with the integer units, which the Float ones are busy beside
+        const large = stop_at(change stops, owner: owner, position: position, line: line, routine: "primer_stop_float")
+        ops.add(plain(2657484800 + made * 32 + 9, text: "fmov x9, d{made}"))
+        ops.add(plain(3547658538, text: "ubfx x10, x9, #52, #11"))
+        ops.add(plain(4043309087 + 2047 * 1024 + 10 * 32, text: "cmp x10, #2047"))
+        ops.add(branch_if(condition_of("eq"), target: large.copy()))
+    end
+    if made == 0
+        ops.add(float_to_whole(9, from: 0))
+        ops.add(value_out(homes, value: into, register: 9))
+    end
+end
+
+// `+`, `-`, `*` and `/` of `primer.kernel`'s own Floats, as the processor works them out.
+function float_unchecked(change ops: List<Op>, homes: Homes, operator: Text, into: Integer, left: Integer, right: Integer, change constants: List<Integer>, owner: Integer)
+    const a = float_source(change ops, homes: homes, value: left, scratch: 0, constants: change constants, owner: owner)
+    const b = float_source(change ops, homes: homes, value: right, scratch: 1, constants: change constants, owner: owner)
+    var made = 0
+    if into >= 0 and into < homes.registers.length() and is_float_home(homes.registers[into])
+        made = homes.registers[into] - 64
+    end
+    const names = "d{made}, d{a}, d{b}"
+    if operator == "float_/"
+        ops.add(plain(509614080 + b * 65536 + a * 32 + made, text: "fdiv {names}"))
+    else if operator == "float_+"
+        ops.add(plain(509618176 + b * 65536 + a * 32 + made, text: "fadd {names}"))
+    else if operator == "float_-"
+        ops.add(plain(509622272 + b * 65536 + a * 32 + made, text: "fsub {names}"))
+    else
+        ops.add(plain(509609984 + b * 65536 + a * 32 + made, text: "fmul {names}"))
+    end
+    if made == 0
+        ops.add(float_to_whole(9, from: 0))
+        ops.add(value_out(homes, value: into, register: 9))
+    end
+end
+
+// `into` = 1 or 0, as two Floats compare.
+function float_compare(change ops: List<Op>, homes: Homes, operator: Text, left: Integer, right: Integer, into: Integer, change constants: List<Integer>, owner: Integer)
+    const a = float_source(change ops, homes: homes, value: left, scratch: 0, constants: change constants, owner: owner)
+    const b = float_source(change ops, homes: homes, value: right, scratch: 1, constants: change constants, owner: owner)
+    ops.add(plain(509616128 + b * 65536 + a * 32, text: "fcmp d{a}, d{b}"))
+    var condition = "eq"
+    if operator == "f<"
+        condition = "mi"
+    else if operator == "f<="
+        condition = "ls"
+    else if operator == "f>"
+        condition = "gt"
+    else if operator == "f>="
+        condition = "ge"
+    else if operator == "f!="
+        condition = "ne"
+    end
+    ops.add(plain(2594113504 + condition_of(condition).bit_xor(1) * 4096 + 9, text: "cset x9, {condition}"))
+    ops.add(value_out(homes, value: into, register: 9))
+end
+
+// The operations of the IR on 64 bits that never stop: for UInt64s, and for what wraps around.
+function unchecked_operators() returns List<Text>
+    return ["wrapping_+", "wrapping_-", "wrapping_*", "bits_and", "bits_or", "bits_xor", "bits_shifted_left", "bits_shifted_right", "bits_leading_zeros", "unsigned_high", "byte_swap_16", "byte_swap_32", "byte_swap_64"]
+end
+
+// x9 = x9 `operator` x10.
+function unchecked(change ops: List<Op>, operator: Text)
+    if operator == "bits_leading_zeros"
+        ops.add(plain(3670020096 + 9 * 32 + 9, text: "clz x9, x9"))
+    else if operator == "wrapping_+"
+        ops.add(three(2332033024, into: 9, first: 9, second: 10, name: "add"))
+    else if operator == "wrapping_-"
+        ops.add(three(3405774848, into: 9, first: 9, second: 10, name: "sub"))
+    else if operator == "wrapping_*"
+        ops.add(multiply(2600468480, into: 9, first: 9, second: 10, added: 31, name: "mul"))
+    else if operator == "bits_and"
+        ops.add(three(2315255808, into: 9, first: 9, second: 10, name: "and"))
+    else if operator == "bits_or"
+        ops.add(three(2852126720, into: 9, first: 9, second: 10, name: "orr"))
+    else if operator == "bits_xor"
+        ops.add(three(3388997632, into: 9, first: 9, second: 10, name: "eor"))
+    else if operator == "bits_shifted_left"
+        ops.add(three(2596282368, into: 9, first: 9, second: 10, name: "lsl"))
+    else if operator == "bits_shifted_right"
+        ops.add(three(2596283392, into: 9, first: 9, second: 10, name: "lsr"))
+    else if operator == "byte_swap_16"  // the order of the bytes turned over, for a device that has the highest first
+        ops.add(plain(1522533376 + 9 * 32 + 9, text: "rev16 w9, w9"))
+    else if operator == "byte_swap_32"
+        ops.add(plain(1522534400 + 9 * 32 + 9, text: "rev w9, w9"))
+    else if operator == "byte_swap_64"
+        ops.add(plain(3670019072 + 9 * 32 + 9, text: "rev x9, x9"))
+    else  // the high 64 bits of the product of two numbers without a sign
+        ops.add(multiply(2613051392, into: 9, first: 9, second: 10, added: 31, name: "umulh"))
+    end
+end
+
+// `into` = the stack pointer + `offset`: an `add` takes 12 bits, and one more, shifted by 12, for a frame
+// of 4 KB or more.
+function frame_place(change ops: List<Op>, into: Integer, offset: Integer)
+    if offset < 4096
+        ops.add(add_immediate(into, from: 31, number: offset))
+        return
+    end
+    const high = offset.shifted_right(12)
+    ops.add(plain(2432696320 + 4194304 + high * 1024 + 31 * 32 + into, text: "add {register_name(into, size: 8, stack: true)}, sp, #{high}, lsl #12"))
+    ops.add(add_immediate(into, from: into, number: offset.bit_and(4095)))
+end
+
+function add_immediate(into: Integer, from: Integer, number: Integer) returns Op
+    return plain(2432696320 + number * 1024 + from * 32 + into, text: "add {register_name(into, size: 8, stack: true)}, {register_name(from, size: 8, stack: true)}, #{number}")
+end
+
+// A register given three: `adds`, `subs`, `sdiv`, and `cmp`, which is `subs` into the zero register.
+function three(opcode: Integer, into: Integer, first: Integer, second: Integer, name: Text) returns Op
+    var text = "{name} x{into}, x{first}, x{second}"
+    if name == "cmp"
+        text = "cmp x{first}, x{second}"
+    end
+    return plain(opcode + second * 65536 + first * 32 + into, text: text)
+end
+
+// `mul` and `smulh` (`added` is 31) and `msub`.
+function multiply(opcode: Integer, into: Integer, first: Integer, second: Integer, added: Integer, name: Text) returns Op
+    var text = "{name} x{into}, x{first}, x{second}"
+    if name == "msub"
+        text = text + ", x{added}"
+    end
+    return plain(opcode + second * 65536 + added * 1024 + first * 32 + into, text: text)
+end
+
+// `movz` and `movk`: sixteen bits at the place `shift` says (0 to 3).
+function move_wide(opcode: Integer, register: Integer, piece: Integer, shift: Integer, name: Text) returns Op
+    var text = "{name} x{register}, #{piece}"
+    if shift > 0
+        text = text + ", lsl #{shift * 16}"
+    end
+    return plain(opcode + shift * 2097152 + piece * 32 + register, text: text)
+end
+
+// `ldr`: 8, 4 or 1 bytes at `base` plus `offset`, which is a multiple of them.
+function load(size: Integer, register: Integer, base: Integer, offset: Integer) returns Op
+    var opcode = 4181721088
+    var name = "ldr"
+    if size == 4
+        opcode = 3107979264
+    else if size == 2
+        opcode = 2034237440
+        name = "ldrh"
+    else if size == 1
+        opcode = 960495616
+        name = "ldrb"
+    end
+    return memory_op(opcode, name: name, size: size, register: register, base: base, offset: offset)
+end
+
+function store(size: Integer, register: Integer, base: Integer, offset: Integer) returns Op
+    var opcode = 4177526784
+    var name = "str"
+    if size == 4
+        opcode = 3103784960
+    else if size == 2
+        opcode = 2030043136
+        name = "strh"
+    else if size == 1
+        opcode = 956301312
+        name = "strb"
+    end
+    return memory_op(opcode, name: name, size: size, register: register, base: base, offset: offset)
+end
+
+function float_memory_op(opcode: Integer, name: Text, register: Integer, base: Integer, offset: Integer) returns Op
+    var place = "[{register_name(base, size: 8, stack: true)}]"
+    if offset != 0
+        place = "[{register_name(base, size: 8, stack: true)}, #{offset}]"
+    end
+    return plain(opcode + offset.divided_by(8) * 1024 + base * 32 + register, text: "{name} d{register}, {place}")
+end
+
+function memory_op(opcode: Integer, name: Text, size: Integer, register: Integer, base: Integer, offset: Integer) returns Op
+    if offset.divided_by(size) > 4095  // too far for 12 bits: x17, the base and the 4 KB above, then the rest
+        const high = offset.shifted_right(12)
+        const near = memory_op(opcode, name: name, size: size, register: register, base: 17, offset: offset.bit_and(4095))
+        match near
+            case word(value, text)
+                return Op.words(values: [2432696320 + 4194304 + high * 1024 + base * 32 + 17, value], texts: ["add x17, {register_name(base, size: 8, stack: true)}, #{high}, lsl #12", text.copy()])
+            else
+                return near
+        end
+    end
+    var place = "[{register_name(base, size: 8, stack: true)}]"
+    if offset != 0
+        place = "[{register_name(base, size: 8, stack: true)}, #{offset}]"
+    end
+    return plain(opcode + offset.divided_by(size) * 1024 + base * 32 + register, text: "{name} {register_name(register, size: size, stack: false)}, {place}")
+end
+
+// `stp` and `ldp` of two registers: before the base moves (`stp pre`), after it (`ldp post`), or at it (`stp`).
+function pair(opcode: Integer, first: Integer, second: Integer, base: Integer, offset: Integer, form: Text) returns Op
+    const registers = "{register_name(first, size: 8, stack: false)}, {register_name(second, size: 8, stack: false)}"
+    const based = register_name(base, size: 8, stack: true)
+    var text = "stp {registers}, [{based}]"
+    if form == "stp" and offset != 0
+        text = "stp {registers}, [{based}, #{offset}]"
+    else if form == "ldp" and offset != 0
+        text = "ldp {registers}, [{based}, #{offset}]"
+    else if form == "ldp"
+        text = "ldp {registers}, [{based}]"
+    else if form == "stp pre"
+        text = "stp {registers}, [{based}, #{offset}]!"
+    else if form == "ldp post"
+        text = "ldp {registers}, [{based}], #{offset}"
+    end
+    return plain(opcode + offset.divided_by(8).bit_and(127) * 32768 + second * 1024 + base * 32 + first, text: text)
+end
+
+// ----- putting it together -----
+
+// The code as bytes: each label is given its place, and then each instruction is encoded, with the
+// distance to the label of a branch.
+// Where a label is, in bytes from the start of the code; -1 if there is no such label.
+// Where every label is, from the start of the code, in one pass.
+public function label_places(ops: List<Op>) returns Map<Text, Integer>
+    var places: Map<Text, Integer> = [:]
+    var at = 0
+    for one in ops
+        match one
+            case label(name)
+                places.set(name.copy(), value: at)
+            else
+                at = at + size_of(one, at: at)
+        end
+    end
+    return places
+end
+
+public function label_at(ops: List<Op>, name: Text) returns Integer
+    var at = 0
+    for one in ops
+        match one
+            case label(found)
+                if found == name
+                    return at
+                end
+            else
+                at = at + size_of(one, at: at)
+        end
+    end
+    return -1
+end
+
+public function code(ops: List<Op>) returns Bytes fails Problem
+    var places: Map<Text, Integer> = [:]
+    var at = 0
+    for one in ops
+        match one
+            case label(name)
+                places.set(name.copy(), value: at)
+            else
+                at = at + size_of(one, at: at)
+        end
+    end
+    var made: Bytes = []
+    for one in ops
+        match one
+            case label(name)
+                continue
+            case word(value, text)
+                add_word(change made, word: value)
+            case words(values, texts)
+                for value in values
+                    add_word(change made, word: value)
+                end
+            case to_label(kind, register, condition, target)
+                const there = places.get(target) else
+                    fail Problem(message: "The kernel's code branches to `{target}`, which it does not have.")
+                end
+                add_word(change made, word: try branch_word(kind, register: register, condition: condition, distance: there - made.length(), target: target))
+            case data(values)
+                for value in values
+                    made.add(value.to_byte() else 0)
+                end
+            case difference(target, from)
+                const there = places.get(target) else
+                    fail Problem(message: "The kernel's code reads the address of `{target}`, which it does not have.")
+                end
+                const here = places.get(from) else 0
+                var left = there - here
+                for index in range(1, to: 8)
+                    made.add(left.bit_and(255).to_byte() else 0)
+                    left = left.shifted_right(8)
+                end
+            case address(target)
+                fail Problem(message: "The code needs the address of `{target}`, which only the system's linker can write.")
+            case task_slot(register)
+                for word in [3531603968 + register, 3573751839, 3573751839]  // movz x, #0; nop; nop
+                    for index in range(0, to: 3)
+                        made.add(word.shifted_right(index * 8).bit_and(255).to_byte() else 0)
+                    end
+                end
+            case space(count)
+                for index in range(1, to: count)
+                    made.add(0)
+                end
+            case align(to)  // zeros to a whole instruction, and then `nop`s, as an assembler pads code
+                while made.length() % 4 != 0 and made.length() % to != 0
+                    made.add(0)
+                end
+                while made.length() % to != 0
+                    add_word(change made, word: 3573751839)
+                end
+        end
+    end
+    return made
+end
+
+// An image of more than about a megabyte has addresses that `adr` does not reach: then each `adr` reads
+// how far its target is from a word just after it, and adds it (x17 holds it on the way).
+function far_addresses(ops: List<Op>) returns List<Op>
+    var size = 0
+    for one in ops
+        size = size + size_of(one, at: size)
+    end
+    if size < 1000000
+        return ops.copy()
+    end
+    var made: List<Op> = []
+    var count = 0
+    for one in ops
+        match one
+            case to_label(kind, register, condition, target)
+                if kind == "adr"
+                    const word = "far_{count}"
+                    const after = "far_{count}_after"
+                    count = count + 1
+                    made.add(to_label("adr", register: register, target: word))
+                    made.add(load(8, register: 17, base: register, offset: 0))
+                    made.add(plain(2332033024 + 17 * 65536 + register * 32 + register, text: "add x{register}, x{register}, x17"))
+                    made.add(to_label("b", register: 0, target: after))
+                    made.add(Op.align(to: 8))
+                    made.add(Op.label(name: word.copy()))
+                    made.add(Op.difference(target: target.copy(), from: word.copy()))
+                    made.add(Op.label(name: after.copy()))
+                    continue
+                end
+            else
+        end
+        made.add(one.copy())
+    end
+    return made
+end
+
+function size_of(one: Op, at: Integer) returns Integer
+    match one
+        case word(value, text)
+            return 4
+        case words(values, texts)
+            return values.length() * 4
+        case to_label(kind, register, condition, target)
+            return 4
+        case data(values)
+            return values.length()
+        case difference(target, from)
+            return 8
+        case address(target)
+            return 8
+        case task_slot(register)
+            return 12
+        case space(count)
+            return count
+        case align(to)
+            return (to - at % to) % to
+        else
+            return 0
+    end
+end
+
+// A branch, or `adr`, `distance` bytes away.
+function branch_word(kind: Text, register: Integer, condition: Integer, distance: Integer, target: Text) returns Integer fails Problem
+    const steps = distance.divided_by(4)
+    if kind == "ldr_d"  // a Float from a word of the code
+        if distance < -1048576 or distance > 1048575
+            fail Problem(message: "`{target}` is too far from where the code reads it.")
+        end
+        return 1543503872 + distance.shifted_right(2).bit_and(524287) * 32 + register
+    end
+    if kind == "adr"
+        if distance < -1048576 or distance > 1048575
+            fail Problem(message: "`{target}` is too far from where the kernel's code reads its address.")
+        end
+        return 268435456 + distance.bit_and(3) * 536870912 + distance.shifted_right(2).bit_and(524287) * 32 + register
+    end
+    if kind == "b" or kind == "bl"
+        if steps < -33554432 or steps > 33554431
+            fail Problem(message: "`{target}` is too far for a branch.")
+        end
+        var opcode = 335544320
+        if kind == "bl"
+            opcode = 2483027968
+        end
+        return opcode + steps.bit_and(67108863)
+    end
+    if steps < -262144 or steps > 262143
+        fail Problem(message: "`{target}` is too far for a branch that tests.")
+    end
+    if kind == "b.cond"
+        return 1409286144 + steps.bit_and(524287) * 32 + condition
+    end
+    var opcode = 3019898880
+    if kind == "cbnz"
+        opcode = 3036676096
+    end
+    return opcode + steps.bit_and(524287) * 32 + register
+end
+
+// Four bytes, the low one first.
+function add_word(change made: Bytes, word: Integer)
+    var left = word
+    for index in range(1, to: 4)
+        made.add(left.bit_and(255).to_byte() else 0)
+        left = left.shifted_right(8)
+    end
+end
+
+// What is at byte `offset` of the code, as the listing writes it: to say where the encoder and an assembler differ.
+public function text_at(ops: List<Op>, offset: Integer) returns Text
+    var at = 0
+    for one in ops
+        const size = size_of(one, at: at)
+        if offset >= at and offset < at + size
+            match one
+                case word(value, text)
+                    return text.copy()
+                case words(values, texts)
+                    return texts[(offset - at).divided_by(4)].copy()
+                case to_label(kind, register, condition, target)
+                    return "{kind} to {target}"
+                else
+                    return "data"
+            end
+        end
+        at = at + size
+    end
+    return "nothing"
+end
+
+// A Text for each text written in the program: its length, and 8 bytes for the address of its bytes,
+// which the code puts there the first time (the encoder does not know where the image will be).
+function text_headers(change ops: List<Op>, unit: ir.Unit)
+    ops.add(Op.align(to: 8))
+    ops.add(Op.label(name: "text_headers"))
+    for position, text in unit.texts
+        var bytes: List<Integer> = []
+        var left = text.bytes().length()
+        for index in range(1, to: 8)
+            bytes.add(left.bit_and(255))
+            left = left.shifted_right(8)
+        end
+        for index in range(1, to: 8)
+            bytes.add(0)
+        end
+        ops.add(Op.label(name: "text_header_{position}"))
+        ops.add(Op.data(values: move bytes))
+    end
+    ops.add(Op.label(name: "text_headers_end"))
+end
+
+// The tables of `memory.constants`: 8 bytes for each number, the lowest first.
+function tables(change ops: List<Op>, unit: ir.Unit)
+    for position, table in unit.tables
+        var bytes: List<Integer> = []
+        for value in table
+            var left = value
+            for index in range(1, to: 8)
+                bytes.add(left.bit_and(255))
+                left = left.shifted_right(8)  // the top byte of a negative number comes out as its own
+            end
+        end
+        ops.add(Op.align(to: 8))
+        ops.add(Op.label(name: "table_{position}"))
+        ops.add(Op.data(values: move bytes))
+    end
+end
+
+// The code as assembly, for reading, and for an assembler to check the encodings against.
+public function listing(ops: List<Op>) returns Text
+    var lines = ["// A kernel written in Primer, for QEMU's virt machine.", "    .text", "    .globl _start"]
+    const conditions = ["eq", "ne", "cs", "cc", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le"]
+    for one in ops
+        match one
+            case label(name)
+                lines.add("{name}:")
+            case word(value, text)
+                lines.add("    {text}")
+            case words(values, texts)
+                for text in texts
+                    lines.add("    {text}")
+                end
+            case to_label(kind, register, condition, target)
+                if kind == "b.cond"
+                    lines.add("    b.{conditions[condition]} {target}")
+                else if kind == "ldr_d"
+                    lines.add("    ldr d{register}, {target}")
+                else if kind == "cbz" or kind == "cbnz" or kind == "adr"
+                    lines.add("    {kind} x{register}, {target}")
+                else
+                    lines.add("    {kind} {target}")
+                end
+            case data(values)
+                if not values.is_empty()
+                    var shown: List<Text> = []
+                    for value in values
+                        shown.add(value.to_text())
+                    end
+                    lines.add("    .byte {shown.join(", ")}")
+                end
+            case space(count)
+                if count > 0
+                    lines.add("    .space {count}")
+                end
+            case difference(target, from)
+                lines.add("    .quad {target} - {from}")
+            case address(target)
+                lines.add("    .quad {target}")
+            case task_slot(register)
+                lines.add("    movz x{register}, #0")
+                lines.add("    nop")
+                lines.add("    nop")
+            case align(to)
+                lines.add("    .balign {to}")
+        end
+    end
+    lines.add("")
+    return lines.join("\n")
+end
+
+// ----- a system's runtime, made once and kept -----
+//
+// The functions of `primer.kernel` and of a platform are the same for every program built for that system,
+// so their code is made once and kept (compiler/command.primer keeps it in a cache): `runtime_code` makes
+// each, with the functions made for it alone (copies of generic functions, the functions that free and
+// copy values) renamed `rt_...`, which a program's own never are. A program is then made of its own
+// functions and those of the runtime it reaches (`prebuilt`), whose texts and tables come after its own.
+
+// The code of one function of the runtime, and the symbols it names.
+public record Compiled
+    name: Text
+    line: Integer
+    ops: List<Op>
+    calls: List<Text>
+end
+
+// What a program has of the runtime's code: its functions' code, and their names and lines for the table
+// of functions.
+public record Prebuilt
+    compiled: List<Compiled>
+    texts: Integer  // how many texts and tables the program has before the runtime's
+    tables: Integer
+end
+
+public function no_prebuilt() returns Prebuilt
+    return Prebuilt(compiled: [], texts: 0, tables: 0)
+end
+
+// Whether a function of the runtime is one of its own by its name, or made for it alone (`rt_...`).
+public function runtime_renamed(name: Text, platform: Text, made: Set<Text>) returns Text
+    if not made.contains(name)
+        return name.copy()
+    end
+    const own = (name.starts_with("f_primer_kernel_") or name.starts_with("f_{platform.replace(".", with: "_")}_")) and not name.contains("__")
+    if own
+        return name.copy()
+    end
+    return "rt_{name}"
+end
+
+public function runtime_code(unit: ir.Unit, platform: Text, macos: Boolean) returns List<Compiled>
+    var made: List<Text> = []
+    for routine in unit.functions
+        made.add(routine.name.copy())
+    end
+    const names = made.to_set()
+    var compiled: List<Compiled> = []
+    for routine in unit.functions
+        var ops: List<Op> = []
+        const named = runtime_renamed(routine.name, platform: platform, made: names)  // its labels are numbered by the name it has in a program
+        function_ops(change ops, routine: routine, number: label_owner(named), endless: unit.endless, macos: macos)
+        var renamed: List<Op> = []
+        var calls: List<Text> = []
+        for one in ops
+            const changed = op_renamed(one, platform: platform, made: names)
+            match changed  // what else it names: no label of its own (`.L...`), and each once
+                case to_label(kind, register, condition, target)
+                    if not target.starts_with(".") and not calls.contains(target)
+                        calls.add(target.copy())
+                    end
+                case address(target)
+                    if not target.starts_with(".") and not calls.contains(target)
+                        calls.add(target.copy())
+                    end
+                case difference(target, from)
+                    if not target.starts_with(".") and not calls.contains(target)
+                        calls.add(target.copy())
+                    end
+                else
+                    renamed.add(move changed)
+                    continue
+            end
+            renamed.add(move changed)
+        end
+        compiled.add(Compiled(name: runtime_renamed(routine.name, platform: platform, made: names), line: routine.line, ops: move renamed, calls: move calls))
+    end
+    return compiled
+end
+
+function op_renamed(one: Op, platform: Text, made: Set<Text>) returns Op
+    match one
+        case label(name)
+            return Op.label(name: runtime_renamed(name, platform: platform, made: made))
+        case to_label(kind, register, condition, target)
+            return Op.to_label(kind: kind.copy(), register: register, condition: condition, target: runtime_renamed(target, platform: platform, made: made))
+        case address(target)
+            return Op.address(target: runtime_renamed(target, platform: platform, made: made))
+        case difference(target, from)
+            return Op.difference(target: runtime_renamed(target, platform: platform, made: made), from: runtime_renamed(from, platform: platform, made: made))
+        else
+            return one.copy()
+    end
+end
+
+function op_moved(one: Op, texts: Integer, table_offset: Integer) returns Op
+    match one
+        case to_label(kind, register, condition, target)
+            return Op.to_label(kind: kind.copy(), register: register, condition: condition, target: label_moved(target, texts: texts, table_offset: table_offset))
+        case address(target)
+            return Op.address(target: label_moved(target, texts: texts, table_offset: table_offset))
+        case difference(target, from)
+            return Op.difference(target: label_moved(target, texts: texts, table_offset: table_offset), from: label_moved(from, texts: texts, table_offset: table_offset))
+        else
+            return one.copy()
+    end
+end
+
+function label_moved(name: Text, texts: Integer, table_offset: Integer) returns Text
+    if not name.starts_with("t")  // most are not a text's or a table's
+        return name.copy()
+    end
+    for prefix in ["text_header_", "text_", "table_"]
+        if name.starts_with(prefix)  // and only then a number: `text_headers` is another
+            const number = name.slice(prefix.length(), length: name.length() - prefix.length()).to_integer() else
+                return name.copy()
+            end
+            if prefix == "table_"
+                return "{prefix}{number + table_offset}"
+            end
+            return "{prefix}{number + texts}"
+        end
+    end
+    return name.copy()
+end
+
+// The code of the runtime for the cache: an index, a line for each function (`name line calls start
+// length`, where `start` and `length` say where its code is, in bytes, in the code), and the code, a line
+// for each op: what it is and what it has, apart with spaces. An instruction is kept without what it says
+// in a listing, which the cache never writes.
+public record CompiledText
+    index: Text
+    code: Text
+end
+
+public function compiled_text(compiled: List<Compiled>) returns CompiledText
+    var index: List<Text> = []
+    var parts: List<Text> = []
+    var at = 0
+    for one in compiled
+        var lines: List<Text> = []
+        for op in one.ops
+            lines.add(op_line(op))
+        end
+        const written = lines.join("\n") + "\n"
+        const length = written.bytes().length()
+        index.add("{one.name} {one.line} {one.calls.join(",")} {at} {length}")
+        parts.add(move written)
+        at = at + length
+    end
+    return CompiledText(index: index.join("\n"), code: parts.join(""))
+end
+
+function op_line(op: Op) returns Text
+    match op
+        case label(name)
+            return "l {name}"
+        case word(value, text)
+            return "w {value}"
+        case words(values, texts)
+            var shown: List<Text> = []
+            for value in values
+                shown.add("{value}")
+            end
+            return "W {shown.join(",")}"
+        case to_label(kind, register, condition, target)
+            return "t {kind} {register} {condition} {target}"
+        case data(values)
+            var shown: List<Text> = []
+            for value in values
+                shown.add("{value}")
+            end
+            return "d {shown.join(",")}"
+        case difference(target, from)
+            return "f {target} {from}"
+        case address(target)
+            return "a {target}"
+        case task_slot(register)
+            return "s {register}"
+        case space(count)
+            return "z {count}"
+        case align(to)
+            return "g {to}"
+    end
+end
+
+// The functions of an index, with no code yet: where each one's is, in `starts` and `lengths`.
+public function index_from(text: Text, change starts: List<Integer>, change lengths: List<Integer>) returns List<Compiled>?
+    var compiled: List<Compiled> = []
+    for line in text.split("\n")
+        if line.is_empty()
+            continue
+        end
+        const parts = line.split(" ")
+        if parts.length() != 5
+            return nothing
+        end
+        var calls: List<Text> = []
+        if not parts[2].is_empty()
+            calls = parts[2].split(",")
+        end
+        compiled.add(Compiled(name: parts[0].copy(), line: parts[1].to_integer() else 0, ops: [], calls: move calls))
+        starts.add(parts[3].to_integer() else 0)
+        lengths.add(parts[4].to_integer() else 0)
+    end
+    return compiled
+end
+
+// The ops of a function back from its lines; nothing if they are not that.
+public function ops_from(text: Text) returns List<Op>?
+    var ops: List<Op> = []
+    for line in text.split("\n")
+        if line.is_empty()
+            continue
+        end
+        const kind = line.slice(0, length: 1)
+        const rest = line.slice(2, length: line.length() - 2)
+        if kind == "w"
+            ops.add(Op.word(value: rest.to_integer() else 0, text: ""))
+        else if kind == "l"
+            ops.add(Op.label(name: rest.copy()))
+        else if kind == "t"
+            const parts = rest.split(" ")
+            if parts.length() != 4
+                return nothing
+            end
+            ops.add(Op.to_label(kind: parts[0].copy(), register: parts[1].to_integer() else 0, condition: parts[2].to_integer() else 0, target: parts[3].copy()))
+        else if kind == "W"
+            var values: List<Integer> = []
+            var said: List<Text> = []
+            for one in rest.split(",")
+                values.add(one.to_integer() else 0)
+                said.add("")
+            end
+            ops.add(Op.words(values: move values, texts: move said))
+        else if kind == "d"
+            var values: List<Integer> = []
+            if not rest.is_empty()
+                for one in rest.split(",")
+                    values.add(one.to_integer() else 0)
+                end
+            end
+            ops.add(Op.data(values: move values))
+        else if kind == "f"
+            const parts = rest.split(" ")
+            if parts.length() != 2
+                return nothing
+            end
+            ops.add(Op.difference(target: parts[0].copy(), from: parts[1].copy()))
+        else if kind == "a"
+            ops.add(Op.address(target: rest.copy()))
+        else if kind == "s"
+            ops.add(Op.task_slot(register: rest.to_integer() else 0))
+        else if kind == "z"
+            ops.add(Op.space(count: rest.to_integer() else 0))
+        else if kind == "g"
+            ops.add(Op.align(to: rest.to_integer() else 1))
+        else
+            return nothing
+        end
+    end
+    return ops
+end

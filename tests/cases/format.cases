@@ -1,0 +1,685 @@
+=== format: the spaces between words and symbols
+--- file main.primer
+module main
+import primer.console
+function   area ( width:Integer,height :Integer )returns Integer
+    return width*height
+end
+function main ( )
+    uses console
+    var sizes:List<Integer> =[ 1,2 , 3 ]
+    const table : Map<Text , List<Integer> > = [ : ]
+    const first=sizes [ 0 ]
+    const less = - first+( 2 - -first )*3
+    if not ( less<0 ) and first>=1
+        console . print ( "area" )
+    end
+    const maybe:Integer ?=nothing
+    const made = Box < Integer > ( value : 1 )
+    return ( first )
+end
+--- primer format main.primer
+--- prints
+Formatted main.primer
+--- leaves main.primer
+module main
+import primer.console
+
+function area(width: Integer, height: Integer) returns Integer
+    return width * height
+end
+
+function main()
+    uses console
+    var sizes: List<Integer> = [1, 2, 3]
+    const table: Map<Text, List<Integer>> = [:]
+    const first = sizes[0]
+    const less = -first + (2 - -first) * 3
+    if not (less < 0) and first >= 1
+        console.print("area")
+    end
+    const maybe: Integer? = nothing
+    const made = Box<Integer>(value: 1)
+    return (first)
+end
+=== format: how far each line is indented
+--- file main.primer
+module main
+
+variant Shape
+circle(radius: Decimal)
+        square(side: Decimal)
+end
+
+record Point
+x: Integer
+  y: Integer
+end
+
+interface Named
+function name(self) returns Text
+function saved(self)
+uses files
+end
+
+function pick<T>(shape: Shape, points: List<Point>, other: T) returns Integer
+where T is Named
+uses console
+example 1 == 1
+match shape
+case circle(radius)
+return 1
+case square(side)
+if side > 2.0
+return 2
+else if side > 1.0
+return 3
+else
+return 4
+end
+end
+for point in points
+while point.x > 0
+break
+end
+end
+return 0
+end
+--- primer format main.primer
+--- prints
+Formatted main.primer
+--- leaves main.primer
+module main
+
+variant Shape
+    circle(radius: Decimal)
+    square(side: Decimal)
+end
+
+record Point
+    x: Integer
+    y: Integer
+end
+
+interface Named
+    function name(self) returns Text
+    function saved(self)
+        uses files
+end
+
+function pick<T>(shape: Shape, points: List<Point>, other: T) returns Integer
+    where T is Named
+    uses console
+    example 1 == 1
+    match shape
+        case circle(radius)
+            return 1
+        case square(side)
+            if side > 2.0
+                return 2
+            else if side > 1.0
+                return 3
+            else
+                return 4
+            end
+    end
+    for point in points
+        while point.x > 0
+            break
+        end
+    end
+    return 0
+end
+=== format: lines inside brackets, and a function written where it is used
+--- file main.primer
+module main
+
+function long(
+first: Integer,
+second: Integer
+) returns Integer
+return first
+end
+
+function main()
+const doubled = [1, 2].map(function(one)
+return one * 2
+end)
+const kept = pick(
+doubled,
+function(one)
+if one > 2
+return true
+end
+return false
+end,
+limit: 3
+)
+const names = ["one", "two",
+"three",
+"four"]
+const size = [
+kept,
+doubled
+].length()
+const count = files.read("notes.txt") else
+return
+end
+end
+--- primer format main.primer
+--- prints
+Formatted main.primer
+--- leaves main.primer
+module main
+
+function long(
+    first: Integer,
+    second: Integer
+) returns Integer
+    return first
+end
+
+function main()
+    const doubled = [1, 2].map(function(one)
+        return one * 2
+    end)
+    const kept = pick(
+        doubled,
+        function(one)
+            if one > 2
+                return true
+            end
+            return false
+        end,
+        limit: 3
+    )
+    const names = ["one", "two",
+        "three",
+        "four"]
+    const size = [
+        kept,
+        doubled
+    ].length()
+    const count = files.read("notes.txt") else
+        return
+    end
+end
+=== format: tasks, channels and time limits
+--- file main.primer
+module main
+
+function kitchen(counter: Channel<Text>, phone: Channel<Text>) returns List<Text>
+uses clock
+var cooked: List<Text> = []
+while true
+select
+case order from counter
+cooked.add(order)
+case order from phone
+cooked.add(order)
+case timeout after 0.3
+cooked.add("quiet")
+else
+return cooked
+end
+end
+together
+start cook(counter)
+start cook(phone)
+end
+var heard: List<Text> = []
+together within 0.5
+start listen(phone)
+end into heard timeout
+cooked.add("late")
+return cooked
+end
+try together at most 2
+for one in cooked
+start listen(phone)
+end
+end into heard
+try together within 0.5
+start listen(phone)
+end into heard timeout fail Late(after: 0.5)
+try atomically
+cooked.add("done")
+end
+return cooked
+end
+--- primer format main.primer
+--- prints
+Formatted main.primer
+--- leaves main.primer
+module main
+
+function kitchen(counter: Channel<Text>, phone: Channel<Text>) returns List<Text>
+    uses clock
+    var cooked: List<Text> = []
+    while true
+        select
+            case order from counter
+                cooked.add(order)
+            case order from phone
+                cooked.add(order)
+            case timeout after 0.3
+                cooked.add("quiet")
+            else
+                return cooked
+        end
+    end
+    together
+        start cook(counter)
+        start cook(phone)
+    end
+    var heard: List<Text> = []
+    together within 0.5
+        start listen(phone)
+    end into heard timeout
+        cooked.add("late")
+        return cooked
+    end
+    try together at most 2
+        for one in cooked
+            start listen(phone)
+        end
+    end into heard
+    try together within 0.5
+        start listen(phone)
+    end into heard timeout fail Late(after: 0.5)
+    try atomically
+        cooked.add("done")
+    end
+    return cooked
+end
+=== format: comments
+--- file main.primer
+//what this file is for
+//
+///   kept as it is
+module main
+
+    // above the record
+record Point
+    x: Integer// across
+    yyyyyy: Integer        //up
+    z: Integer
+
+    w: Integer //   alone
+end
+
+function main()
+//inside
+    var total = 0 // counted
+    var other = "// not a comment"      // but this is
+    if total > 0             //one
+        total = total - 1//two
+    end//three
+end
+--- primer format main.primer
+--- prints
+Formatted main.primer
+--- leaves main.primer
+// what this file is for
+//
+///   kept as it is
+module main
+
+// above the record
+record Point
+    x: Integer       // across
+    yyyyyy: Integer  // up
+    z: Integer
+
+    w: Integer  //   alone
+end
+
+function main()
+    // inside
+    var total = 0                   // counted
+    var other = "// not a comment"  // but this is
+    if total > 0                    // one
+        total = total - 1  // two
+    end  // three
+end
+=== format: empty lines
+--- file main.primer
+
+
+module main
+
+
+import primer.console
+import primer.files
+// What a point is.
+// It has two numbers.
+record Point
+
+    x: Integer
+
+
+    y: Integer
+
+end
+function first()
+
+    return 1
+
+end
+// Above the second.
+
+function second()
+    if true
+
+        return 2
+
+    else
+
+        return 3
+
+    end
+
+
+    return 4
+end
+
+
+--- primer format main.primer
+--- prints
+Formatted main.primer
+--- leaves main.primer
+module main
+
+import primer.console
+import primer.files
+
+// What a point is.
+// It has two numbers.
+record Point
+    x: Integer
+
+    y: Integer
+end
+
+function first()
+    return 1
+end
+
+// Above the second.
+
+function second()
+    if true
+        return 2
+
+    else
+        return 3
+    end
+
+    return 4
+end
+=== format: what is written in a text stays as it is
+--- file main.primer
+module main
+
+function main()
+    const count=2
+    const said="{ count+1 }  apples ,and  {[ 1,2 ].length( )}"
+    const plain='one  ,two( )'
+    const marked="a \{ b \} c"
+end
+--- primer format main.primer
+--- prints
+Formatted main.primer
+--- leaves main.primer
+module main
+
+function main()
+    const count = 2
+    const said = "{ count+1 }  apples ,and  {[ 1,2 ].length( )}"
+    const plain = 'one  ,two( )'
+    const marked = "a \{ b \} c"
+end
+=== format: letters of other alphabets count as one place each
+--- file main.primer
+module main
+
+function main()
+    const a = "é"//one
+    const b = "ab" //two
+end
+--- primer format main.primer
+--- prints
+Formatted main.primer
+--- leaves main.primer
+module main
+
+function main()
+    const a = "é"   // one
+    const b = "ab"  // two
+end
+=== format: tabs become spaces, and each line ends with a line end and nothing else
+--- bytes main.primer
+6d6f64756c65206d61696e0d0a0d0a66756e6374696f6e206d61696e28290d0a0969662074727565092f2f6f6e650d0a090972657475726e0d0a09656e640d0a656e640d0a
+--- primer format main.primer
+--- prints
+Formatted main.primer
+--- leaves main.primer
+module main
+
+function main()
+    if true  // one
+        return
+    end
+end
+=== format: a file that is in the layout is left alone
+--- file main.primer
+module main
+
+function main()
+    return
+end
+--- primer format main.primer
+--- leaves main.primer
+module main
+
+function main()
+    return
+end
+=== format: formatting again changes nothing
+--- file main.primer
+module main
+function   main ( )
+        var total=[ 1,2 ]  //one
+    end
+--- primer format main.primer
+--- prints
+Formatted main.primer
+--- primer format main.primer
+--- primer format --check main.primer
+--- leaves main.primer
+module main
+
+function main()
+    var total = [1, 2]  // one
+end
+=== format: a file that is not well formed is left as it is
+--- file main.primer
+module main
+function   main ( )
+    var total = ( 1 +
+end
+--- primer format main.primer
+--- says
+main.primer:4:1: error: Expected a value, but found `end`.
+    end
+    ^
+--- status 1
+--- leaves main.primer
+module main
+function   main ( )
+    var total = ( 1 +
+end
+=== format: a text that does not end is a problem too
+--- file main.primer
+module main
+function   main ( )
+    var said = "one
+end
+--- primer format main.primer
+--- says
+main.primer:3:16: error: This text is missing its closing `"`.
+        var said = "one
+                   ^
+--- status 1
+--- leaves main.primer
+module main
+function   main ( )
+    var said = "one
+end
+=== format: several files, of which one cannot be read
+--- file one.primer
+module one
+import  a
+--- file two.primer
+module two
+import b
+--- file three.primer
+module three
+import c  .d
+--- primer format one.primer missing.primer two.primer ./three.primer
+--- prints
+Formatted one.primer
+Formatted three.primer
+--- says
+Cannot read missing.primer: No such file or directory
+--- status 1
+--- leaves one.primer
+module one
+import a
+--- leaves two.primer
+module two
+import b
+--- leaves three.primer
+module three
+import c.d
+=== format: --check names the files that are not in the layout and changes nothing
+--- file one.primer
+module one
+import  a
+--- file two.primer
+module two
+import b
+--- file three.primer
+module three
+import c  .d
+--- primer format --check one.primer two.primer three.primer
+--- prints
+one.primer
+three.primer
+--- says
+2 file(s) not in the layout. `primer format` puts them in it.
+--- status 1
+--- leaves one.primer
+module one
+import  a
+--- leaves three.primer
+module three
+import c  .d
+=== format: --check says nothing when every file is in the layout
+--- file one.primer
+module one
+import a
+--- file two.primer
+module two
+import b
+--- primer format --check one.primer two.primer
+=== format: --check of a file that is not well formed
+--- file one.primer
+module one
+const a = 1
+--- primer format --check one.primer
+--- says
+one.primer:2:1: error: Expected `import`, `record`, `variant` or `function`, but found `const`.
+    const a = 1
+    ^
+--- status 1
+=== format: an empty file has no layout
+--- file main.primer
+--- primer format main.primer
+--- says
+main.primer:1:1: error: Expected `module` at the top of the file, but found the end of the file.
+    
+    ^
+--- status 1
+=== format: a folder stands for the Primer files in it and in the folders inside it
+--- file main.primer
+module main
+import  a
+--- file notes.txt
+import  a
+--- file src/b.primer
+module b
+import  a
+--- file src/a.primer
+module a
+--- file src/deep/down/c.primer
+module c
+import  a
+--- file src/.hidden/d.primer
+module d
+import  a
+--- file src/.e.primer
+module e
+import  a
+--- folder src/empty
+--- primer format --check src
+--- prints
+src/b.primer
+src/deep/down/c.primer
+--- says
+2 file(s) not in the layout. `primer format` puts them in it.
+--- status 1
+--- primer format src/ main.primer
+--- prints
+Formatted src/b.primer
+Formatted src/deep/down/c.primer
+Formatted main.primer
+--- primer format --check . src/.hidden
+--- prints
+src/.hidden/d.primer
+--- says
+1 file(s) not in the layout. `primer format` puts them in it.
+--- status 1
+--- leaves src/b.primer
+module b
+import a
+--- leaves src/.e.primer
+module e
+import  a
+--- leaves notes.txt
+import  a
+=== format: a folder with no Primer file in it, and one that is not there
+--- file notes/a.txt
+module a
+--- primer format notes
+--- primer format --check notes missing
+--- says
+Cannot read missing: No such file or directory
+--- status 1
+=== format: a folder that cannot be listed
+--- not as root
+--- file src/a.primer
+module a
+import  b
+--- folder src/closed
+--- file close.sh
+chmod 000 src/closed
+--- start /bin/sh close.sh
+--- primer format src
+--- prints
+Formatted src/a.primer
+--- says
+Cannot list src/closed: Permission denied
+--- status 1
+=== format: every file of Primer is in the layout
+--- primer format --check $PRIMER

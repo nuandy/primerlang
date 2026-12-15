@@ -1,0 +1,98 @@
+// Patterns: finding the parts of a text that have a certain shape.
+//
+// `primer.pattern` is written in Primer. A pattern is written the way regular expressions are, and
+// in single quotes, where `\` and `{` stand for themselves. `pattern.read` reads it once, and fails
+// if it is not written properly. After that it can be used on any number of texts, and no text makes
+// it slow. Nothing here touches anything outside the program, so only `main` has a `uses` line.
+//
+// Run with:  ./primer run examples/pattern.primer
+module pattern_example
+
+import primer.console
+import primer.pattern
+
+// One line of a web server's log, taken apart.
+record Visit
+    caller: Text
+    method: Text
+    path: Text
+    status: Integer
+end
+
+// A line such as:  203.0.113.9 - - [03/Dec/2026:21:30:00 +0000] "GET /hello HTTP/1.1" 200 512
+// Each group has a name, and the match gives what it took under that name.
+function line_pattern() returns pattern.Pattern fails pattern.PatternError
+    return try pattern.read('^(?<caller>\S+) \S+ \S+ \[[^\]]+\] "(?<method>[A-Z]+) (?<path>\S+)[^"]*" (?<status>\d{3})')
+end
+
+function visit_in(line: Text, shape: pattern.Pattern) returns Visit?
+    const found = shape.first_in(line) else return nothing
+    return Visit(
+        caller: found.group_named("caller") else "",
+        method: found.group_named("method") else "",
+        path: found.group_named("path") else "",
+        status: (found.group_named("status") else "").to_integer() else 0)
+end
+
+// The addresses in a text, with all but the first letter of the name hidden.
+function hidden(text: Text) returns Text
+    example hidden("write to ada@example.com today") == "write to a***@example.com today"
+    example hidden("nobody here") == "nobody here"
+
+    const address = pattern.read('\b(\w)[\w.+-]*@([\w-]+(?:\.[\w-]+)+)') else return text.copy()
+    return address.replace_each(text, using: function(found) "{found.group(1) else ""}***@{found.group(2) else ""}")
+end
+
+// True for a date written as year-month-day. The whole text has to fit, not a part of it.
+function is_date(text: Text) returns Boolean
+    example is_date("2026-12-03")
+    example not is_date("2026-12-3")
+    example not is_date("on 2026-12-03")
+
+    const date = pattern.read('\d{4}-\d\d-\d\d') else return false
+    return date.matches(text)
+end
+
+function main()
+    uses console
+    const log = [
+        '203.0.113.9 - - [03/Dec/2026:21:30:00 +0000] "GET /hello?name=Ada HTTP/1.1" 200 512',
+        '198.51.100.7 - ada [03/Dec/2026:21:30:02 +0000] "POST /orders HTTP/1.1" 201 64',
+        'not a line of the log',
+        '203.0.113.9 - - [03/Dec/2026:21:30:05 +0000] "GET /missing HTTP/1.1" 404 0',
+    ]
+    const shape = line_pattern() else
+        console.print(error.message)
+        return
+    end
+    for line in log
+        if const visit = visit_in(line, shape: shape)
+            console.print("{visit.caller} asked for {visit.path} with {visit.method}: {visit.status}")
+        else
+            console.print("Not understood: {line}")
+        end
+    end
+
+    // Every part that fits, and the pieces in between.
+    const number = pattern.read('\d+') else return
+    const sentence = "3 teas at 250 and 12 buns at 95"
+    var total = 0
+    for found in number.all_in(sentence)
+        total = total + (found.text.to_integer() else 0)
+    end
+    console.print("The numbers in \"{sentence}\" add up to {total}.")
+    const comma = pattern.read('\s*[,;]\s*') else return
+    console.print(comma.split("tea , milk;sugar,  honey").join(" | "))
+    console.print(hidden("Write to ada@example.com or to grace.hopper@navy.example.org."))
+    console.print("2026-12-03 is a date: {is_date("2026-12-03")}. 3 December is one: {is_date("3 December")}.")
+
+    // A text from outside can be looked for as it is: `escaped` takes the meaning out of its signs.
+    const price = pattern.read(pattern.escaped("$4.50 (each)")) else return
+    console.print("The price is there: {price.is_in("Tea, $4.50 (each)")}.")
+
+    // A pattern that is not written properly is refused when it is read, with the place of the mistake.
+    const wrong = pattern.read('(\d+') else
+        console.print("Not a pattern: {error.message}")
+        return
+    end
+end

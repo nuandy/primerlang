@@ -1,0 +1,638 @@
+// The options a program is started with: `--verbose`, `-o out.txt`, and the arguments after them.
+//
+//     import primer.options
+//
+//     var wanted = options.declare("copy", about: "Copies a file.")
+//     wanted.add("-v, --verbose", about: "say what is done")
+//     wanted.add("-o, --output FILE", about: "where the copy goes")
+//     wanted.takes("FILE", about: "the file to copy")
+//
+//     const given = wanted.read(environment.arguments()) else
+//         console.print(error.message)                         // Unknown option `--verbos`.
+//         return
+//     end
+//     given.has("verbose")       // true or false
+//     given.value("output")      // the text after -o or --output, or nothing
+//     given.arguments            // what is not an option
+//     wanted.help()              // the text that `--help` asks for
+//
+// An option is declared the way the help shows it. A word after the names says that the option takes a
+// value. Nothing here needs an effect: the arguments are handed in, and what is done with a mistake or
+// with `--help` is the program's choice.
+//
+// How arguments are read:
+//
+//     --name            an option          --name=value, --name value    an option with its value
+//     -n                the same, short    -n value, -nvalue             ... and its value
+//     -vq               -v and -q          --                            everything after it is an argument
+//     -                 an argument
+module options
+
+public record OptionsError
+    message: Text
+end
+
+// One option as it was declared.
+public record Option
+    long: Text         // `output`, or empty
+    short: Text        // `o`, or empty
+    placeholder: Text  // `FILE` if the option takes a value, or empty
+    about: Text
+    required: Boolean
+    default_value: Text?
+end
+
+public record Options
+    program: Text
+    about: Text
+    declared: List<Option>
+    pattern: Text         // the arguments, as the help shows them: `FILE...`
+    pattern_about: Text
+    first_ends: Boolean   // nothing after the first argument is an option
+    mistakes: List<Text>  // what is wrong with the declaration, which `read` reports
+end
+
+// An option with a value, as it was given.
+public record Valued
+    name: Text
+    value: Text
+end
+
+// What a program was started with.
+public record Given
+    flags: List<Text>
+    valued: List<Valued>
+    defaults: List<Valued>
+    arguments: List<Text>  // what is not an option, in the order it was given
+end
+
+// The options of a program, to begin with only `--help`. `program` is what is typed to start it.
+public function declare(program: Text, about: Text) returns Options
+    return Options(program: program.copy(), about: about.copy(), declared: [], pattern: "", pattern_about: "", first_ends: false, mistakes: [])
+end
+
+// The name an option is asked for by: its long name, or its letter if it has no long name.
+function key_of(option: Option) returns Text
+    if option.long.is_empty()
+        return option.short.copy()
+    end
+    return option.long.copy()
+end
+
+function is_name(text: Text) returns Boolean
+    example is_name("dry-run")
+    example not is_name("-run")
+    example not is_name("a=b")
+
+    if text.is_empty() or text.starts_with("-")
+        return false
+    end
+    for character in text.characters()
+        if not (character.is_letter() or character.is_digit() or character == "-" or character == "_")
+            return false
+        end
+    end
+    return true
+end
+
+function add_option(change self: Options, written: Text, about: Text, required: Boolean, default_value: Text?)
+    var option = Option(long: "", short: "", placeholder: "", about: about.copy(), required: required, default_value: default_value.copy())
+    var understood = true
+    const words = written.split(" ").filter(function(word) not word.is_empty())
+    for position, word in words
+        var name = word.copy()
+        if name.ends_with(",")
+            name = name.slice(0, length: name.length() - 1)
+        end
+        if name.starts_with("--") and is_name(name.slice(2, length: name.length() - 2)) and option.long.is_empty() and option.placeholder.is_empty()
+            option.long = name.slice(2, length: name.length() - 2)
+        else if name.starts_with("-") and name.length() == 2 and is_name(name.slice(1, length: 1)) and option.short.is_empty() and option.placeholder.is_empty()
+            option.short = name.slice(1, length: 1)
+        else if position > 0 and position == words.length() - 1 and not word.starts_with("-")
+            option.placeholder = word.copy()
+        else
+            understood = false
+        end
+    end
+    if not understood or (option.long.is_empty() and option.short.is_empty())
+        self.mistakes.add("`{written}` is not how an option is written. Write it as the help shows it: `-o, --output FILE`.")
+        return
+    end
+    if (required or default_value != nothing) and option.placeholder.is_empty()
+        self.mistakes.add("`{written}` must take a value to be required or have a default.")
+        return
+    end
+    var twice = false
+    for other in self.declared
+        if (not option.long.is_empty() and other.long == option.long) or (not option.short.is_empty() and other.short == option.short)
+            twice = true
+        end
+    end
+    if twice
+        self.mistakes.add("`{written}` is declared twice.")
+        return
+    end
+    self.declared.add(move option)
+end
+
+// Declares an option, written the way the help shows it: `--check`, `-v, --verbose`, or with a word
+// for its value, `-o, --output FILE`.
+public function add(change self: Options, written: Text, about: Text)
+    self.add_option(written, about: about, required: false, default_value: nothing)
+end
+
+// Declares an option whose value must be provided (unless `--help` is given).
+public function add_required(change self: Options, written: Text, about: Text)
+    self.add_option(written, about: about, required: true, default_value: nothing)
+end
+
+// Declares an option with a default value used by `value`, `integer`, and `float` when not passed.
+public function add_default(change self: Options, written: Text, default: Text, about: Text)
+    self.add_option(written, about: about, required: false, default_value: default.copy())
+end
+
+// Declares the arguments, written the way the help shows them: `FILE`, `FILE...` for one or more,
+// `[FILE]` for one that may be left out, `[FILE...]` for any number.
+public function takes(change self: Options, pattern: Text, about: Text)
+    self.pattern = pattern.copy()
+    self.pattern_about = about.copy()
+end
+
+// After the first argument, nothing is an option: for a program that starts another one and hands it
+// the rest, as `run FILE [ARGUMENTS...]` does.
+public function options_first(change self: Options)
+    self.first_ends = true
+end
+
+// Every option there is: the declared ones, and `-h, --help` as far as the program has not declared
+// those names itself.
+function every_option(self: Options) returns List<Option>
+    var every = self.declared.copy()
+    var asking = Option(long: "help", short: "h", placeholder: "", about: "show this help", required: false, default_value: nothing)
+    for other in self.declared
+        if other.long == "help"
+            return every
+        else if other.short == "h"
+            asking.short = ""
+        end
+    end
+    every.add(move asking)
+    return every
+end
+
+function long_named(every: List<Option>, name: Text) returns Option?
+    return every.find(function(option) option.long == name)
+end
+
+function short_named(every: List<Option>, letter: Text) returns Option?
+    return every.find(function(option) option.short == letter)
+end
+
+// How an option is written in a message: `--output`, or `-o` if it has no long name.
+function written_of(option: Option) returns Text
+    if option.long.is_empty()
+        return "-{option.short}"
+    end
+    return "--{option.long}"
+end
+
+function needs_value(option: Option) returns OptionsError
+    return OptionsError(message: "`{written_of(option)}` needs a value: `{written_of(option)} {option.placeholder}`.")
+end
+
+// The words of the pattern, without their brackets and dots.
+function pattern_words(pattern: Text) returns List<Text>
+    example pattern_words("FILE [ARGUMENTS...]") == ["FILE", "ARGUMENTS"]
+
+    var words: List<Text> = []
+    for word in pattern.split(" ")
+        const bare = word.replace("[", with: "").replace("]", with: "").replace("...", with: "")
+        if not bare.is_empty()
+            words.add(move bare)
+        end
+    end
+    return words
+end
+
+// Fails if there are fewer arguments than the pattern asks for, or more than it allows.
+function check_count(self: Options, arguments: List<Text>) fails OptionsError
+    var least = 0
+    var most = 0
+    var any_number = false
+    for word in self.pattern.split(" ")
+        if word.is_empty()
+            continue
+        end
+        most = most + 1
+        if not word.starts_with("[")
+            least = least + 1
+        end
+        if word.contains("...")
+            any_number = true
+        end
+    end
+    if arguments.length() < least
+        const words = pattern_words(self.pattern)
+        var missing = 0  // the first word that must be there and is not
+        var needed = 0
+        for position, word in self.pattern.split(" ").filter(function(word) not word.is_empty())
+            if not word.starts_with("[")
+                needed = needed + 1
+                if needed == arguments.length() + 1
+                    missing = position
+                end
+            end
+        end
+        fail OptionsError(message: "Missing {words[missing]}.")
+    end
+    if arguments.length() > most and not any_number
+        fail OptionsError(message: "Unexpected argument `{arguments[most]}`.")
+    end
+end
+
+// Reads what the program was started with: `environment.arguments()`. Fails with what is wrong, in
+// words for the person who typed it. When `--help` is among them, the arguments are not counted.
+public function read(self: Options, arguments: List<Text>) returns Given fails OptionsError
+    if const mistake = self.mistakes.first()
+        fail OptionsError(message: "The options of `{self.program}` are declared wrongly. {mistake}")
+    end
+    const every = self.every_option()
+    var given = Given(flags: [], valued: [], defaults: [], arguments: [])
+    for option in every
+        if const def = option.default_value
+            given.defaults.add(Valued(name: key_of(option), value: def.copy()))
+        end
+    end
+    var only_arguments = false
+    var position = 0
+    while position < arguments.length()
+        const word = arguments[position]
+        position = position + 1
+        if only_arguments or word == "-" or not word.starts_with("-")
+            given.arguments.add(word.copy())
+            only_arguments = only_arguments or self.first_ends
+            continue
+        end
+        if word == "--"
+            only_arguments = true
+            continue
+        end
+        if word.starts_with("--")
+            var name = word.slice(2, length: word.length() - 2)
+            var attached = ""
+            var has_attached = false
+            if const cut = name.index_of("=")
+                attached = name.slice(cut + 1, length: name.length() - cut - 1)
+                name = name.slice(0, length: cut)
+                has_attached = true
+            end
+            if name.is_empty()
+                fail OptionsError(message: "Unknown option `{word}`.")
+            end
+            const found = long_named(every, name: name) else fail OptionsError(message: "Unknown option `--{name}`.")
+            if found.placeholder.is_empty()
+                if has_attached
+                    fail OptionsError(message: "`--{name}` takes no value.")
+                end
+                given.flags.add(key_of(found))
+            else if has_attached
+                given.valued.add(Valued(name: key_of(found), value: move attached))
+            else if position < arguments.length()
+                given.valued.add(Valued(name: key_of(found), value: arguments[position].copy()))
+                position = position + 1
+            else
+                fail needs_value(found)
+            end
+            continue
+        end
+        const letters = word.characters()
+        var at = 1
+        while at < letters.length()
+            const letter = letters[at]
+            at = at + 1
+            const found = short_named(every, letter: letter) else
+                if letters.length() > 2
+                    fail OptionsError(message: "Unknown option `-{letter}` in `{word}`.")
+                end
+                fail OptionsError(message: "Unknown option `-{letter}`.")
+            end
+            if found.placeholder.is_empty()
+                given.flags.add(key_of(found))
+            else if at < letters.length()  // the rest of the word is the value
+                given.valued.add(Valued(name: key_of(found), value: letters.slice(at, length: letters.length() - at).join("")))
+                at = letters.length()
+            else if position < arguments.length()
+                given.valued.add(Valued(name: key_of(found), value: arguments[position].copy()))
+                position = position + 1
+            else
+                fail needs_value(found)
+            end
+        end
+    end
+    if not given.flags.contains("help")
+        for option in every
+            if option.required and not given.has(key_of(option))
+                fail OptionsError(message: "Missing required option `{written_of(option)}`.")
+            end
+        end
+        try self.check_count(given.arguments)
+    end
+    return given
+end
+
+// True if the option was given. It is asked for by its long name, without the `--`: `given.has("check")`.
+// An option that has only a letter is asked for by the letter.
+public function has(self: Given, name: Text) returns Boolean
+    return self.flags.contains(name) or self.valued.any(function(one) one.name == name)
+end
+
+// The value the option was given, its default if declared with `add_default`, or nothing.
+// If it was given more than once, the last one counts.
+public function value(self: Given, name: Text) returns Text?
+    var found: Text? = nothing
+    for one in self.valued
+        if one.name == name
+            found = one.value.copy()
+        end
+    end
+    if found != nothing
+        return found
+    end
+    for one in self.defaults
+        if one.name == name
+            return one.value.copy()
+        end
+    end
+    return nothing
+end
+
+// The value of the option parsed as an Integer, or nothing if not given (and no default).
+public function integer(self: Given, name: Text) returns Integer? fails OptionsError
+    const raw = self.value(name) else return nothing
+    const parsed = raw.to_integer() else fail OptionsError(message: "`--{name}` must be a whole number, not `{raw}`.")
+    return parsed
+end
+
+// The value of the option parsed as a Float, or nothing if not given (and no default).
+public function float(self: Given, name: Text) returns Float? fails OptionsError
+    const raw = self.value(name) else return nothing
+    const parsed = raw.to_float() else fail OptionsError(message: "`--{name}` must be a number, not `{raw}`.")
+    return parsed
+end
+
+function edit_distance(a: Text, b: Text) returns Integer
+    example edit_distance("verbos", b: "verbose") == 1
+    example edit_distance("output", b: "output") == 0
+    example edit_distance("cat", b: "dog") == 3
+
+    const ca = a.characters()
+    const cb = b.characters()
+    const m = ca.length()
+    const n = cb.length()
+    var prev: List<Integer> = []
+    for j in range(0, to: n)
+        prev.add(j)
+    end
+    for i in range(1, to: m)
+        var curr: List<Integer> = [i]
+        for j in range(1, to: n)
+            var cost = 1
+            if ca[i - 1] == cb[j - 1]
+                cost = 0
+            end
+            var best = prev[j] + 1
+            if curr[j - 1] + 1 < best
+                best = curr[j - 1] + 1
+            end
+            if prev[j - 1] + cost < best
+                best = prev[j - 1] + cost
+            end
+            curr.add(best)
+        end
+        prev = move curr
+    end
+    return prev[n]
+end
+
+// Suggests the closest declared long option name (without `--`) for a misspelt option, or `nothing`
+// if no declared option is within edit distance 2.
+public function suggest(self: Options, mistyped: Text) returns Text?
+    var clean_name = mistyped.copy()
+    if clean_name.starts_with("--")
+        clean_name = clean_name.slice(2, length: clean_name.length() - 2)
+    end
+    const target = clean_name.to_lower()
+    if target.is_empty()
+        return nothing
+    end
+    var best_name: Text? = nothing
+    var best_dist = 3
+    for option in self.every_option()
+        if option.long.is_empty()
+            continue
+        end
+        const dist = edit_distance(target, b: option.long.to_lower())
+        if dist < best_dist
+            best_dist = dist
+            best_name = option.long.copy()
+        end
+    end
+    return best_name
+end
+
+// Every value the option was given, in that order: for an option that may be repeated.
+public function values(self: Given, name: Text) returns List<Text>
+    var found: List<Text> = []
+    for one in self.valued
+        if one.name == name
+            found.add(one.value.copy())
+        end
+    end
+    return found
+end
+
+// The first line of the help: `Usage: copy [OPTIONS] FILE`.
+public function usage(self: Options) returns Text
+    if self.pattern.is_empty()
+        return "Usage: {self.program} [OPTIONS]"
+    end
+    return "Usage: {self.program} [OPTIONS] {self.pattern}"
+end
+
+// The text with spaces after it, up to a width.
+function padded(text: Text, width: Integer) returns Text
+    example padded("ab", width: 4) == "ab  "
+    example padded("abcd", width: 2) == "abcd"
+
+    var wide = text.copy()
+    var length = text.length()
+    while length < width
+        wide = wide + " "
+        length = length + 1
+    end
+    return wide
+end
+
+// An option as the help shows it: `-o, --output FILE`. An option without a letter is indented to
+// stand under the long names of the others.
+function shown(option: Option) returns Text
+    var names = "    --{option.long}"
+    if option.long.is_empty()
+        names = "-{option.short}"
+    else if not option.short.is_empty()
+        names = "-{option.short}, --{option.long}"
+    end
+    if option.placeholder.is_empty()
+        return names
+    end
+    return "{names} {option.placeholder}"
+end
+
+// What `--help` asks for: how the program is started, what it is for, and each option with what it
+// does.
+public function help(self: Options) returns Text
+    const every = self.every_option()
+    var width = self.pattern.length()
+    for option in every
+        if shown(option).length() > width
+            width = shown(option).length()
+        end
+    end
+    var lines = [self.usage(), ""]
+    if not self.about.is_empty()
+        lines.add(self.about.copy())
+        lines.add("")
+    end
+    if not self.pattern.is_empty() and not self.pattern_about.is_empty()
+        lines.add("  {padded(self.pattern, width: width)}  {self.pattern_about}")
+        lines.add("")
+    end
+    lines.add("Options:")
+    for option in every
+        var detail = option.about.copy()
+        if option.required
+            detail = "{detail} (required)"
+        else if const def = option.default_value
+            detail = "{detail} (default: {def})"
+        end
+        lines.add("  {padded(shown(option), width: width)}  {detail}")
+    end
+    return lines.join("\n")
+end
+
+// ----- subcommands (`tool add NAME`, `tool remove NAME`) -----
+
+// One subcommand registered under a `Commands` dispatcher.
+public record Subcommand
+    name: Text
+    spec: Options
+end
+
+// A program with named subcommands, each having its own options and arguments.
+public record Commands
+    program: Text
+    about: Text
+    subcommands: List<Subcommand>
+    mistakes: List<Text>
+end
+
+// The subcommand that was invoked and its parsed options/arguments.
+// When top-level `--help` or `-h` was given, `command` is empty and `given.has("help")` is true.
+public record Chosen
+    command: Text
+    given: Given
+end
+
+// Declares a command-line tool that dispatches to named subcommands.
+public function commands(program: Text, about: Text) returns Commands
+    return Commands(program: program.copy(), about: about.copy(), subcommands: [], mistakes: [])
+end
+
+// Registers a subcommand whose `program` field is the subcommand name (e.g. `options.declare("add", about: ...)`).
+public function add_command(change self: Commands, move sub: Options)
+    const sub_name = sub.program.copy()
+    if sub_name.is_empty() or not is_name(sub_name)
+        self.mistakes.add("`{sub_name}` is not a valid command name.")
+        return
+    end
+    var duplicate = false
+    for existing in self.subcommands
+        if existing.name == sub_name
+            duplicate = true
+        end
+    end
+    if duplicate
+        self.mistakes.add("Command `{sub_name}` is declared twice.")
+        return
+    end
+    var qualified = move sub
+    qualified.program = "{self.program} {sub_name}"
+    self.subcommands.add(Subcommand(name: move sub_name, spec: move qualified))
+end
+
+// Reads top-level arguments, dispatches to the named subcommand, and parses its options/arguments.
+public function read(self: Commands, arguments: List<Text>) returns Chosen fails OptionsError
+    if const mistake = self.mistakes.first()
+        fail OptionsError(message: "The commands of `{self.program}` are declared wrongly. {mistake}")
+    end
+    if arguments.is_empty()
+        fail OptionsError(message: "Missing command. Run `{self.program} --help` to see available commands.")
+    end
+    const first = arguments[0]
+    if first == "--help" or first == "-h"
+        return Chosen(command: "", given: Given(flags: ["help"], valued: [], defaults: [], arguments: []))
+    end
+    const rest = arguments.slice(1, length: arguments.length() - 1)
+    for entry in self.subcommands
+        if entry.name == first
+            const parsed = try entry.spec.read(rest)
+            return Chosen(command: entry.name.copy(), given: move parsed)
+        end
+    end
+    var closest = ""
+    var best_dist = 3
+    const lower_first = first.to_lower()
+    for entry in self.subcommands
+        const d = edit_distance(lower_first, b: entry.name.to_lower())
+        if d < best_dist
+            best_dist = d
+            closest = entry.name.copy()
+        end
+    end
+    if not closest.is_empty()
+        fail OptionsError(message: "Unknown command `{first}`. Did you mean `{closest}`?")
+    end
+    fail OptionsError(message: "Unknown command `{first}`.")
+end
+
+// Top-level help text listing every subcommand and its description.
+public function help(self: Commands) returns Text
+    var width = 10
+    for entry in self.subcommands
+        if entry.name.length() > width
+            width = entry.name.length()
+        end
+    end
+    var lines = ["Usage: {self.program} COMMAND [OPTIONS]", ""]
+    if not self.about.is_empty()
+        lines.add(self.about.copy())
+        lines.add("")
+    end
+    lines.add("Commands:")
+    for entry in self.subcommands
+        lines.add("  {padded(entry.name, width: width)}  {entry.spec.about}")
+    end
+    lines.add("")
+    lines.add("Run `{self.program} COMMAND --help` for details on a command.")
+    return lines.join("\n")
+end
+
+// Help text for a specific subcommand, or `nothing` if no such subcommand was registered.
+public function help_for(self: Commands, name: Text) returns Text?
+    for entry in self.subcommands
+        if entry.name == name
+            return entry.spec.help()
+        end
+    end
+    return nothing
+end

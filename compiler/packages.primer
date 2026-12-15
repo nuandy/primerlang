@@ -1,0 +1,1303 @@
+// Packages: code that someone else published, which a program uses as `import colors.palette`.
+//
+// A program says which packages it needs in `primer.toml`, beside its main file:
+//
+//     name = "paint"
+//     version = "0.3.0"
+//
+//     [dependencies]
+//     colors = "1.2.0"
+//
+// A package comes from a shelf: a folder, or an `https://` address, that holds for each package
+//
+//     colors/index.json              its versions: for each the hash of its archive, and what it needs
+//     colors/colors-1.2.0.tar.gz     the files of that version
+//
+// `primer add` and `primer get` choose the versions, fetch them, and put them in `packages/NAME` beside
+// the main file, where the compiler finds them. Before anything is put there, the code is checked, and
+// what each package can touch is shown: its files, its hosts, the C libraries it calls. `primer.lock`
+// keeps what was chosen, with the hash of each archive and what the package was seen to use.
+//
+// A version is three numbers, `1.2.0`. A program has one version of each package: the highest that the
+// program or one of its packages asks for, and never a higher one. Two that differ in the first number
+// do not go together.
+module packages
+
+import primer.crypto
+import primer.encoding
+import primer.files
+import primer.gzip
+import primer.json
+import primer.mldsa
+import primer.paths
+import primer.process
+import primer.random
+import primer.tar
+import checker
+import lexer
+import permissions
+import project
+import tree
+
+public record PackageError
+    message: Text
+end
+
+// What `primer.toml` says.
+public record Manifest
+    name: Text
+    version: Text
+    about: Text
+    shelf: Text
+    dependencies: Map<Text, Text>  // a package -> the lowest version of it that will do
+end
+
+// One package in `primer.lock`.
+public record Locked
+    name: Text
+    version: Text
+    sha256: Text            // of its archive, in base 16
+    can_use: List<Text>     // the lines of its permissions report
+    key: Text               // the fingerprint of the key its author signs with, in base 16
+    needs: Map<Text, Text>  // what this version needs, as its own primer.toml says: a package -> the lowest version
+    says_needs: Boolean     // false for a file written before `needs` was kept: then the archive is asked
+end
+
+// Where packages come from.
+public record Shelf
+    place: Text    // a folder, or an `https://` address
+    fetcher: Text  // the program that asks an `https://` address, or empty text
+    work: Text     // a folder for what is being fetched
+end
+
+// One version of a package, as the shelf's index has it.
+public record Release
+    version: Text
+    sha256: Text
+    dependencies: Map<Text, Text>
+    key: Text        // the public key of its author, ML-DSA-65, in base64
+    signature: Text  // the author's signature of `signed_message`, in base64
+end
+
+// A package and the version of it that was chosen.
+public record Chosen
+    name: Text
+    release: Release
+end
+
+// ----- names and versions -----
+
+// Whether this can be the name of a package: small letters, digits and `_`, beginning with a letter, and
+// not a word of the language, since it is written in `import NAME.module`.
+public function is_name(name: Text) returns Boolean
+    example is_name("colors")
+    example is_name("json_5")
+    example not is_name("Colors")
+    example not is_name("5colors")
+    example not is_name("primer")
+    example not is_name("end")
+    example not is_name("")
+
+    if name.is_empty() or name == "primer" or lexer.is_keyword(name)
+        return false
+    end
+    for position, code in name.to_bytes()
+        const letter = code >= 97 and code <= 122
+        const other = (code >= 48 and code <= 57) or code == 95
+        if not letter and (position == 0 or not other)
+            return false
+        end
+    end
+    return true
+end
+
+// The three numbers of a version, or nothing if it is not written as one.
+function numbers_of(version: Text) returns List<Integer>?
+    example (numbers_of("1.20.3") else []) == [1, 20, 3]
+    example (numbers_of("1.2") else []) == []
+    example (numbers_of("1.02.3") else []) == []
+    example (numbers_of("1.2.x") else []) == []
+
+    const parts = version.split(".")
+    if parts.length() != 3
+        return nothing
+    end
+    var numbers: List<Integer> = []
+    for part in parts
+        if part.is_empty() or part.length() > 9 or (part.length() > 1 and part.starts_with("0"))
+            return nothing
+        end
+        for code in part.to_bytes()
+            if code < 48 or code > 57
+                return nothing
+            end
+        end
+        numbers.add(part.to_integer() else 0)
+    end
+    return numbers
+end
+
+public function is_version(version: Text) returns Boolean
+    return (numbers_of(version) else []).length() == 3
+end
+
+// Whether the first version is a later one than the second.
+public function is_newer(version: Text, than: Text) returns Boolean
+    example is_newer("1.10.0", than: "1.9.5")
+    example not is_newer("1.2.0", than: "1.2.0")
+    example not is_newer("0.9.9", than: "1.0.0")
+
+    const mine = numbers_of(version) else [0, 0, 0]
+    const theirs = numbers_of(than) else [0, 0, 0]
+    for index in range(0, to: 2)
+        if mine[index] != theirs[index]
+            return mine[index] > theirs[index]
+        end
+    end
+    return false
+end
+
+// Whether code written for one of the two versions can be given the other: their first numbers are the
+// same.
+function go_together(version: Text, other: Text) returns Boolean
+    return (numbers_of(version) else [0])[0] == (numbers_of(other) else [0])[0]
+end
+
+// The versions, lowest first.
+function in_order(versions: List<Text>) returns List<Text>
+    example in_order(["1.10.0", "1.9.0", "0.1.0"]) == ["0.1.0", "1.9.0", "1.10.0"]
+
+    return versions.sort_by(order_key)
+end
+
+// A text that sorts as the version does: each of its numbers with zeros before it.
+function order_key(version: Text) returns Text
+    example order_key("1.10.0") == "000000001.000000010.000000000"
+    example order_key("next") == "next"
+
+    const numbers = numbers_of(version) else return version.copy()
+    var parts: List<Text> = []
+    for number in numbers
+        const padded = "00000000{number}"
+        parts.add(padded.slice(padded.length() - 9, length: 9))
+    end
+    return parts.join(".")
+end
+
+// ----- how much a shelf may send -----
+
+// The most bytes of an index. One version takes about 150.
+function most_index() returns Integer
+    return 16777216  // 16 MiB: about 3500 signed versions, read in a quarter of a second
+end
+
+// The most bytes of one archive, packed and unpacked.
+function most_archive() returns Integer
+    return 67108864
+end
+
+// The most bytes of all the archives of a program together, unpacked.
+function most_together() returns Integer
+    return 268435456
+end
+
+// The most files and folders in one archive.
+function most_entries() returns Integer
+    return 4096
+end
+
+// The most packages that one program can need.
+function most_packages() returns Integer
+    return 256
+end
+
+// ----- the form of primer.toml and primer.lock -----
+
+// The place of the first byte from `from` on that is not a space.
+function past_spaces(line: Bytes, from: Integer) returns Integer
+    var position = from
+    while position < line.length() and (line[position] == 32 or line[position] == 9)
+        position = position + 1
+    end
+    return position
+end
+
+// Reads the text in quotes that begins at `position`, and moves `position` past it. Nothing if there is
+// no such text there.
+function quoted_at(line: Bytes, change position: Integer) returns Text?
+    if position >= line.length() or line[position] != 34
+        return nothing
+    end
+    var out: Bytes = []
+    var index = position + 1
+    while index < line.length()
+        const code = line[index]
+        if code == 34
+            position = index + 1
+            const text = out.to_text() else return nothing
+            return text
+        else if code == 92 and index + 1 < line.length()
+            const next = line[index + 1]
+            if next == 34 or next == 92
+                out.add(next)
+            else if next == 110
+                out.add(10)
+            else if next == 116
+                out.add(9)
+            else
+                return nothing
+            end
+            index = index + 2
+        else
+            out.add(code)
+            index = index + 1
+        end
+    end
+    return nothing
+end
+
+// Text in quotes, as these files have it.
+function in_quotes(text: Text) returns Text
+    example in_quotes("files under \"cache/\"") == "\"files under \\\"cache/\\\"\""
+
+    return "\"{text.replace("\\", with: "\\\\").replace("\"", with: "\\\"").replace("\n", with: "\\n").replace("\t", with: "\\t")}\""
+end
+
+// Whether this can stand before a `=`, or between `[` and `]`.
+function is_key(key: Text) returns Boolean
+    if key.is_empty()
+        return false
+    end
+    for code in key.to_bytes()
+        const letter = (code >= 97 and code <= 122) or (code >= 65 and code <= 90)
+        if not letter and not (code >= 48 and code <= 57) and code != 95 and code != 45
+            return false
+        end
+    end
+    return true
+end
+
+// What a file in the form of `primer.toml` says: a table -> a name -> its values. The lines before the
+// first `[table]` are in the table with the empty name. A value is text in quotes, or a list of such
+// texts in `[` and `]` on one line. This is the part of TOML that the two files need.
+function read_tables(text: Text, file: Text) returns Map<Text, Map<Text, List<Text>>> fails PackageError
+    example (read_tables("a = \"1\"  # one\n\n[more]\nb = [\"x\", \"y\"]\n", file: "f") else [:]) == ["": ["a": ["1"]], "more": ["b": ["x", "y"]]]
+    example (read_tables("a = 1\n", file: "f") else [:]) == [:]
+    example (read_tables("[more\n", file: "f") else [:]) == [:]
+
+    var tables: Map<Text, Map<Text, List<Text>>> = ["": [:]]
+    var table = ""
+    for number, written in text.lines()
+        const line = written.trim().to_bytes()
+        const where = "{file}, line {number + 1}"
+        if line.is_empty() or line[0] == 35
+            continue
+        end
+        if line[0] == 91  // [table]
+            var close = 1
+            while close < line.length() and line[close] != 93
+                close = close + 1
+            end
+            const after = past_spaces(line, from: close + 1)
+            table = (line.slice(1, length: close - 1).to_text() else "").trim()
+            if close >= line.length() or not is_key(table) or (after < line.length() and line[after] != 35)
+                fail PackageError(message: "{where}: a table begins with a line like `[dependencies]`")
+            else if tables.has(table)
+                fail PackageError(message: "{where}: the table `[{table}]` is there twice")
+            end
+            tables.set(table.copy(), value: [:])
+            continue
+        end
+        var equals = 0
+        while equals < line.length() and line[equals] != 61
+            equals = equals + 1
+        end
+        const key = (line.slice(0, length: equals).to_text() else "").trim()
+        if equals >= line.length() or not is_key(key)
+            fail PackageError(message: "{where}: a line is a name, `=` and a value in quotes, as in `name = \"value\"`")
+        end
+        var position = past_spaces(line, from: equals + 1)
+        var values: List<Text> = []
+        if position < line.length() and line[position] == 91  // a list
+            position = past_spaces(line, from: position + 1)
+            while position < line.length() and line[position] != 93
+                const one = quoted_at(line, position: change position) else fail PackageError(message: "{where}: the list of `{key}` is texts in quotes with `,` between them, in `[` and `]` on one line")
+                values.add(one.copy())
+                position = past_spaces(line, from: position)
+                if position < line.length() and line[position] == 44
+                    position = past_spaces(line, from: position + 1)
+                else if position >= line.length() or line[position] != 93
+                    fail PackageError(message: "{where}: the list of `{key}` is texts in quotes with `,` between them, in `[` and `]` on one line")
+                end
+            end
+            if position >= line.length()
+                fail PackageError(message: "{where}: the list of `{key}` is texts in quotes with `,` between them, in `[` and `]` on one line")
+            end
+            position = position + 1
+        else
+            const one = quoted_at(line, position: change position) else fail PackageError(message: "{where}: the value of `{key}` is text in quotes, as in `{key} = \"value\"`")
+            values.add(one.copy())
+        end
+        position = past_spaces(line, from: position)
+        if position < line.length() and line[position] != 35
+            fail PackageError(message: "{where}: something follows the value of `{key}`")
+        end
+        var inside = tables.get(table) else [:]
+        if inside.has(key)
+            fail PackageError(message: "{where}: `{key}` is there twice")
+        end
+        inside.set(key.copy(), value: move values)
+        tables.set(table.copy(), value: move inside)
+    end
+    return tables
+end
+
+// The one value of a name, or empty text.
+function value_in(table: Map<Text, List<Text>>, name: Text) returns Text
+    const values = table.get(name) else []
+    if values.is_empty()
+        return ""
+    end
+    return values[0].copy()
+end
+
+// What `primer.toml` says. `file` is how the file is called in a message.
+public function read_manifest(text: Text, file: Text) returns Manifest fails PackageError
+    example (read_manifest("name = \"paint\"\nversion = \"0.3.0\"\n[dependencies]\ncolors = \"1.2.0\"\n", file: "f") else empty()) == Manifest(name: "paint", version: "0.3.0", about: "", shelf: "", dependencies: ["colors": "1.2.0"])
+    example (read_manifest("", file: "f") else Manifest(name: "failed", version: "", about: "", shelf: "", dependencies: [:])) == empty()
+    example (read_manifest("nmae = \"paint\"\n", file: "f") else empty()).name == ""
+    example (read_manifest("[dependencies]\ncolors = \"1.2\"\n", file: "f") else empty()).dependencies.is_empty()
+
+    const tables = try read_tables(text, file: file)
+    var manifest = empty()
+    for table in tables.keys()
+        if table != "" and table != "dependencies"
+            fail PackageError(message: "{file}: this file has no table `[{table}]`. Its one table is `[dependencies]`.")
+        end
+    end
+    const top = tables.get("") else [:]
+    for key in top.keys()
+        if not ["name", "version", "about", "shelf"].contains(key)
+            fail PackageError(message: "{file}: this file does not say `{key}`. It says `name`, `version`, `about` and `shelf`, and then what the program needs under `[dependencies]`.")
+        end
+    end
+    manifest.name = value_in(top, name: "name")
+    manifest.version = value_in(top, name: "version")
+    manifest.about = value_in(top, name: "about")
+    manifest.shelf = value_in(top, name: "shelf")
+    if top.has("name") and not is_name(manifest.name)
+        fail PackageError(message: "{file}: `{manifest.name}` cannot be the name of a package. A name is small letters, digits and `_`, begins with a letter, and is not a word of the language.")
+    else if top.has("version") and not is_version(manifest.version)
+        fail PackageError(message: "{file}: `{manifest.version}` is not a version. A version is three numbers, as in `1.2.0`.")
+    end
+    const needed = tables.get("dependencies") else [:]
+    for name in needed.keys()
+        const version = value_in(needed, name: name)
+        if not is_name(name)
+            fail PackageError(message: "{file}: `{name}` cannot be the name of a package. A name is small letters, digits and `_`, begins with a letter, and is not a word of the language.")
+        else if not is_version(version) or (needed.get(name) else []).length() != 1
+            fail PackageError(message: "{file}: `{name}` needs a version, which is three numbers, as in `{name} = \"1.2.0\"`.")
+        end
+        manifest.dependencies.set(name.copy(), value: version.copy())
+    end
+    return manifest
+end
+
+// What a folder without a `primer.toml` says.
+public function empty() returns Manifest
+    return Manifest(name: "", version: "", about: "", shelf: "", dependencies: [:])
+end
+
+// The text of `primer.toml` with this package under `[dependencies]`, at this version. The other lines
+// stay as they are written.
+public function with_dependency(text: Text, name: Text, version: Text) returns Text
+    example with_dependency("", name: "colors", version: "1.2.0") == "[dependencies]\ncolors = \"1.2.0\"\n"
+    example with_dependency("name = \"paint\"\n", name: "colors", version: "1.2.0") == "name = \"paint\"\n\n[dependencies]\ncolors = \"1.2.0\"\n"
+    example with_dependency("[dependencies]\n# for the sky\ncolors = \"1.0.0\"  # old\nshades = \"2.0.0\"\n", name: "colors", version: "1.2.0") == "[dependencies]\n# for the sky\ncolors = \"1.2.0\"\nshades = \"2.0.0\"\n"
+    example with_dependency("[dependencies]\nshades = \"2.0.0\"\n\n", name: "colors", version: "1.2.0") == "[dependencies]\nshades = \"2.0.0\"\ncolors = \"1.2.0\"\n\n"
+
+    return changed(text, name: name, line: "{name} = {in_quotes(version)}")
+end
+
+// The text of `primer.toml` without this package under `[dependencies]`.
+public function without_dependency(text: Text, name: Text) returns Text
+    example without_dependency("[dependencies]\ncolors = \"1.0.0\"\nshades = \"2.0.0\"\n", name: "colors") == "[dependencies]\nshades = \"2.0.0\"\n"
+    example without_dependency("name = \"paint\"\n", name: "colors") == "name = \"paint\"\n"
+
+    return changed(text, name: name, line: "")
+end
+
+// The text with the line of this name under `[dependencies]` replaced by `line`, or taken out if `line`
+// is empty.
+function changed(text: Text, name: Text, line: Text) returns Text
+    var lines = text.lines()
+    var inside = false
+    var last = -1  // the last line of the table that says something
+    var found = -1
+    for number, written in lines
+        const one = written.trim()
+        if one.starts_with("[")
+            inside = one.starts_with("[dependencies]")
+            if inside
+                last = number
+            end
+        else if inside and not one.is_empty() and not one.starts_with("#")
+            last = number
+            const equals = one.index_of("=") else 0
+            if one.slice(0, length: equals).trim() == name
+                found = number
+            end
+        end
+    end
+    if found >= 0 and line.is_empty()
+        lines.remove_at(found)
+    else if found >= 0
+        lines[found] = line.copy()
+    else if line.is_empty()
+        return text.copy()
+    else if last >= 0
+        lines.insert(line.copy(), at: last + 1)
+    else
+        if not lines.is_empty() and not lines[lines.length() - 1].trim().is_empty()
+            lines.add("")
+        end
+        lines.add("[dependencies]")
+        lines.add(line.copy())
+    end
+    return lines.join("\n") + "\n"
+end
+
+// What `primer.lock` says: a package -> what was chosen.
+public function read_lock(text: Text, file: Text) returns Map<Text, Locked> fails PackageError
+    example (read_lock(write_lock([Locked(name: "colors", version: "1.2.0", sha256: "ab", can_use: ["files under \"cache/\"", "console"], key: "cd", needs: ["shades": "1.0.2"], says_needs: true)]), file: "f") else [:]) == ["colors": Locked(name: "colors", version: "1.2.0", sha256: "ab", can_use: ["files under \"cache/\"", "console"], key: "cd", needs: ["shades": "1.0.2"], says_needs: true)]
+    example (read_lock("", file: "f") else ["failed": Locked(name: "", version: "", sha256: "", can_use: [], key: "", needs: [:], says_needs: false)]) == [:]
+
+    const tables = try read_tables(text, file: file)
+    var locked: Map<Text, Locked> = [:]
+    for name in tables.keys()
+        if name.is_empty()
+            continue
+        end
+        const table = tables.get(name) else [:]
+        const version = value_in(table, name: "version")
+        if not is_name(name) or not is_version(version)
+            fail PackageError(message: "{file} is not as `primer` wrote it: see `[{name}]`. Remove the file, and `primer get` writes it again.")
+        end
+        var needs: Map<Text, Text> = [:]
+        for line in table.get("needs") else []
+            const words = line.split(" ")
+            if words.length() != 2 or not is_name(words[0]) or not is_version(words[1]) or needs.has(words[0])
+                fail PackageError(message: "{file} is not as `primer` wrote it: see `needs` in `[{name}]`. Remove the file, and `primer get` writes it again.")
+            end
+            needs.set(words[0].copy(), value: words[1].copy())
+        end
+        locked.set(name.copy(), value: Locked(name: name.copy(), version: version.copy(), sha256: value_in(table, name: "sha256"), can_use: table.get("uses") else [], key: value_in(table, name: "key"), needs: move needs, says_needs: table.has("needs")))
+    end
+    return locked
+end
+
+// The text of `primer.lock`.
+public function write_lock(locked: List<Locked>) returns Text
+    var out = "# Written by `primer add` and `primer get`: the packages this program is built with, the hash of what\n# was fetched for each, and what each can use. Keep it with the program.\n"
+    for one in locked
+        var lines: List<Text> = []
+        for line in one.can_use
+            lines.add(in_quotes(line))
+        end
+        out = out + "\n[{one.name}]\nversion = {in_quotes(one.version)}\nsha256 = {in_quotes(one.sha256)}\n"
+        if not one.key.is_empty()
+            out = out + "key = {in_quotes(one.key)}\n"
+        end
+        var needs: List<Text> = []
+        for other in one.needs.keys().sort()
+            needs.add(in_quotes("{other} {one.needs.get(other) else ""}"))
+        end
+        out = out + "needs = [{needs.join(", ")}]\nuses = [{lines.join(", ")}]\n"
+    end
+    return out
+end
+
+// ----- the shelf -----
+
+// Removes a file, if it is there.
+function forget(path: Text)
+    uses files
+    files.remove(path) else return
+end
+
+// One file of the shelf.
+function fetch(shelf: Shelf, path: Text) returns Bytes fails PackageError
+    uses files, process
+
+    if not shelf.place.starts_with("https://")
+        return files.read_bytes("{shelf.place}/{path}") else fail PackageError(message: error.message.copy())
+    end
+    const target = "{shelf.work}/fetched"
+    forget(target)
+    forget("{target}.problem")
+    const ran = process.run(shelf.fetcher, arguments: ["{shelf.place}/{path}", target.copy()]) else fail PackageError(message: error.message.copy())
+    if files.exists("{target}.problem")
+        fail PackageError(message: (files.read("{target}.problem") else "Cannot ask {shelf.place}/{path}").trim())
+    end
+    return files.read_bytes(target) else fail PackageError(message: "Cannot ask {shelf.place}/{path}: {(ran.errors.to_text() else "").trim()}")
+end
+
+// The versions in an index, lowest first. `name` is the package the index should be of.
+function read_index(text: Text, name: Text) returns List<Release> fails PackageError
+    example (read_index('{"name": "colors", "versions": {"1.10.0": {"sha256": "' + zeros() + '", "dependencies": {"shades": "2.0.0"}}, "1.9.0": {"sha256": "' + zeros() + '", "dependencies": {}}}}', name: "colors") else []) == [Release(version: "1.9.0", sha256: zeros(), dependencies: [:], key: "", signature: ""), Release(version: "1.10.0", sha256: zeros(), dependencies: ["shades": "2.0.0"], key: "", signature: "")]
+    example (read_index('{"name": "other", "versions": {}}', name: "colors") else [Release(version: "failed", sha256: "", dependencies: [:], key: "", signature: "")]).length() == 1
+    example (read_index("[]", name: "colors") else [Release(version: "failed", sha256: "", dependencies: [:], key: "", signature: "")]).length() == 1
+
+    const unreadable = "What the shelf says about the package `{name}` cannot be read"
+    const value = json.parse(text) else fail PackageError(message: "{unreadable}: {error.message}")
+    if (value.get("name").as_text() else "") != name
+        fail PackageError(message: "{unreadable}: it is not about `{name}`")
+    end
+    const versions = value.get("versions").fields()
+    const package_key = value.get("key").as_text() else ""  // one key for every version: its author's
+    var releases: List<Release> = []
+    for version in in_order(versions.keys())
+        const said = versions.get(version)
+        const sum = said.get("sha256").as_text() else ""
+        if not is_version(version) or sum.length() != 64
+            fail PackageError(message: "{unreadable}: see its version `{version}`")
+        end
+        var needs: Map<Text, Text> = [:]
+        const written = said.get("dependencies").fields()
+        for other in written.keys()
+            const lowest = written.get(other).as_text() else ""
+            if not is_name(other) or not is_version(lowest)
+                fail PackageError(message: "{unreadable}: see what its version `{version}` needs")
+            end
+            needs.set(other.copy(), value: lowest.copy())
+        end
+        releases.add(Release(version: version.copy(), sha256: sum.copy(), dependencies: move needs, key: package_key.copy(), signature: said.get("signature").as_text() else ""))
+    end
+    return releases
+end
+
+// A hash of nothing but zeros, for the examples.
+function zeros() returns Text
+    return "0000000000000000000000000000000000000000000000000000000000000000"
+end
+
+// The text of an index.
+function write_index(name: Text, releases: List<Release>) returns Text
+    example (read_index(write_index("colors", releases: [Release(version: "1.9.0", sha256: zeros(), dependencies: ["shades": "2.0.0"], key: "", signature: "")]), name: "colors") else []) == [Release(version: "1.9.0", sha256: zeros(), dependencies: ["shades": "2.0.0"], key: "", signature: "")]
+
+    var versions: Map<Text, json.Value> = [:]
+    var key = ""
+    for release in releases
+        if key.is_empty()
+            key = release.key.copy()
+        end
+        var needs: Map<Text, json.Value> = [:]
+        for other in release.dependencies.keys().sort()
+            needs.set(other.copy(), value: json.Value.text(value: release.dependencies.get(other) else ""))
+        end
+        var fields: Map<Text, json.Value> = ["sha256": json.Value.text(value: release.sha256.copy()), "dependencies": json.Value.object(fields: move needs)]
+        if not release.signature.is_empty()
+            fields.set("signature", value: json.Value.text(value: release.signature.copy()))
+        end
+        versions.set(release.version.copy(), value: json.Value.object(fields: move fields))
+    end
+    var top: Map<Text, json.Value> = ["name": json.Value.text(value: name.copy())]
+    if not key.is_empty()
+        top.set("key", value: json.Value.text(value: move key))  // the author's public key, once for the package
+    end
+    top.set("versions", value: json.Value.object(fields: move versions))
+    return json.write_lines(json.Value.object(fields: move top)) + "\n"
+end
+
+// The versions of a package that the shelf has.
+public function releases_of(shelf: Shelf, name: Text) returns List<Release> fails PackageError
+    uses files, process
+    const data = fetch(shelf, path: "{name}/index.json") else fail PackageError(message: "The package `{name}` cannot be had from the shelf {shelf.place}. {error.message}")
+    if data.length() > most_index()
+        fail PackageError(message: "What the shelf says about the package `{name}` is {data.length()} bytes long, and at most {most_index()} are read.")
+    end
+    const text = data.to_text() else fail PackageError(message: "What the shelf says about the package `{name}` cannot be read: it is not text")
+    return try read_index(text, name: name)
+end
+
+// The release with this version, if it is among them.
+public function release_in(releases: List<Release>, version: Text) returns Release?
+    for release in releases
+        if release.version == version
+            return release.copy()
+        end
+    end
+    return nothing
+end
+
+public function versions_in(releases: List<Release>) returns Text
+    var versions: List<Text> = []
+    for release in releases
+        versions.add(release.version.copy())
+    end
+    if versions.is_empty()
+        return "none"
+    end
+    return versions.join(", ")
+end
+
+// The highest version of a package on the shelf.
+public function latest(shelf: Shelf, name: Text) returns Text fails PackageError
+    uses files, process
+    const releases = try releases_of(shelf, name: name)
+    if releases.is_empty()
+        fail PackageError(message: "The shelf {shelf.place} has no version of `{name}` yet.")
+    end
+    return releases[releases.length() - 1].version.copy()
+end
+
+// ----- choosing the versions -----
+
+// One thing that is asked for: a package, the lowest version that will do, and who asks.
+record Asked
+    name: Text
+    version: Text
+    by: Text
+end
+
+// Chooses a version of every package that is needed: of each, the highest that anyone asks for. `wanted`
+// is what the program itself asks for. The result is in the order of the names.
+public function choose(shelf: Shelf, wanted: Map<Text, Text>, lock: Map<Text, Locked>) returns List<Chosen> fails PackageError
+    uses files, process
+
+    var known: Map<Text, List<Release>> = [:]  // what the shelf has of each package
+    if const kept = try kept_by_lock(shelf, wanted: wanted, lock: lock, known: change known)
+        return kept
+    end
+    var highest: Map<Text, Text> = [:]
+    var askers: Map<Text, Text> = [:]  // who asks for that highest version
+    var todo: List<Asked> = []
+    for name in wanted.keys().sort()
+        todo.add(Asked(name: name.copy(), version: wanted.get(name) else "", by: "This program"))
+    end
+    var seen: List<Text> = []
+    var position = 0
+    while position < todo.length()
+        const asked = todo[position].copy()
+        position = position + 1
+        if seen.contains("{asked.name} {asked.version}")
+            continue
+        end
+        seen.add("{asked.name} {asked.version}")
+        if not known.has(asked.name)
+            if known.length() >= most_packages()
+                fail PackageError(message: "This program would need more than {most_packages()} packages, which is more than `primer` fetches. The last one asked for is {asked.name}, by {asked.by.replace("This", with: "this")}.")
+            end
+            known.set(asked.name.copy(), value: try releases_of(shelf, name: asked.name))
+        end
+        const releases = known.get(asked.name) else []
+        const release = release_in(releases, version: asked.version) else fail PackageError(message: "{asked.by} asks for {asked.name} {asked.version}, and the shelf does not have that version. It has: {versions_in(releases)}.")
+        if const now = highest.get(asked.name)
+            if not go_together(asked.version, other: now)
+                fail PackageError(message: "{asked.by} asks for {asked.name} {asked.version}, and {(askers.get(asked.name) else "").replace("This", with: "this")} asks for {asked.name} {now}. A program has one version of a package, and these two do not go together: their first numbers differ.")
+            else if is_newer(asked.version, than: now)
+                highest.set(asked.name.copy(), value: asked.version.copy())
+                askers.set(asked.name.copy(), value: asked.by.copy())
+            end
+        else
+            highest.set(asked.name.copy(), value: asked.version.copy())
+            askers.set(asked.name.copy(), value: asked.by.copy())
+        end
+        for other in release.dependencies.keys().sort()
+            todo.add(Asked(name: other.copy(), version: release.dependencies.get(other) else "", by: "{asked.name} {asked.version}"))
+        end
+    end
+    // What is still needed, with the versions that were chosen: a lower version of a package may have
+    // asked for something that the chosen one does not.
+    var needed = wanted.keys().sort()
+    var index = 0
+    while index < needed.length()
+        const version = highest.get(needed[index]) else ""
+        if const release = release_in(known.get(needed[index]) else [], version: version)
+            for other in release.dependencies.keys().sort()
+                if not needed.contains(other)
+                    needed.add(other.copy())
+                end
+            end
+        end
+        index = index + 1
+    end
+    var chosen: List<Chosen> = []
+    for name in needed.sort()
+        if const release = release_in(known.get(name) else [], version: highest.get(name) else "")
+            chosen.add(Chosen(name: name.copy(), release: move release))
+        end
+    end
+    // A version that was asked for and not taken had a say all the same: what the index says it needs
+    // may have raised the version of another package. `gather` checks the versions that are taken
+    // against their archives. The others are checked here, so that nothing the index says is believed
+    // before an archive that its author signed has said the same.
+    var checked: List<Text> = []
+    for asked in todo
+        const taken = highest.get(asked.name) else ""
+        if asked.version == taken or checked.contains("{asked.name} {asked.version}")
+            continue
+        end
+        checked.add("{asked.name} {asked.version}")
+        const releases = known.get(asked.name) else []
+        const release = release_in(releases, version: asked.version) else fail PackageError(message: "{asked.by} asks for {asked.name} {asked.version}, and the shelf does not have that version. It has: {versions_in(releases)}.")
+        if const one = release_in(releases, version: taken)
+            if one.key != release.key
+                fail PackageError(message: "{asked.name} {asked.version} and {asked.name} {taken} are signed with two keys on the shelf, and every version of a package is signed with one. Nothing was changed.")
+            end
+        end
+        try check_signature(asked.name, release: release, lock: lock)
+        const called = "{asked.name} {asked.version}"
+        const packed = fetch(shelf, path: "{asked.name}/{asked.name}-{asked.version}.tar.gz") else fail PackageError(message: "Cannot fetch {called}: {error.message}")
+        const sum = hash_of(packed)
+        if sum != release.sha256
+            fail PackageError(message: "What the shelf gave for {called} is not what its index says it has: the hash is {sum}, and the index says {release.sha256}. Nothing was changed.")
+        end
+        if not same_needs(try needs_in(packed, called: called), other: release.dependencies)
+            fail PackageError(message: "The shelf says that {called} needs other packages than the package itself says. What a published version needs does not change, so the index of the shelf was changed. Nothing was changed.")
+        end
+    end
+    return chosen
+end
+
+// What a package needs, as the primer.toml in its archive says.
+function needs_in(packed: Bytes, called: Text) returns Map<Text, Text> fails PackageError
+    for entry in try unpacked(packed, name: called)
+        if entry.kind == "file" and paths.clean(entry.path) == "primer.toml"
+            const text = entry.contents.to_text() else fail PackageError(message: "The primer.toml of {called} is not text.")
+            const manifest = try read_manifest(text, file: "The primer.toml of {called}")
+            return manifest.dependencies.copy()
+        end
+    end
+    fail PackageError(message: "The archive of {called} has no primer.toml, so it is not a package.")
+end
+
+// What a version in `primer.lock` needs, for a file that does not say: read from the archive itself,
+// which has to have the hash that the lock has. The shelf's index is not asked.
+function needs_in_archive(shelf: Shelf, locked: Locked) returns Map<Text, Text> fails PackageError
+    uses files, process
+
+    const called = "{locked.name} {locked.version}"
+    const packed = fetch(shelf, path: "{locked.name}/{locked.name}-{locked.version}.tar.gz") else fail PackageError(message: "Cannot fetch {called}: {error.message}")
+    const sum = hash_of(packed)
+    if sum != locked.sha256
+        fail PackageError(message: "{called} is not what it was when it was added to this program: the shelf now gives other bytes for the same version. Its hash was {locked.sha256} and is now {sum}. Nothing was changed.")
+    end
+    return try needs_in(packed, called: called)
+end
+
+// The packages as `primer.lock` has them, if they are exactly what the program needs: every package
+// that is asked for, by the program or by a package in the lock, is in the lock at the highest version
+// that one of them asks for, and the shelf still has that version. Then nothing is chosen anew. So what
+// a shelf says about versions that are not in the lock changes nothing for a program whose `primer.toml`
+// did not change: only the releases in the lock are read, and the archive of each has to have the hash
+// that the lock has.
+//
+// What a locked version needs is read from the lock, which wrote it down from the package's own
+// primer.toml when the archive was checked, and never from the shelf's index. An index that says
+// something else of a locked version is a failure: otherwise a shelf could say that a locked version
+// needs a higher one, the lock would no longer agree, and everything would be chosen anew (the fourth
+// security review, E1).
+function kept_by_lock(shelf: Shelf, wanted: Map<Text, Text>, lock: Map<Text, Locked>, change known: Map<Text, List<Release>>) returns List<Chosen>? fails PackageError
+    uses files, process
+
+    if lock.is_empty() or wanted.is_empty()
+        return nothing
+    end
+    var most = wanted.copy()  // of each package, the highest version that is asked for
+    var needed = wanted.keys().sort()
+    var chosen: List<Chosen> = []
+    var index = 0
+    while index < needed.length()
+        const name = needed[index].copy()
+        index = index + 1
+        const locked = lock.get(name) else return nothing
+        if not known.has(name)
+            known.set(name.copy(), value: try releases_of(shelf, name: name))
+        end
+        const release = release_in(known.get(name) else [], version: locked.version) else return nothing
+        var needs = locked.needs.copy()
+        if not locked.says_needs
+            needs = try needs_in_archive(shelf, locked: locked)
+        end
+        if not same_needs(release.dependencies, other: needs)
+            fail PackageError(message: "The shelf now says that {name} {locked.version} needs other packages than the package itself says. What a published version needs does not change, so the index of the shelf was changed. Nothing was changed.")
+        end
+        for other in needs.keys().sort()
+            const lowest = needs.get(other) else ""
+            if const now = most.get(other)
+                if not go_together(lowest, other: now)
+                    return nothing
+                else if is_newer(lowest, than: now)
+                    most.set(other.copy(), value: lowest.copy())
+                end
+            else
+                most.set(other.copy(), value: lowest.copy())
+                needed.add(other.copy())
+            end
+        end
+        chosen.add(Chosen(name: name.copy(), release: move release))
+    end
+    for name in needed
+        const locked = lock.get(name) else return nothing
+        if locked.version != (most.get(name) else "")
+            return nothing
+        end
+    end
+    return chosen.sort_by(function(one) one.name.copy())
+end
+
+// ----- fetching and looking at what came -----
+
+// The files of a package, from its archive. Fails for an archive that holds more than files and
+// folders, or a path that leads out of the package's folder.
+function unpacked(packed: Bytes, name: Text) returns List<tar.Entry> fails PackageError
+    if packed.length() > most_archive()
+        fail PackageError(message: "The archive of {name} is {packed.length()} bytes long, and a package may be at most {most_archive()}.")
+    end
+    const data = gzip.unpack(packed, limit: most_archive()) else fail PackageError(message: "The archive of {name} cannot be unpacked: {error.message}")
+    const entries = tar.read(data) else fail PackageError(message: "The archive of {name} cannot be unpacked: {error.message}")
+    if entries.length() > most_entries()
+        fail PackageError(message: "The archive of {name} holds {entries.length()} files and folders, and a package may have at most {most_entries()}.")
+    end
+    for entry in entries
+        if entry.kind != "file" and entry.kind != "folder"
+            fail PackageError(message: "The archive of {name} holds `{entry.path}`, which is not a file or a folder. A package is files, and nothing else.")
+        else if not tar.stays_inside(entry.path)
+            fail PackageError(message: "The archive of {name} holds `{entry.path}`, which would be written outside the folder of the package.")
+        end
+    end
+    return entries
+end
+
+// The hash of some bytes, in base 16.
+public function hash_of(data: Bytes) returns Text
+    return encoding.to_hex(crypto.sha256(data))
+end
+
+// Writes a file, and makes the folders it is in.
+function put(path: Text, contents: Bytes) fails PackageError
+    uses files
+    files.make_folder(paths.folder(path)) else fail PackageError(message: error.message.copy())
+    files.write_bytes(path, contents: contents) else fail PackageError(message: error.message.copy())
+end
+
+// Fetches the chosen packages into `folder`/packages, each in a folder with its name. An archive has
+// to have the hash that the shelf's index says, and, for a version that `primer.lock` already has, the
+// hash that was written down then.
+public function gather(shelf: Shelf, chosen: List<Chosen>, lock: Map<Text, Locked>, folder: Text) fails PackageError
+    uses files, process
+
+    files.make_folder("{folder}/packages") else fail PackageError(message: error.message.copy())
+    var together = 0  // how many bytes the files of all the packages take
+    for one in chosen
+        const called = "{one.name} {one.release.version}"
+        const packed = fetch(shelf, path: "{one.name}/{one.name}-{one.release.version}.tar.gz") else fail PackageError(message: "Cannot fetch {called}: {error.message}")
+        const sum = hash_of(packed)
+        if sum != one.release.sha256
+            fail PackageError(message: "What the shelf gave for {called} is not what its index says it has: the hash is {sum}, and the index says {one.release.sha256}. Nothing was changed.")
+        end
+        if const before = lock.get(one.name)
+            if before.version == one.release.version and before.sha256 != sum
+                fail PackageError(message: "{called} is not what it was when it was added to this program: the shelf now gives other bytes for the same version. Its hash was {before.sha256} and is now {sum}. Nothing was changed.")
+            end
+        end
+        try check_signature(one.name, release: one.release, lock: lock)
+        files.make_folder("{folder}/packages/{one.name}") else fail PackageError(message: error.message.copy())
+        for entry in try unpacked(packed, name: called)
+            const target = "{folder}/packages/{one.name}/{paths.clean(entry.path)}"
+            if entry.kind == "folder"
+                files.make_folder(target) else fail PackageError(message: error.message.copy())
+            else
+                together = together + entry.contents.length()
+                if together > most_together()
+                    fail PackageError(message: "The packages of this program are more than {most_together()} bytes together, which is more than `primer` fetches. Nothing was changed.")
+                end
+                try put(target, contents: entry.contents)
+            end
+        end
+        // The package has to be the one that the index describes: the code is checked against what its
+        // own primer.toml says it needs.
+        const text = files.read("{folder}/packages/{one.name}/primer.toml") else fail PackageError(message: "The archive of {called} has no primer.toml, so it is not a package.")
+        const manifest = try read_manifest(text, file: "The primer.toml of {called}")
+        if manifest.name != one.name or manifest.version != one.release.version or not same_needs(manifest.dependencies, other: one.release.dependencies)
+            fail PackageError(message: "The archive of {called} is not what the index of the shelf says it is: its primer.toml has another name or version, or needs other packages.")
+        end
+    end
+end
+
+// ----- signatures -----
+//
+// The author of a package signs each version with ML-DSA-65 when it is published, and the shelf's index
+// keeps the public key and the signature beside the hash. The first time a program takes a package,
+// the fingerprint of the key goes into `primer.lock`. After that, a version signed with another key is
+// refused, as SSH refuses a host whose key changed: whoever has the shelf cannot put code of their own
+// there under the package's name without the author's key.
+
+// What the author signs: the package, its version and the hash of its archive. The archive holds its
+// primer.toml, so the hash covers what it needs too.
+function signed_message(name: Text, release: Release) returns Bytes
+    return "primer package 1\n{name}\n{release.version}\n{release.sha256}\n".to_bytes()
+end
+
+// The fingerprint of a public key in base64: its SHA-256 in base 16. Empty for one that is not base64.
+public function fingerprint_of(key: Text) returns Text
+    const bytes = encoding.from_base64(key) else return ""
+    return encoding.to_hex(crypto.sha256(bytes))
+end
+
+// Checks that the author signed this version, and, when `primer.lock` already has the package, with the
+// same key as before.
+function check_signature(name: Text, release: Release, lock: Map<Text, Locked>) fails PackageError
+    const called = "{name} {release.version}"
+    if release.key.is_empty() or release.signature.is_empty()
+        fail PackageError(message: "{called} is not signed by its author, so nothing says who wrote it. Nothing was changed.")
+    end
+    const key = encoding.from_base64(release.key) else fail PackageError(message: "The key of {called} on the shelf is not base64. Nothing was changed.")
+    const signature = encoding.from_base64(release.signature) else fail PackageError(message: "The signature of {called} on the shelf is not base64. Nothing was changed.")
+    if not crypto.verify(signed_message(name, release: release), signature: signature, key: key)
+        fail PackageError(message: "The signature of {called} does not hold: the shelf's index or the archive was changed after its author signed it. Nothing was changed.")
+    end
+    if const before = lock.get(name)
+        const now = fingerprint_of(release.key)
+        if not before.key.is_empty() and before.key != now
+            fail PackageError(message: "{called} is signed with another key than the one {name} was signed with when it was added to this program: {now} and not {before.key}. If its author really changed keys, take the line `key = ...` under `[{name}]` out of primer.lock: `primer get` then shows the new key and asks. Nothing was changed.")
+        end
+    end
+end
+
+// A signing key, as a file keeps it: a line that says what it is, then the 32 bytes of its seed in base64.
+public function key_file_text(seed: Bytes) returns Text
+    return "primer signing key 1\n{encoding.to_base64(seed)}\n"
+end
+
+// The seed of a key file. Fails for a file that is not one.
+public function seed_of(text: Text) returns Bytes fails PackageError
+    const lines = text.lines()
+    if lines.length() < 2 or lines[0].trim() != "primer signing key 1"
+        fail PackageError(message: "This is not a signing key of `primer key`")
+    end
+    const seed = encoding.from_base64(lines[1].trim()) else fail PackageError(message: "This signing key is not base64")
+    if seed.length() != 32
+        fail PackageError(message: "This signing key does not have 32 bytes")
+    end
+    return seed
+end
+
+// The release, signed with the key of this seed.
+public function signed(name: Text, release: Release, seed: Bytes) returns Release fails PackageError
+    uses random
+    const keys = mldsa.keys_from_seed(seed) else fail PackageError(message: error.message.copy())
+    var out = release.copy()
+    out.key = encoding.to_base64(keys.public)
+    const signature = mldsa.sign(keys.private, message: signed_message(name, release: release), random: random.secure_bytes(32)) else fail PackageError(message: error.message.copy())
+    out.signature = encoding.to_base64(signature)
+    return out
+end
+
+// Whether two packages need the same packages at the same versions.
+function same_needs(needs: Map<Text, Text>, other: Map<Text, Text>) returns Boolean
+    if needs.length() != other.length()
+        return false
+    end
+    for name in needs.keys()
+        if (needs.get(name) else "") != (other.get(name) else "?")
+            return false
+        end
+    end
+    return true
+end
+
+// A path as it is called in a message: without the folder that things were fetched into.
+function shown_from(folder: Text, path: Text) returns Text
+    if path.starts_with("{folder}/")
+        return path.slice(folder.length() + 1, length: path.length() - folder.length() - 1)
+    end
+    return path.copy()
+end
+
+// Checks the code of the packages in `folder`/packages, and gives what each of them can use: the lines
+// of its permissions report. `needs` says for each package which packages it may import: the ones its
+// own `primer.toml` names. Fails if the code of a package has a mistake.
+public function looked_at(folder: Text, names: List<Text>, needs: Map<Text, List<Text>>, library_folder: Text) returns Map<Text, List<Text>> fails PackageError
+    uses files
+
+    var sources: List<project.Source> = []
+    var problems: List<project.FileProblem> = []
+    for name in names
+        const inside = "{folder}/packages/{name}"
+        const found = files.list(inside) else fail PackageError(message: error.message.copy())
+        for file in found
+            if not file.ends_with(".primer") or files.is_folder("{inside}/{file}")
+                continue
+            end
+            const declared = paths.without_extension(file)
+            if project.is_loaded(sources, name: "{name}.{declared}")
+                continue
+            end
+            const read = project.load(change sources, problems: change problems, folder: folder, library_folder: library_folder, path: "{inside}/{file}", expected: declared, standard: false, owner: name)
+        end
+    end
+    if not problems.is_empty()
+        const first = problems[0].copy()
+        fail PackageError(message: "A package has a mistake, so nothing was changed. {shown_from(folder, path: first.path)}:{first.line}:{first.column} {first.message}")
+    end
+    // What a package imports is looked at first: a package that uses one it does not name is wrong
+    // however its code is written.
+    for source in sources
+        const parts = source.program.name.split(".")
+        if parts.length() != 2 or parts[0] == "primer"
+            continue
+        end
+        for one in source.program.imports
+            if one.path.length() == 2 and one.path[0] != "primer" and one.path[0] != parts[0] and not (needs.get(parts[0]) else []).contains(one.path[0])
+                fail PackageError(message: "A package has a mistake, so nothing was changed. {shown_from(folder, path: source.path)}:{one.line}:{one.column} The package `{parts[0]}` imports `{one.path.join(".")}`, and its `primer.toml` does not name `{one.path[0]}` under `[dependencies]`.")
+            end
+        end
+    end
+    var programs: List<tree.Program> = []
+    for source in sources
+        programs.add(source.program.copy())
+    end
+    const checked = checker.check(programs)
+    for index, source in sources
+        if not checked.problems[index].is_empty()
+            const first = checked.problems[index][0].copy()
+            fail PackageError(message: "A package has a mistake, so nothing was changed. {shown_from(folder, path: source.path)}:{first.line}:{first.column} {first.message}")
+        end
+    end
+    var reports: Map<Text, List<Text>> = [:]
+    for name in names
+        var modules: List<Text> = []
+        for source in sources
+            if source.program.name.starts_with("{name}.")
+                modules.add(source.program.name.copy())
+            end
+        end
+        var lines = permissions.report_of_modules(checked.reach, modules: modules)
+        // C code that comes with the package can do anything, and the lines above cannot say what.
+        for file in files.list("{folder}/packages/{name}") else []
+            if file.ends_with(".c")
+                lines.add("C code of its own, not checked: {file}")
+            end
+        end
+        reports.set(name.copy(), value: move lines)
+    end
+    return reports
+end
+
+// Checks the code of the package in `folder`, which is being written there, and gives what it can use.
+// `files` are its Primer files, and `needs` the packages that its `primer.toml` names, which have to be
+// in `folder`/packages.
+public function own_report(folder: Text, primer_files: List<Text>, needs: List<Text>, library_folder: Text) returns List<Text> fails PackageError
+    uses files
+
+    var sources: List<project.Source> = []
+    var problems: List<project.FileProblem> = []
+    var modules: List<Text> = []
+    for file in primer_files
+        const declared = paths.without_extension(file)
+        modules.add(declared.copy())
+        if project.is_loaded(sources, name: declared)
+            continue
+        end
+        const read = project.load(change sources, problems: change problems, folder: folder, library_folder: library_folder, path: paths.clean(paths.join(folder, with: file)), expected: declared, standard: false, owner: "")
+    end
+    if not problems.is_empty()
+        const first = problems[0].copy()
+        fail PackageError(message: "The package has a mistake, so it was not published. {first.path}:{first.line}:{first.column} {first.message}")
+    end
+    var programs: List<tree.Program> = []
+    for source in sources
+        programs.add(source.program.copy())
+    end
+    const checked = checker.check(programs)
+    for index, source in sources
+        if not checked.problems[index].is_empty()
+            const first = checked.problems[index][0].copy()
+            fail PackageError(message: "The package has a mistake, so it was not published. {source.path}:{first.line}:{first.column} {first.message}")
+        end
+        if source.program.name.contains(".")
+            continue
+        end
+        for one in source.program.imports
+            if one.path.length() == 2 and one.path[0] != "primer" and not needs.contains(one.path[0])
+                fail PackageError(message: "The package has a mistake, so it was not published. {source.path}:{one.line}:{one.column} It imports `{one.path.join(".")}`, and `primer.toml` does not name `{one.path[0]}` under `[dependencies]`.")
+            end
+        end
+    end
+    var lines = permissions.report_of_modules(checked.reach, modules: modules)
+    for file in files.list(folder) else []
+        if file.ends_with(".c")
+            lines.add("C code of its own, not checked: {file}")
+        end
+    end
+    return lines
+end
+
+// ----- what is in a folder -----
+
+// Every file in a folder and in the folders inside it, as paths from that folder, in order.
+function files_under(folder: Text, inside: Text, change found: List<Text>) fails PackageError
+    uses files
+    var here = folder.copy()
+    if not inside.is_empty()
+        here = "{folder}/{inside}"
+    end
+    const names = files.list(here) else fail PackageError(message: error.message.copy())
+    for name in names
+        const path = paths.join(inside, with: name)
+        if files.is_folder("{folder}/{path}")
+            try files_under(folder, inside: path, found: change found)
+        else
+            found.add(path.copy())
+        end
+    end
+end
+
+// What is wrong with a link where `primer` keeps something of its own: `packages`, `primer.toml`,
+// `primer.lock`. A link there could lead what is written or removed to another place, and a folder that
+// someone else made can have one. Empty if none of them is a link.
+public function link_in_the_way(folder: Text) returns Text
+    uses files
+    for name in ["packages", "packages.new", "primer.toml", "primer.lock"]
+        if files.is_link("{folder}/{name}")
+            return "`{name}` is a link here. `primer` reads and writes `primer.toml`, `primer.lock` and the folder `packages` in the folder of the program itself, and follows no link to another place. Remove the link."
+        end
+    end
+    return ""
+end
+
+// Removes a folder with everything in it. A folder that is not there is fine. A link in it is removed,
+// and what the link leads to is left alone.
+public function remove_all(folder: Text) fails PackageError
+    uses files
+    if files.is_link(folder)  // the link, and nothing of what it leads to
+        files.remove(folder) else fail PackageError(message: error.message.copy())
+        return
+    end
+    if not files.is_folder(folder)
+        return
+    end
+    const names = files.list(folder) else fail PackageError(message: error.message.copy())
+    for name in names
+        const path = "{folder}/{name}"
+        if files.is_link(path)
+            files.remove(path) else fail PackageError(message: error.message.copy())
+        else if files.is_folder(path)
+            try remove_all(path)
+        else
+            files.remove(path) else fail PackageError(message: error.message.copy())
+        end
+    end
+    files.remove_folder(folder) else fail PackageError(message: error.message.copy())
+end
+
+// Copies a folder with everything in it.
+function copy_all(folder: Text, to: Text) fails PackageError
+    uses files
+    files.make_folder(to) else fail PackageError(message: error.message.copy())
+    var found: List<Text> = []
+    try files_under(folder, inside: "", found: change found)
+    for path in found
+        const contents = files.read_bytes("{folder}/{path}") else fail PackageError(message: error.message.copy())
+        try put("{to}/{path}", contents: contents)
+    end
+end
+
+// Puts the packages that were gathered in `from`/packages where the program has its packages, in place
+// of the ones that are there.
+public function put_in_place(from: Text, folder: Text) fails PackageError
+    uses files
+    const fresh = "{folder}/packages.new"
+    try remove_all(fresh)
+    try copy_all("{from}/packages", to: fresh)
+    try remove_all("{folder}/packages")
+    files.rename(fresh, to: "{folder}/packages") else fail PackageError(message: error.message.copy())
+end
+
+// ----- publishing -----
+
+// The files of the package in `folder` that are published: its `primer.toml`, its Primer files, the C
+// code beside them, and what tells a reader about it. Not the packages it needs, which each program
+// fetches for itself.
+public function published_files(folder: Text) returns List<Text> fails PackageError
+    uses files
+    const names = files.list(folder) else fail PackageError(message: error.message.copy())
+    var found: List<Text> = []
+    for name in names
+        if name.starts_with(".") or (files.is_folder("{folder}/{name}") and not files.is_link("{folder}/{name}"))
+            continue
+        end
+        const kind = paths.extension(name)
+        if name == "primer.toml" or kind == "primer" or kind == "c" or kind == "h" or name == "README.md" or name == "LICENSE" or name == "LICENSE.md" or name == "LICENSE.txt"
+            if files.is_link("{folder}/{name}")
+                fail PackageError(message: "`{name}` is a link, so the package was not published: what a link leads to may be a file from outside the package. Put the file itself here.")
+            end
+            found.add(name.copy())
+        end
+    end
+    return found
+end
+
+// The archive of the package in `folder`: the same bytes every time for the same files.
+public function archive_of(folder: Text) returns Bytes fails PackageError
+    uses files
+    var entries: List<tar.Entry> = []
+    for name in try published_files(folder)
+        const contents = files.read_bytes("{folder}/{name}") else fail PackageError(message: error.message.copy())
+        entries.add(tar.file(name, contents: contents))
+    end
+    const data = tar.write(entries) else fail PackageError(message: error.message.copy())
+    return gzip.pack(data)
+end
+
+// Puts a version of a package on a shelf that is a folder. Fails if the shelf has that version already:
+// what is published does not change. The archive and the index are put in place together, each under a
+// new name first and then renamed, so that a link someone left in the shelf's folder is replaced and
+// never written through.
+public function put_on_shelf(place: Text, name: Text, release: Release, archive: Bytes) fails PackageError
+    uses files
+
+    var releases: List<Release> = []
+    const index = "{place}/{name}/index.json"
+    const packed = "{place}/{name}/{name}-{release.version}.tar.gz"
+    for path in ["{place}/{name}", index.copy(), packed.copy()]
+        if files.is_link(path)
+            fail PackageError(message: "{path} is a link, and `primer publish` does not write through one: it may lead to a file outside the shelf. Remove it. Nothing was changed.")
+        end
+    end
+    if files.exists(index)
+        const text = files.read(index) else fail PackageError(message: error.message.copy())
+        releases = try read_index(text, name: name)
+    end
+    if const there = release_in(releases, version: release.version)
+        fail PackageError(message: "The shelf {place} already has {name} {release.version}, and what is published does not change. Give the package a new version in `primer.toml`.")
+    end
+    // The index keeps one key for the package, so every version of it is signed with the same one.
+    // A version from before packages were signed has no key: nobody takes it any more, and it does not
+    // keep the package from being published again.
+    for one in releases
+        if not one.key.is_empty() and one.key != release.key
+            fail PackageError(message: "The shelf {place} has {name} signed with the key {fingerprint_of(one.key)}, and this is the key {fingerprint_of(release.key)}. Every version of a package is signed with one key: publish with that one. Nothing was changed.")
+        end
+    end
+    var versions: List<Text> = [release.version.copy()]
+    for one in releases
+        versions.add(one.version.copy())
+    end
+    var all: List<Release> = []
+    for version in in_order(versions)
+        if version == release.version
+            all.add(release.copy())
+        else if const one = release_in(releases, version: version)
+            all.add(move one)
+        end
+    end
+    files.make_folder("{place}/{name}") else fail PackageError(message: error.message.copy())
+    const listed = write_index(name, releases: all)
+    atomically
+        try files.write_bytes(packed, contents: archive)
+        try files.write(index, contents: listed)
+    end else fail PackageError(message: error.message.copy())
+end

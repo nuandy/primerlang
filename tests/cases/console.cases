@@ -1,0 +1,481 @@
+=== console: an exact number of bytes from the input, after lines and between them
+--- file main.primer
+module main
+
+import primer.console
+
+function shown(data: Bytes?) returns Text
+    if const bytes = data
+        return "{bytes.length()} byte(s): {bytes}"
+    end
+    return "nothing"
+end
+
+function main()
+    uses console
+    console.print(console.read_line() else "no line")
+    console.print(shown(console.read_bytes(5)))
+    console.print(shown(console.read_bytes(0)))
+    console.print(shown(console.read_bytes(3)))
+    console.print(console.read_line() else "no line")
+    console.print(shown(console.read_bytes(100)))
+    console.print(shown(console.read_bytes(100)))
+    console.print(shown(console.read_bytes(0)))
+    console.print(console.read_line() else "no line")
+end
+--- run
+--- typed
+first line
+hello
+é and the rest of this line
+last
+--- prints
+first line
+5 byte(s): [104, 101, 108, 108, 111]
+0 byte(s): []
+3 byte(s): [10, 195, 169]
+ and the rest of this line
+5 byte(s): [108, 97, 115, 116, 10]
+nothing
+0 byte(s): []
+no line
+=== console: messages with their length before them, as an editor sends them
+--- file main.primer
+module main
+
+import primer.console
+
+// One message: lines that say something about it, an empty line, and as many bytes as the line
+// `Content-Length` said.
+function next_message() returns Text?
+    uses console
+    var length = -1
+    while true
+        const line = console.read_line() else return nothing
+        const header = line.trim()
+        if header.is_empty()
+            break
+        else if header.to_lower().starts_with("content-length:")
+            length = header.slice(15, length: header.length() - 15).trim().to_integer() else -1
+        end
+    end
+    if length < 0
+        return nothing
+    end
+    const body = console.read_bytes(length) else return nothing
+    if body.length() < length
+        return "cut off after {body.length()} of {length} bytes"
+    end
+    const text = body.to_text() else return "not text"
+    return text
+end
+
+function main()
+    uses console
+    while true
+        if const message = next_message()
+            const answer = "got {message}"
+            console.write("Content-Length: {answer.to_bytes().length()}\r\n\r\n{answer}")
+        else
+            break
+        end
+    end
+    console.print("")
+end
+--- bytes typed.bin
+436f6e74656e742d4c656e6774683a20350d0a0d0a68656c6c6f436f6e74656e742d4c656e6774683a2031320d0a4f746865723a20780d0a0d0a7b2261223a22c3a95c6e227d436f6e74656e742d4c656e6774683a20390d0a0d0a73686f7274
+--- file feed.sh
+./made < typed.bin | LC_ALL=C cat -v
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh feed.sh
+--- prints
+Content-Length: 9^M
+^M
+got helloContent-Length: 16^M
+^M
+got {"a":"M-CM-)\n"}Content-Length: 30^M
+^M
+got cut off after 5 of 9 bytes
+=== console: text and bytes written as they are, with no line end after them
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    console.write("one, ")
+    console.write("two")
+    console.write("")
+    console.write_bytes([44, 32])
+    console.print("three")
+    console.write_bytes([])
+    console.write_bytes([0xe2, 0x9c, 0x93, 10])
+    console.write("the end\n")
+end
+--- run
+--- prints
+one, two, three
+✓
+the end
+=== console: a count below zero stops the program
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    const count = 2 - 3
+    console.print("{(console.read_bytes(count) else []).length()}")
+end
+--- run
+--- stops 8
+console.read_bytes needs a count that is not negative, and got -1.
+=== console: what is written inside atomically comes out with what the block printed, and reading is refused there
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+    atomically
+        console.write("held: ")
+        files.write("made.txt", contents: "x\n") else return
+        console.print("a line")
+        console.write_bytes([33])
+    end
+    console.print(" and after the block")
+    atomically
+        console.write("never shown")
+        const given = console.read_bytes(3)
+    end
+end
+--- check
+--- problems
+main.primer:17:31 `console.read_bytes` cannot be used inside `atomically`: what someone types cannot be given back, and nothing the block printed is shown yet. Do it before the block.
+=== console: what is written inside atomically comes out when the block ends
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+    atomically
+        console.write("held: ")
+        files.write("made.txt", contents: "x\n") else return
+        console.print("a line")
+        console.write_bytes([33])
+    end
+    console.print(" and after the block")
+end
+--- run
+--- prints
+held: a line
+! and after the block
+--- leaves made.txt
+x
+=== console: reading bytes and writing need the effect, and are recorded and replayed
+--- file quiet.primer
+module quiet
+
+import primer.console
+
+function take() returns Bytes?
+    return console.read_bytes(3)
+end
+
+function give()
+    console.write("x")
+    console.write_bytes([1])
+end
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    console.write("first: ")
+    const given = console.read_bytes(4) else []
+    console.write_bytes(given)
+    console.print(" then {console.read_bytes(4) else []}")
+end
+--- primer check quiet.primer
+--- problems
+quiet.primer:6:20 `console.read_bytes` uses `console`, but function `take` does not declare it. Add `uses console` under its signature.
+quiet.primer:10:13 `console.write` uses `console`, but function `give` does not declare it. Add `uses console` under its signature.
+--- primer run --record made.trace main.primer
+--- typed
+abcdef
+--- prints
+first: abcd then [101, 102, 10]
+--- says
+Recording to made.trace. It will hold everything the program reads, which may include secrets.
+--- primer replay made.trace
+--- prints
+first: abcd then [101, 102, 10]
+--- says
+The replay did what was recorded.
+=== console: the error output, and the status that main gives back
+--- file main.primer
+module main
+
+import primer.console
+
+function main() returns Integer
+    uses console
+    console.print("before")
+    console.print_error("something went wrong")
+    console.print("after")
+    return 3
+end
+--- run
+--- prints
+before
+after
+--- says
+something went wrong
+--- status 3
+=== console: a main that gives back 0
+--- file main.primer
+module main
+
+import primer.console
+
+function main() returns Integer
+    uses console
+    console.print("done")
+    return 0
+end
+--- run
+--- prints
+done
+=== console: a main that gives back a status and can fail
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+
+record Usage
+    message: Text
+end
+
+function main() returns Integer fails Usage
+    uses console, environment
+    const arguments = environment.arguments()
+    if arguments.is_empty()
+        fail Usage(message: "name a file")
+    end
+    console.print("checking {arguments[0]}")
+    return 4
+end
+--- run
+--- fails
+Usage(message: "name a file")
+--- run
+--- arguments
+notes.txt
+--- prints
+checking notes.txt
+--- status 4
+=== console: a status outside 0 to 255 stops the program
+--- file main.primer
+module main
+
+function main() returns Integer
+    return 256
+end
+--- run
+--- stops 3
+`main` gave back 256, and a program can only end with a status from 0 to 255.
+=== console: a status below 0 stops the program
+--- file main.primer
+module main
+
+function main() returns Integer
+    return -1
+end
+--- run
+--- stops 3
+`main` gave back -1, and a program can only end with a status from 0 to 255.
+=== console: print_error inside atomically is not held back
+--- file main.primer
+module main
+
+import primer.console
+
+record Problem
+    message: Text
+end
+
+function work() fails Problem
+    uses console
+    try atomically
+        console.print("held back")
+        console.print_error("tried")
+        fail Problem(message: "no")
+    end
+end
+
+function main() returns Integer
+    uses console
+    work() else
+        console.print_error("failed: {error.message}")
+        return 1
+    end
+    return 0
+end
+--- run
+--- says
+tried
+failed: no
+--- status 1
+=== console: print_error and the status are recorded and replayed
+--- file main.primer
+module main
+
+import primer.console
+
+function main() returns Integer
+    uses console
+    console.print_error("oops")
+    return 7
+end
+--- primer run --record main.trace main.primer
+--- says
+Recording to main.trace. It will hold everything the program reads, which may include secrets.
+oops
+--- status 7
+--- has main.trace
+{"call": "console.print_error", "module": "main", "line": 7, "args": ["oops"]}
+{"end": "returned", "status": 7}
+--- primer replay main.trace main.primer
+--- says
+oops
+The replay did what was recorded.
+--- status 7
+=== console: a replay that ends with another status is a difference
+--- file main.primer
+module main
+
+function main() returns Integer
+    return 6
+end
+--- file main.trace
+{"primer": "0.1", "trace": 1, "program": "main.primer", "arguments": [], "sources": {}}
+{"end": "returned", "status": 7}
+--- primer replay main.trace main.primer
+--- says
+Changed since the recording: main.primer. The program may no longer do what was recorded.
+The program no longer does what was recorded. The first difference:
+    now:      the end of the program with status 6
+    recorded: the end of the program with status 7
+--- status 3
+=== console: text from outside that is not UTF-8 gets replacement characters
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+import primer.files
+
+function main()
+    uses console, environment, files
+    for argument in environment.arguments()
+        console.print("argument: {argument}, {argument.length()} characters")
+    end
+    const variable = environment.variable("ODD") else "not set"
+    console.print("variable: {variable}, {variable.length()} characters")
+    const line = console.read_line() else "no line"
+    console.print("line: {line}, {line.length()} characters")
+    const names = files.list("folder") else []
+    for name in names
+        console.print("name: {name}")
+    end
+end
+--- folder folder
+--- bytes typed.bin
+6c696e6520ff20e28220656e640a
+--- file feed.sh
+ODD="$(printf 'caf\351')" ./made "$(printf 'a\377b')" ok < typed.bin
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh feed.sh
+--- prints
+argument: a�b, 3 characters
+argument: ok, 2 characters
+variable: caf�, 4 characters
+line: line � � end, 12 characters
+=== console: a file name that is not UTF-8 gets replacement characters
+--- needs file names that are not UTF-8
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+    const names = files.list("folder") else []
+    for name in names
+        console.print("name: {name}")
+    end
+end
+--- folder folder
+--- file feed.sh
+touch "folder/$(printf 'x\377y')" && ./made
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh feed.sh
+--- prints
+name: x�y
+=== console: files.read fails on a file that is not UTF-8, and read_bytes takes it as it is
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+    const text = files.read("data.txt") else
+        console.print("{error.message}.")
+        const bytes = files.read_bytes("data.txt") else return
+        console.print("{bytes.length()} bytes")
+        return
+    end
+    console.print(text)
+end
+--- bytes data.txt
+636166e90a
+--- run
+--- prints
+data.txt is not UTF-8 text. `files.read_bytes` reads it as bytes.
+5 bytes
+=== console: files.read gives UTF-8 text as it is
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function main()
+    uses console, files
+    const text = files.read("data.txt") else return
+    console.print("{text.trim()}, {text.trim().length()} characters")
+end
+--- file data.txt
+café 😀
+--- run
+--- prints
+café 😀, 6 characters

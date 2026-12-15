@@ -1,0 +1,196 @@
+// Constants, and functions of two numbers. What is done to one number is that number's own function:
+// `2.power(10)`, `x.log()`, `angle.sin()`, `price.power(2)`.
+module math
+
+// π, the ratio of a circle's circumference to its diameter.
+public function pi() returns Float
+    example pi() > 3.14159 and pi() < 3.1416
+    return 3.141592653589793
+end
+
+// e, the base of natural logarithms: `x.exp()` is e to the power x, and `x.log()` undoes it.
+public function e() returns Float
+    example e() > 2.71828 and e() < 2.7183
+    return 2.718281828459045
+end
+
+// The angle of the point (x, y) seen from (0, 0), from the x axis, in radians from -π to π. Other
+// languages call it atan2. It is right in every quarter of the plane, where `(y / x).atan()` is not.
+public function angle(y: Float, x: Float) returns Float
+    example angle(1.0, x: 1.0) > 0.785 and angle(1.0, x: 1.0) < 0.786
+    example angle(1.0, x: -1.0) > 2.356 and angle(1.0, x: -1.0) < 2.357
+    example angle(0.0, x: -1.0) == pi()
+    example angle(-1.0, x: 0.0) == 0.0 - pi() / 2.0
+
+    if x > 0.0
+        return (y / x).atan()
+    else if x < 0.0 and y >= 0.0
+        return (y / x).atan() + pi()
+    else if x < 0.0
+        return (y / x).atan() - pi()
+    else if y > 0.0
+        return pi() / 2.0
+    else if y < 0.0
+        return 0.0 - pi() / 2.0
+    end
+    return 0.0
+end
+
+// How far the point (x, y) is from (0, 0): the square root of x² + y², worked out so that large numbers
+// do not go past what a Float holds on the way. Other languages call it hypot.
+public function distance(x: Float, y: Float) returns Float
+    example distance(3.0, y: 4.0) == 5.0
+    example distance(0.0, y: 0.0) == 0.0
+    example distance(1.0, y: 1.0) > 1.4142 and distance(1.0, y: 1.0) < 1.4143
+
+    const largest = x.absolute().maximum(y.absolute())
+    if largest == 0.0
+        return 0.0
+    end
+    const a = x / largest
+    const b = y / largest
+    return largest * (a * a + b * b).square_root()
+end
+
+// τ (2π), the ratio of a circle's circumference to its radius.
+public function tau() returns Float
+    example tau() > 6.28318 and tau() < 6.28319
+    return 6.283185307179586
+end
+
+// Restricts `value` to the closed interval `[low, high]`.
+public function clamp(value: Float, low: Float, high: Float) returns Float
+    example clamp(5.0, low: 0.0, high: 10.0) == 5.0
+    example clamp(-2.0, low: 0.0, high: 10.0) == 0.0
+    example clamp(15.0, low: 0.0, high: 10.0) == 10.0
+
+    if value < low
+        return low
+    else if value > high
+        return high
+    end
+    return value
+end
+
+// Restricts an integer `value` to the closed interval `[low, high]`.
+public function clamp_integer(value: Integer, low: Integer, high: Integer) returns Integer
+    example clamp_integer(5, low: 0, high: 10) == 5
+    example clamp_integer(-3, low: 0, high: 10) == 0
+    example clamp_integer(99, low: 0, high: 10) == 10
+
+    if value < low
+        return low
+    else if value > high
+        return high
+    end
+    return value
+end
+
+// Linear interpolation from `from` to `to` by factor `by` (`0.0` gives `from`, `1.0` gives `to`).
+public function lerp(from: Float, to: Float, by: Float) returns Float
+    example lerp(10.0, to: 20.0, by: 0.0) == 10.0
+    example lerp(10.0, to: 20.0, by: 0.5) == 15.0
+    example lerp(10.0, to: 20.0, by: 1.0) == 20.0
+
+    return from + (to - from) * by
+end
+
+// Converts an angle in degrees to radians.
+public function to_radians(degrees: Float) returns Float
+    example to_radians(180.0) == pi()
+    example to_radians(90.0) == pi() / 2.0
+
+    return degrees * (pi() / 180.0)
+end
+
+// Converts an angle in radians to degrees.
+public function to_degrees(radians: Float) returns Float
+    example to_degrees(pi()) == 180.0
+    example to_degrees(0.0) == 0.0
+
+    return radians * (180.0 / pi())
+end
+
+// The sign of a Float: -1.0, 0.0, or 1.0.
+public function sign(x: Float) returns Float
+    example sign(-3.5) == -1.0
+    example sign(0.0) == 0.0
+    example sign(2.5) == 1.0
+
+    if x < 0.0
+        return -1.0
+    else if x > 0.0
+        return 1.0
+    end
+    return 0.0
+end
+
+// The sign of an Integer: -1, 0, or 1.
+public function sign_integer(x: Integer) returns Integer
+    example sign_integer(-42) == -1
+    example sign_integer(0) == 0
+    example sign_integer(7) == 1
+
+    if x < 0
+        return -1
+    else if x > 0
+        return 1
+    end
+    return 0
+end
+
+// Hyperbolic sine of `x`.
+public function sinh(x: Float) returns Float
+    example sinh(0.0) == 0.0
+    example sinh(1.0) > 1.1752 and sinh(1.0) < 1.1753
+
+    return (x.exp() - (0.0 - x).exp()) / 2.0
+end
+
+// Hyperbolic cosine of `x`.
+public function cosh(x: Float) returns Float
+    example cosh(0.0) == 1.0
+    example cosh(1.0) > 1.5430 and cosh(1.0) < 1.5431
+
+    return (x.exp() + (0.0 - x).exp()) / 2.0
+end
+
+// Hyperbolic tangent of `x`, avoiding overflow for large magnitudes.
+public function tanh(x: Float) returns Float
+    example tanh(0.0) == 0.0
+    example tanh(1.0) > 0.7615 and tanh(1.0) < 0.7616
+    example tanh(100.0) == 1.0
+    example tanh(-100.0) == -1.0
+
+    if x >= 20.0
+        return 1.0
+    else if x <= -20.0
+        return -1.0
+    end
+    const e2 = (2.0 * x).exp()
+    return (e2 - 1.0) / (e2 + 1.0)
+end
+
+// True if `x` is IEEE 754 NaN (not a number).
+public function is_nan(x: Float) returns Boolean
+    example not is_nan(1.0)
+    example not is_nan(0.0)
+
+    return x != x
+end
+
+// True if `x` is positive or negative infinity.
+public function is_infinite(x: Float) returns Boolean
+    example not is_infinite(1.0)
+    example not is_infinite(0.0)
+
+    return x == x and (x - x != 0.0)
+end
+
+// True if `x` is a normal/subnormal finite Float (neither NaN nor infinite).
+public function is_finite(x: Float) returns Boolean
+    example is_finite(1.0)
+    example is_finite(-42.5)
+
+    return x == x and (x - x == 0.0)
+end

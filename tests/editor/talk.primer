@@ -1,0 +1,266 @@
+// Talks to `primer language-server` as an editor would, for the tests: says what a script tells it
+// to, and prints what the server answers in a form that a person can read.
+//
+//     primer run tests/editor/talk.primer SCRIPT PRIMER
+//
+// PRIMER is the folder the `primer` command is in. Each line of SCRIPT is one thing to say:
+//
+//     open FILE                 the file was opened, with the text it has
+//     change FILE OTHER         its text in the editor is now what the file OTHER holds
+//     close FILE
+//     where FILE LINE COLUMN    where is the name there declared?
+//     what FILE LINE COLUMN     what is it?
+//     offer FILE LINE COLUMN [BEGINNING]
+//                               what can be written there? Only what starts with BEGINNING is printed
+//     layout FILE               the file in the layout
+//     {...}                     this message as it is, with $HERE for the folder of the script
+//     raw                       from here on, print every answer as the server wrote it
+//
+// LINE and COLUMN count from 1, a column in the units an editor counts in. A place in a file of Primer
+// itself is printed as the file alone, `PRIMER/library/json.primer`. The messages that begin and
+// end a session are said without being asked for.
+module talk
+
+import primer.console
+import primer.environment
+import primer.files
+import primer.json
+import primer.process
+import primer.url
+
+// What was asked with a number, so that its answer can be printed.
+record Question
+    kind: Text
+    beginning: Text
+end
+
+function text_of(written: Text) returns json.Value
+    return json.Value.text(value: written.copy())
+end
+
+function object_of(fields: Map<Text, json.Value>) returns json.Value
+    return json.Value.object(fields: fields.copy())
+end
+
+function framed(message: Text) returns Bytes
+    var data = "Content-Length: {message.to_bytes().length()}\r\n\r\n".to_bytes()
+    data.add_all(message.to_bytes())
+    return data
+end
+
+function file_of(address: Text) returns json.Value
+    return object_of(["uri": text_of(address)])
+end
+
+function place_of(address: Text, words: List<Text>) returns json.Value
+    const line = (words[2].to_integer() else 1) - 1
+    const column = (words[3].to_integer() else 1) - 1
+    return object_of(["textDocument": file_of(address), "position": object_of(["line": json.Value.integer(value: line), "character": json.Value.integer(value: column)])])
+end
+
+// A stretch as a person reads it: `16:10-16:15`.
+function stretch_shown(stretch: json.Value?) returns Text
+    const from_line = (stretch.get("start").get("line").as_integer() else -1) + 1
+    const from_column = (stretch.get("start").get("character").as_integer() else -1) + 1
+    const to_line = (stretch.get("end").get("line").as_integer() else -1) + 1
+    const to_column = (stretch.get("end").get("character").as_integer() else -1) + 1
+    return "{from_line}:{from_column}-{to_line}:{to_column}"
+end
+
+// Prints one message from the server.
+function show(message: json.Value, asked: Map<Text, Question>, short: Map<Text, Text>)
+    uses console
+
+    var shown = json.write(message)
+    for long in short.keys()
+        shown = shown.replace(long, with: short.get(long) else "")
+    end
+    const again = json.parse(shown) else json.Value.null
+    if const method = again.get("method").as_text()
+        if method != "textDocument/publishDiagnostics"
+            console.print(shown)
+            return
+        end
+        const file = again.get("params").get("uri").as_text() else "?"
+        const problems = again.get("params").get("diagnostics").items()
+        if problems.is_empty()
+            console.print("{file}: no problems")
+        end
+        for one in problems
+            var kind = "error"
+            if (one.get("severity").as_integer() else 1) == 2
+                kind = "warning"
+            end
+            console.print("{file} {stretch_shown(one.get("range"))} {kind}: {one.get("message").as_text() else "?"}")
+        end
+        return
+    end
+    const number = "{again.get("id").as_integer() else -1}"
+    const question = asked.get(number) else Question(kind: "", beginning: "")
+    const result = again.get("result")
+    if const problem = again.get("error")
+        console.print("refused {problem.get("code").as_integer() else 0}: {problem.get("message").as_text() else "?"}")
+    else if question.kind == "quiet"
+        return
+    else if question.kind == "where"
+        if result.is_absent()
+            console.print("-> nowhere")
+        else if (result.get("uri").as_text() else "?").starts_with("PRIMER/")
+            console.print("-> {result.get("uri").as_text() else "?"}")  // where in a file of Primer itself changes too often to be written in a test
+        else
+            console.print("-> {result.get("uri").as_text() else "?"} {stretch_shown(result.get("range"))}")
+        end
+    else if question.kind == "what"
+        if result.is_absent()
+            console.print("| nothing")
+        end
+        for line in (result.get("contents").get("value").as_text() else "").lines()
+            console.print("| {line}".trim())
+        end
+    else if question.kind == "offer"
+        var count = 0
+        for one in result.items()
+            const label = one.get("label").as_text() else "?"
+            if label.starts_with(question.beginning)
+                console.print("* {label} {one.get("detail").as_text() else ""}".trim())
+                count = count + 1
+            end
+        end
+        if count == 0
+            console.print("* nothing")
+        end
+    else if question.kind == "layout"
+        if result.is_absent()
+            console.print("> nothing")
+        else if result.items().is_empty()
+            console.print("> no change")
+        end
+        for one in result.items()
+            console.print("> {stretch_shown(one.get("range"))}")
+            for line in (one.get("newText").as_text() else "").lines()
+                console.print("> {line}".trim())
+            end
+        end
+    else
+        console.print(shown)
+    end
+end
+
+function main()
+    uses console, environment, files, process
+
+    const given = environment.arguments()
+    if given.length() != 2
+        console.print("Usage: primer run tests/editor/talk.primer SCRIPT PRIMER")
+        return
+    end
+    const script = files.read(given[0]) else
+        console.print(error.message)
+        return
+    end
+    const here = files.absolute(".") else "."
+    const start = url.from_path("{here}/") else "file://{here}/"
+    const library_start = url.from_path("{given[1]}/") else "file://{given[1]}/"
+    var input: Bytes = []
+    var asked: Map<Text, Question> = [:]
+    var raw = false
+    var number = 1
+    input.add_all(framed('{"jsonrpc":"2.0","id":0,"method":"initialize","params":{}}'))
+    input.add_all(framed('{"jsonrpc":"2.0","method":"initialized","params":{}}'))
+    asked.set("0", value: Question(kind: "quiet", beginning: ""))
+    for line in script.lines()
+        const words = line.trim().split(" ")
+        if line.trim().is_empty()
+            continue
+        else if line.starts_with("\{")
+            input.add_all(framed(line.replace("$HERE", with: here)))
+            continue
+        else if words[0] == "raw"
+            raw = true
+            asked = [:]
+            continue
+        end
+        const address = "{start}{words[1]}"
+        var method = ""
+        var params = json.Value.null
+        var kind = ""
+        if words[0] == "open"
+            method = "textDocument/didOpen"
+            params = object_of(["textDocument": object_of(["uri": text_of(address), "languageId": text_of("primer"), "version": json.Value.integer(value: 1), "text": text_of(files.read(words[1]) else "")])])
+        else if words[0] == "change"
+            method = "textDocument/didChange"
+            params = object_of(["textDocument": file_of(address), "contentChanges": json.Value.list(items: [object_of(["text": text_of(files.read(words[2]) else "")])])])
+        else if words[0] == "close"
+            method = "textDocument/didClose"
+            params = object_of(["textDocument": file_of(address)])
+        else if words[0] == "where"
+            method = "textDocument/definition"
+            params = place_of(address, words: words)
+            kind = "where"
+        else if words[0] == "what"
+            method = "textDocument/hover"
+            params = place_of(address, words: words)
+            kind = "what"
+        else if words[0] == "offer"
+            method = "textDocument/completion"
+            params = place_of(address, words: words)
+            kind = "offer"
+        else if words[0] == "layout"
+            method = "textDocument/formatting"
+            params = object_of(["textDocument": file_of(address)])
+            kind = "layout"
+        else
+            console.print("The script says `{words[0]}`, which is not something to say.")
+            return
+        end
+        if kind.is_empty()
+            input.add_all(framed(json.write(object_of(["jsonrpc": text_of("2.0"), "method": text_of(method), "params": params.copy()]))))
+        else
+            var beginning = ""
+            if words.length() > 4
+                beginning = words[4].copy()
+            end
+            if not raw
+                asked.set("{number}", value: Question(kind: kind.copy(), beginning: move beginning))
+            end
+            input.add_all(framed(json.write(object_of(["jsonrpc": text_of("2.0"), "id": json.Value.integer(value: number), "method": text_of(method), "params": params.copy()]))))
+            number = number + 1
+        end
+    end
+    if not raw
+        asked.set("{number}", value: Question(kind: "quiet", beginning: ""))
+    end
+    input.add_all(framed(json.write(object_of(["jsonrpc": text_of("2.0"), "id": json.Value.integer(value: number), "method": text_of("shutdown")]))))
+    input.add_all(framed('{"jsonrpc":"2.0","method":"exit"}'))
+    const done = process.run_with_input("{given[1]}/primer", arguments: ["language-server"], input: input) else
+        console.print(error.message)
+        return
+    end
+    const short = [start.copy(): "", library_start.copy(): "PRIMER/"]
+    const output = done.output
+    var position = 0
+    while position < output.length()
+        var finish = position
+        while finish + 3 < output.length() and not (output[finish] == 13 and output[finish + 1] == 10 and output[finish + 2] == 13 and output[finish + 3] == 10)
+            finish = finish + 1
+        end
+        const heading = output.slice(position, length: finish - position).to_text() else ""
+        const length = (heading.split(":")[heading.split(":").length() - 1]).trim().to_integer() else
+            console.print("The server wrote something that is not a message: {heading}")
+            return
+        end
+        const body = output.slice(finish + 4, length: length).to_text() else ""
+        const message = json.parse(body) else
+            console.print("The server wrote a message that is not JSON: {body}")
+            return
+        end
+        show(message, asked: asked, short: short)
+        position = finish + 4 + length
+    end
+    if not done.errors.is_empty()
+        console.print("It also said: {done.errors.to_text() else "?"}")
+    end
+    if done.exit_code != 0 or raw
+        console.print("The server ended with {done.exit_code}.")
+    end
+end

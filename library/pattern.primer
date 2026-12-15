@@ -1,0 +1,1342 @@
+// Patterns: saying what shape a piece of text has, and finding the pieces of that shape.
+//
+//     import primer.pattern
+//
+//     const date = try pattern.read('(\d{4})-(\d\d)-(\d\d)')
+//     if const found = date.first_in("due on 2026-12-03")
+//         console.print(found.text)                    // 2026-12-03
+//     end
+//
+// A pattern is written the way regular expressions are written nearly everywhere, and best inside
+// single quotes, where `\` and `{` stand for themselves. Looking for a pattern takes time in step with
+// the length of the text times the size of the pattern, and never more: no text makes it slow. To keep
+// that promise, a pattern cannot look ahead or behind, or refer back to a group it has already read.
+module pattern
+
+// A pattern that has been read and is ready to use.
+public record Pattern
+    written: Text      // as it was written
+    steps: List<Step>
+    groups: Integer    // how many groups in brackets it has
+    names: List<Text>  // the name of each group; empty for a group without one
+    unicode: Boolean   // (?u): \w, \b, \d, \s and (?i) cover Unicode letters, digits and spaces
+end
+
+// One place in a text that fits a pattern.
+public record Match
+    text: Text              // the part of the text that fits
+    start: Integer          // where it begins, counting characters from 0
+    groups: List<Text?>     // what each `(...)` fits, in the order of their `(`; `nothing` for one that took no part
+    named: Map<Text, Text>  // the same, for the groups that have a name and took part
+end
+
+public record PatternError
+    message: Text  // says where in the pattern the trouble is
+end
+
+// One step of a pattern that has been read. The numbers in `either` and `go_to` count steps from the
+// step itself, so a run of steps can be copied to another place as it is.
+public variant Step
+    character(code: Integer)                 // this character
+    one_of(ranges: List<Integer>)            // a character in one of these ranges: first, last, first, last...
+    either(first: Integer, second: Integer)  // go on from both places; `first` is the one preferred
+    go_to(by: Integer)
+    mark(slot: Integer)                      // a group begins or ends here
+    text_start
+    text_end
+    line_start
+    line_end
+    word_edge
+    no_word_edge
+    done
+end
+
+// The most steps a pattern may come to. A count such as `{1000}` writes its piece out that many times.
+function largest() returns Integer
+    return 10000
+end
+
+// How deep groups may be inside one another.
+function deepest() returns Integer
+    return 100
+end
+
+function last_character() returns Integer
+    return 0x10FFFF
+end
+
+// ----- using a pattern -----
+
+// True if the whole text fits the pattern.
+public function matches(self: Pattern, text: Text) returns Boolean
+    example tried('\d+').matches("2026")
+    example not tried('\d+').matches("2026 AD")
+    example tried('colou?r').matches("color")
+    example tried('(?i)primer').matches("PRIMER")
+
+    return not self.search(codes_of(text), begin: 0, whole: true, barred: -1).is_empty()
+end
+
+// True if some part of the text fits the pattern.
+public function is_in(self: Pattern, text: Text) returns Boolean
+    example tried('\d+').is_in("2026 AD")
+    example not tried('^\d+$').is_in("2026 AD")
+    example tried('\bcat\b').is_in("a cat sat")
+    example not tried('\bcat\b').is_in("concatenate")
+
+    return not self.search(codes_of(text), begin: 0, whole: false, barred: -1).is_empty()
+end
+
+// The first part of the text that fits: the one that begins earliest. `nothing` if no part fits.
+public function first_in(self: Pattern, text: Text) returns Match?
+    example (tried('\d+').first_in("room 12, floor 3") else no_match()).text == "12"
+    example (tried('\d+').first_in("room 12, floor 3") else no_match()).start == 5
+    example (tried('(\w+)@(\w+)').first_in("ada@example") else no_match()).groups == ["ada", "example"]
+    example (tried('(?<key>\w+)=(?<value>\w*)').first_in("size=10") else no_match()).named.get("value") == "10"
+    example tried('\d+').first_in("no numbers") == nothing
+
+    const codes = codes_of(text)
+    const marks = self.search(codes, begin: 0, whole: false, barred: -1)
+    if marks.is_empty()
+        return nothing
+    end
+    return self.match_of(marks, codes: codes)
+end
+
+// Every part of the text that fits, from first to last. They do not overlap.
+public function all_in(self: Pattern, text: Text) returns List<Match>
+    example tried('\d+').all_in("room 12, floor 3").length() == 2
+    example tried('a*').all_in("baa").length() == 3
+
+    const codes = codes_of(text)
+    var found: List<Match> = []
+    for marks in self.every(codes)
+        found.add(self.match_of(marks, codes: codes))
+    end
+    return found
+end
+
+// The text with every part that fits replaced by `with`, which is put in as it is.
+public function replace_in(self: Pattern, text: Text, with: Text) returns Text
+    example tried('\s+').replace_in("a  b \t c", with: " ") == "a b c"
+    example tried('x*').replace_in("abc", with: "-") == "-a-b-c-"
+
+    const codes = codes_of(text)
+    const put = with.to_bytes()
+    var written: Bytes = []
+    var position = 0
+    for marks in self.every(codes)
+        add_codes(change written, codes: codes, start: position, length: marks[0] - position)
+        written.add_all(put)
+        position = marks[1]
+    end
+    add_codes(change written, codes: codes, start: position, length: codes.length() - position)
+    return written.to_text() else ""
+end
+
+// The text with every part that fits replaced by what `using` gives for it.
+public function replace_each(self: Pattern, text: Text, using: function(Match) returns Text) returns Text
+    const codes = codes_of(text)
+    var written: Bytes = []
+    var position = 0
+    for marks in self.every(codes)
+        add_codes(change written, codes: codes, start: position, length: marks[0] - position)
+        written.add_all(using(self.match_of(marks, codes: codes)).to_bytes())
+        position = marks[1]
+    end
+    add_codes(change written, codes: codes, start: position, length: codes.length() - position)
+    return written.to_text() else ""
+end
+
+// The pieces of the text between the parts that fit.
+public function split(self: Pattern, text: Text) returns List<Text>
+    example tried('\s*,\s*').split("tea , milk,sugar") == ["tea", "milk", "sugar"]
+    example tried(',').split("") == [""]
+
+    const codes = codes_of(text)
+    var pieces: List<Text> = []
+    var position = 0
+    for marks in self.every(codes)
+        pieces.add(text_of(codes, start: position, length: marks[0] - position))
+        position = marks[1]
+    end
+    pieces.add(text_of(codes, start: position, length: codes.length() - position))
+    return pieces
+end
+
+// What one group of the pattern took. The groups are counted from 1, in the order of their `(`, and
+// group 0 is the whole match. `nothing` for a group that took no part, and for a number that the
+// pattern has no group for.
+public function group(self: Match, number: Integer) returns Text?
+    example (tried('(\w+)@(\w+)').first_in("ada@example") else no_match()).group(2) == "example"
+    example (tried('(a)|(b)').first_in("b") else no_match()).group(1) == nothing
+    example (tried('(a)|(b)').first_in("b") else no_match()).group(0) == "b"
+    example (tried('(a)|(b)').first_in("b") else no_match()).group(3) == nothing
+
+    if number == 0
+        return self.text.copy()
+    else if number < 0 or number > self.groups.length()
+        return nothing
+    end
+    if const part = self.groups[number - 1]
+        return part.copy()
+    end
+    return nothing
+end
+
+// What the group with this name took. `nothing` if it took no part, and if there is no such group.
+public function group_named(self: Match, name: Text) returns Text?
+    example (tried('(?<key>\w+)=(?<value>\w*)').first_in("size=10") else no_match()).group_named("key") == "size"
+    example (tried('(?<key>\w+)=(?<value>\w*)').first_in("size=10") else no_match()).group_named("size") == nothing
+
+    if const part = self.named.get(name)
+        return part.copy()
+    end
+    return nothing
+end
+
+// A pattern, as text, that fits exactly this text: every character that means something in a pattern
+// has a `\` put before it.
+public function escaped(text: Text) returns Text
+    example escaped("1+1=2") == '1\+1=2'
+    example tried(escaped("a.b*")).matches("a.b*")
+
+    var written = ""
+    for character in text.characters()
+        if '\.^$*+?()[]{}|'.contains(character)
+            written = written + '\'
+        end
+        written = written + character
+    end
+    return written
+end
+
+// For the examples: the pattern written this way, or one that nothing fits if it cannot be read.
+function tried(written: Text) returns Pattern
+    return read(written) else Pattern(written: "", steps: [Step.one_of(ranges: []), Step.done], groups: 0, names: [], unicode: false)
+end
+
+// Compiles a literal pattern checked at compile time by the Primer checker.
+public function compile(written: Text) returns Pattern
+    return tried(written)
+end
+
+// For the examples: why a pattern cannot be read. Empty if it can.
+function refused(written: Text) returns Text
+    const made = read(written) else return error.message.copy()
+    return ""
+end
+
+// For the examples: what stands in when nothing was found.
+function no_match() returns Match
+    return Match(text: "", start: -1, groups: [], named: [:])
+end
+
+// ----- text as numbers -----
+
+// The number of each character of a text.
+function codes_of(text: Text) returns List<Integer>
+    example codes_of("aé€") == [97, 233, 8364]
+
+    var codes: List<Integer> = []
+    const data = text.bytes()
+    var position = 0
+    while position < data.length()
+        const lead = data[position]
+        var code = lead
+        var more = 0
+        if lead >= 240
+            code = lead - 240
+            more = 3
+        else if lead >= 224
+            code = lead - 224
+            more = 2
+        else if lead >= 192
+            code = lead - 192
+            more = 1
+        end
+        for extra in range(1, to: more)
+            code = code * 64 + data[position + extra] - 128
+        end
+        codes.add(code)
+        position = position + more + 1
+    end
+    return codes
+end
+
+function code_of(character: Text) returns Integer
+    example code_of("a") == 97
+
+    return codes_of(character).first() else 0
+end
+
+// Adds one character, given by its number, as the bytes of UTF-8.
+function add_code(change data: Bytes, code: Integer)
+    if code < 0x80
+        data.add(code.to_byte() else 0)
+    else if code < 0x800
+        data.add((0xC0 + code.shifted_right(6)).to_byte() else 0)
+        data.add((0x80 + code.bit_and(0x3F)).to_byte() else 0)
+    else if code < 0x10000
+        data.add((0xE0 + code.shifted_right(12)).to_byte() else 0)
+        data.add((0x80 + code.shifted_right(6).bit_and(0x3F)).to_byte() else 0)
+        data.add((0x80 + code.bit_and(0x3F)).to_byte() else 0)
+    else
+        data.add((0xF0 + code.shifted_right(18)).to_byte() else 0)
+        data.add((0x80 + code.shifted_right(12).bit_and(0x3F)).to_byte() else 0)
+        data.add((0x80 + code.shifted_right(6).bit_and(0x3F)).to_byte() else 0)
+        data.add((0x80 + code.bit_and(0x3F)).to_byte() else 0)
+    end
+end
+
+function add_codes(change data: Bytes, codes: List<Integer>, start: Integer, length: Integer)
+    var position = start
+    while position < start + length
+        add_code(change data, code: codes[position])
+        position = position + 1
+    end
+end
+
+function text_of(codes: List<Integer>, start: Integer, length: Integer) returns Text
+    example text_of([97, 233, 8364], start: 1, length: 2) == "é€"
+
+    var data: Bytes = []
+    add_codes(change data, codes: codes, start: start, length: length)
+    return data.to_text() else ""
+end
+
+// ----- sets of characters, as ranges -----
+
+function digits() returns List<Integer>
+    return [48, 57]
+end
+
+// The characters of a word: letters, digits and `_`.
+function word_characters() returns List<Integer>
+    return [48, 57, 65, 90, 95, 95, 97, 122]
+end
+
+// A space, a tab, and the characters that end a line or a page.
+function spaces() returns List<Integer>
+    return [9, 13, 32, 32]
+end
+
+function unicode_letters() returns List<Integer>
+    return [65, 90, 97, 122, 0xAA, 0xAA, 0xB5, 0xB5, 0xBA, 0xBA, 0xC0, 0xD6, 0xD8, 0xF6, 0xF8, 0x2C1,
+        0x370, 0x374, 0x376, 0x37D, 0x386, 0x386, 0x388, 0x3FF,
+        0x400, 0x481, 0x48A, 0x52F, 0x531, 0x556, 0x561, 0x587, 0x5D0, 0x5EA,
+        0x620, 0x64A, 0x66E, 0x66F, 0x671, 0x6D3, 0x6D5, 0x6D5, 0x6EE, 0x6EF, 0x6FA, 0x6FC,
+        0x904, 0x939, 0x958, 0x961, 0x971, 0x980, 0xE01, 0xE30, 0xE81, 0xEB0,
+        0x1000, 0x102A, 0x10A0, 0x10C5, 0x1100, 0x115E, 0x1161, 0x11FF,
+        0x1E00, 0x1FFF, 0x3041, 0x3096, 0x30A1, 0x30FA, 0x3105, 0x312F, 0x3131, 0x318E,
+        0x3400, 0x4DBF, 0x4E00, 0x9FFF, 0xAC00, 0xD7A3, 0xF900, 0xFAFF,
+        0xFF21, 0xFF3A, 0xFF41, 0xFF5A, 0xFF66, 0xFF9F, 0xFFA1, 0xFFDC]
+end
+
+function unicode_upper() returns List<Integer>
+    return [65, 90, 0xC0, 0xD6, 0xD8, 0xDE, 0x0391, 0x03A1, 0x03A3, 0x03AB, 0x0410, 0x042F]
+end
+
+function unicode_lower() returns List<Integer>
+    return [97, 122, 0xDF, 0xF6, 0xF8, 0xFF, 0x03B1, 0x03C9, 0x0430, 0x044F]
+end
+
+function unicode_digits() returns List<Integer>
+    return [48, 57, 0x0660, 0x0669, 0x0966, 0x096F, 0xFF10, 0xFF19]
+end
+
+function unicode_spaces() returns List<Integer>
+    return [9, 13, 32, 32, 0xA0, 0xA0, 0x1680, 0x1680, 0x2000, 0x200A, 0x2028, 0x2029, 0x202F, 0x202F, 0x205F, 0x205F, 0x3000, 0x3000]
+end
+
+function unicode_word_characters() returns List<Integer>
+    var all = unicode_letters()
+    all.add_all(unicode_digits())
+    all.add(95)
+    all.add(95)
+    return tidy(all)
+end
+
+// Parses `{NAME}` after `\p` or `\P` and returns the character ranges.
+function read_property(change reader: Reader, negated: Boolean) returns List<Integer> fails PatternError
+    const begins = reader.position - 1
+    reader.position = reader.position + 1  // skip `p` or `P`
+    if here(reader) != "\{"
+        fail problem(begins, what: "after `\\p` or `\\P` comes a property name in braces, such as `\\p\{L\}`")
+    end
+    reader.position = reader.position + 1
+    var name = ""
+    while not here(reader).is_empty() and here(reader) != "\}"
+        name = name + here(reader)
+        reader.position = reader.position + 1
+    end
+    if here(reader) != "\}" or name.is_empty()
+        fail problem(begins, what: "this `\\p\{...\}` property is never closed")
+    end
+    reader.position = reader.position + 1
+    var ranges: List<Integer> = []
+    if name == "L" or name == "Letter"
+        ranges = unicode_letters()
+    else if name == "Lu" or name == "Upper"
+        ranges = unicode_upper()
+    else if name == "Ll" or name == "Lower"
+        ranges = unicode_lower()
+    else if name == "N" or name == "Digit"
+        ranges = unicode_digits()
+    else if name == "Z" or name == "Space"
+        ranges = unicode_spaces()
+    else if name == "W" or name == "Word"
+        ranges = unicode_letters()
+        for n in unicode_digits()
+            ranges.add(n)
+        end
+        ranges.add(95)
+        ranges.add(95)
+    else if name == "ASCII"
+        ranges = [0, 127]
+    else
+        fail problem(begins, what: "unknown character property `{name}`: use L, Lu, Ll, N, Z, W, or ASCII")
+    end
+    const clean = tidy(ranges)
+    if negated
+        return all_but(clean)
+    end
+    return clean
+end
+
+function in_ranges(ranges: List<Integer>, code: Integer) returns Boolean
+    example in_ranges([48, 57, 97, 122], code: 100)
+    example not in_ranges([48, 57, 97, 122], code: 58)
+
+    var number = 0
+    while number < ranges.length()
+        if code < ranges[number]
+            return false
+        else if code <= ranges[number + 1]
+            return true
+        end
+        number = number + 2
+    end
+    return false
+end
+
+// The same set of characters, with its ranges in order and none of them touching.
+function tidy(ranges: List<Integer>) returns List<Integer>
+    example tidy([97, 99, 48, 57, 98, 104]) == [48, 57, 97, 104]
+    example tidy([98, 98, 97, 97]) == [97, 98]
+
+    // Each range is packed into one number, first character before last, so that sorting the numbers
+    // sorts the ranges.
+    var packed: List<Integer> = []
+    var number = 0
+    while number < ranges.length()
+        packed.add(ranges[number].shifted_left(21) + ranges[number + 1])
+        number = number + 2
+    end
+    var tidied: List<Integer> = []
+    for pair in packed.sort()
+        const low = pair.shifted_right(21)
+        const high = pair.bit_and(0x1FFFFF)
+        const last = tidied.length() - 1
+        if last < 0 or low > tidied[last] + 1
+            tidied.add(low)
+            tidied.add(high)
+        else if high > tidied[last]
+            tidied[last] = high
+        end
+    end
+    return tidied
+end
+
+// Every character that is not in these ranges, which are tidy.
+function all_but(ranges: List<Integer>) returns List<Integer>
+    example all_but([48, 57]) == [0, 47, 58, 0x10FFFF]
+    example all_but([0, 0x10FFFF]) == []
+
+    var others: List<Integer> = []
+    var low = 0
+    var number = 0
+    while number < ranges.length()
+        if ranges[number] > low
+            others.add(low)
+            others.add(ranges[number] - 1)
+        end
+        low = ranges[number + 1] + 1
+        number = number + 2
+    end
+    if low <= last_character()
+        others.add(low)
+        others.add(last_character())
+    end
+    return others
+end
+
+// Adds paired case range `[upper_low..upper_high] <-> [lower_low..lower_high]` to `all` where `[low..high]` overlaps it.
+function add_case_pair(change all: List<Integer>, low: Integer, high: Integer, upper_low: Integer, upper_high: Integer, lower_low: Integer, lower_high: Integer)
+    const diff = lower_low - upper_low
+    if low <= lower_high and high >= lower_low
+        all.add(larger(low, than: lower_low) - diff)
+        all.add(smaller(high, than: lower_high) - diff)
+    end
+    if low <= upper_high and high >= upper_low
+        all.add(larger(low, than: upper_low) + diff)
+        all.add(smaller(high, than: upper_high) + diff)
+    end
+end
+
+// The ranges, and with them the capital of every small letter in them and the small letter of every
+// capital. With `unicode: true` (`(?ui)`), includes Latin-1 Supplement, Greek, and Cyrillic case pairs.
+function both_cases(ranges: List<Integer>, unicode: Boolean) returns List<Integer>
+    example tidy(both_cases([97, 99], unicode: false)) == [65, 67, 97, 99]
+
+    var all = ranges.copy()
+    var number = 0
+    while number < ranges.length()
+        const low = ranges[number]
+        const high = ranges[number + 1]
+        add_case_pair(change all, low: low, high: high, upper_low: 65, upper_high: 90, lower_low: 97, lower_high: 122)
+        if unicode
+            add_case_pair(change all, low: low, high: high, upper_low: 0xC0, upper_high: 0xD6, lower_low: 0xE0, lower_high: 0xF6)
+            add_case_pair(change all, low: low, high: high, upper_low: 0xD8, upper_high: 0xDE, lower_low: 0xF8, lower_high: 0xFE)
+            add_case_pair(change all, low: low, high: high, upper_low: 0x0391, upper_high: 0x03A1, lower_low: 0x03B1, lower_high: 0x03C1)
+            add_case_pair(change all, low: low, high: high, upper_low: 0x03A3, upper_high: 0x03AB, lower_low: 0x03C3, lower_high: 0x03CB)
+            add_case_pair(change all, low: low, high: high, upper_low: 0x0410, upper_high: 0x042F, lower_low: 0x0430, lower_high: 0x044F)
+            add_case_pair(change all, low: low, high: high, upper_low: 0x0401, upper_high: 0x0401, lower_low: 0x0451, lower_high: 0x0451)
+        end
+        number = number + 2
+    end
+    return all
+end
+
+function larger(number: Integer, than: Integer) returns Integer
+    if number > than
+        return number
+    end
+    return than
+end
+
+function smaller(number: Integer, than: Integer) returns Integer
+    if number < than
+        return number
+    end
+    return than
+end
+
+// ----- reading a pattern -----
+
+// Where the reading of a pattern has got to.
+record Reader
+    characters: List<Text>
+    position: Integer
+    groups: Integer
+    names: List<Text>
+    any_case: Boolean      // (?i): a letter fits its capital and its small form
+    by_lines: Boolean      // (?m): `^` and `$` fit at the start and end of every line
+    across_lines: Boolean  // (?s): `.` fits a line end too
+    unicode: Boolean       // (?u): Unicode letters, digits, spaces, and case folding
+end
+
+// Reads a pattern. What can be written in one:
+//
+//     a  é  \.          a character; `\` before one that would mean something else
+//     .                 any character but a line end
+//     \d  \w  \s        a digit, a character of a word (letter, digit or _), a space of any kind
+//     \D  \W  \S        any character that is not one
+//     [abc]  [a-z]      one of these characters; [^abc] any character but these
+//     \n \t \r \f \v \0 \x41 \u00E9 \U0001F600      a character by its name or number
+//     ab  a|b           one after the other; one or the other
+//     a*  a+  a?        any number of times; at least once; once or not at all
+//     a{3} a{2,} a{2,5} this many times
+//     a*? a+? a??       the same, taking as few as it can
+//     (ab)              a group, remembered in the match; (?:ab) one that is not remembered;
+//                       (?<name>ab) one with a name
+//     ^  $              the start and the end of the text
+//     \b  \B            the edge of a word, and anywhere that is not one
+//     (?i) (?m) (?s)    at the very start: capitals and small letters are the same; `^` and `$` fit at
+//                       every line; `.` fits a line end too
+public function read(written: Text) returns Pattern fails PatternError
+    example refused('a(b') == "character 2 of the pattern: this `(` is never closed"
+    example refused('a{2,1}') == "character 2 of the pattern: the larger count comes second, as in `\{2,5\}`"
+    example refused('(a)\1') == "character 4 of the pattern: referring back to a group, as `\\1` does elsewhere, is not part of these patterns, which are made to take no longer than the text is long"
+    example refused('a(b)') == ""
+
+    var reader = Reader(characters: written.characters(), position: 0, groups: 0, names: [], any_case: false, by_lines: false, across_lines: false, unicode: false)
+    try read_options(change reader)
+    const inner = try read_choice(change reader, depth: 0)
+    if reader.position < reader.characters.length()
+        fail problem(reader.position, what: "this `)` has no `(` before it")
+    end
+    var steps: List<Step> = [Step.mark(slot: 0)]
+    add_steps(change steps, more: inner)
+    steps.add(Step.mark(slot: 1))
+    steps.add(Step.done)
+    return Pattern(written: written.copy(), steps: move steps, groups: reader.groups, names: move reader.names, unicode: reader.unicode)
+end
+
+function problem(position: Integer, what: Text) returns PatternError
+    return PatternError(message: "character {position + 1} of the pattern: {what}")
+end
+
+// The character at the reader's place, or an empty text at the end of the pattern.
+function here(reader: Reader) returns Text
+    return reader.characters.at(reader.position) else ""
+end
+
+function add_steps(change steps: List<Step>, more: List<Step>)
+    for step in more
+        steps.add(step.copy())
+    end
+end
+
+// `(?i)` and the like, at the very start of the pattern.
+function read_options(change reader: Reader) fails PatternError
+    const second = reader.characters.at(1) else ""
+    const third = reader.characters.at(2) else ""
+    if here(reader) != "(" or second != "?" or not "imsu".contains(third) or third.is_empty()
+        return
+    end
+    reader.position = 2
+    while here(reader) != ")"
+        const option = here(reader)
+        if option == "i"
+            reader.any_case = true
+        else if option == "m"
+            reader.by_lines = true
+        else if option == "s"
+            reader.across_lines = true
+        else if option == "u"
+            reader.unicode = true
+        else
+            fail problem(reader.position, what: "the options are `i`, `m`, `s` and `u`, as in `(?im)`")
+        end
+        reader.position = reader.position + 1
+    end
+    reader.position = reader.position + 1
+end
+
+// A choice between runs of pieces, as in `cat|dog`. It stops at a `)` or at the end of the pattern.
+function read_choice(change reader: Reader, depth: Integer) returns List<Step> fails PatternError
+    var options: List<List<Step>> = []
+    var run: List<Step> = []
+    var open = true
+    while open
+        const character = here(reader)
+        if character.is_empty() or character == ")"
+            open = false
+        else if character == "|"
+            reader.position = reader.position + 1
+            options.add(move run)
+            run = []
+        else
+            const begins = reader.position
+            const piece = try read_repeated(change reader, depth: depth)
+            if run.length() + piece.length() > largest()
+                fail problem(begins, what: "the pattern is too large: it comes to more than {largest()} steps")
+            end
+            add_steps(change run, more: piece)
+        end
+    end
+    // Put together from the last one back: each option is tried before the ones after it.
+    var steps = move run
+    var number = options.length() - 1
+    while number >= 0
+        const option = options[number]
+        var longer: List<Step> = [Step.either(first: 1, second: option.length() + 2)]
+        add_steps(change longer, more: option)
+        longer.add(Step.go_to(by: steps.length() + 1))
+        add_steps(change longer, more: steps)
+        steps = move longer
+        number = number - 1
+    end
+    if steps.length() > largest()
+        fail problem(reader.position - 1, what: "the pattern is too large: it comes to more than {largest()} steps")
+    end
+    return steps
+end
+
+// How many times a piece is to be there. `most` is -1 when there is no limit.
+record Count
+    least: Integer
+    most: Integer
+end
+
+// One piece, and the `*`, `+`, `?` or `{...}` after it, if there is one.
+function read_repeated(change reader: Reader, depth: Integer) returns List<Step> fails PatternError
+    const begins = reader.position
+    const piece = try read_one(change reader, depth: depth)
+    const sign = here(reader)
+    var count = Count(least: 1, most: 1)
+    if sign == "*"
+        count = Count(least: 0, most: -1)
+        reader.position = reader.position + 1
+    else if sign == "+"
+        count = Count(least: 1, most: -1)
+        reader.position = reader.position + 1
+    else if sign == "?"
+        count = Count(least: 0, most: 1)
+        reader.position = reader.position + 1
+    else if sign == '{'
+        count = try read_count(change reader)
+    else
+        return piece
+    end
+    if says_where(piece) and reader.characters[begins] != "("
+        fail problem(begins, what: "this says where, not what, so it cannot be repeated")
+    end
+    var eager = true
+    if here(reader) == "?"
+        eager = false
+        reader.position = reader.position + 1
+    end
+    const after = here(reader)
+    if after == "*" or after == "+" or after == "?" or after == '{'
+        fail problem(reader.position, what: "this comes straight after another count. Put brackets round what is repeated, as in `(a+)*`")
+    end
+    var copies = count.least
+    if count.most > copies
+        copies = count.most
+    end
+    if piece.length() * copies > largest()
+        fail problem(begins, what: "the pattern is too large: it comes to more than {largest()} steps")
+    end
+    return repeated(piece, count: count, eager: eager)
+end
+
+// True for a piece that is only `^`, `$`, `\b` and the like.
+function says_where(piece: List<Step>) returns Boolean
+    if piece.length() != 1
+        return false
+    end
+    match piece[0]
+        case character(code)
+            return false
+        case one_of(ranges)
+            return false
+        else
+            return true
+    end
+end
+
+// A count in curly brackets: `{3}`, `{2,}` or `{2,5}`.
+function read_count(change reader: Reader) returns Count fails PatternError
+    const begins = reader.position
+    reader.position = reader.position + 1
+    const least = read_number(change reader)
+    var most = least
+    if here(reader) == ","
+        reader.position = reader.position + 1
+        most = read_number(change reader)
+        if most == -2 and here(reader) == '}'
+            most = -1
+        end
+    end
+    if least == -2 or most == -2 or here(reader) != '}'
+        fail problem(begins, what: "after this `\{` comes a count, as in `\{3\}`, `\{2,\}` or `\{2,5\}`. A `\{` to be found in the text is written `\\\{`")
+    end
+    reader.position = reader.position + 1
+    if least > 1000 or most > 1000
+        fail problem(begins, what: "a count can be at most 1000")
+    end
+    if most != -1 and most < least
+        fail problem(begins, what: "the larger count comes second, as in `\{2,5\}`")
+    end
+    return Count(least: least, most: most)
+end
+
+// A whole number at the reader's place. -2 if there is none; 1001 for any that is larger than that.
+function read_number(change reader: Reader) returns Integer
+    var number = -2
+    var value = digit_value(here(reader), base: 10)
+    while value >= 0
+        if number < 0
+            number = 0
+        end
+        if number <= 1000
+            number = number * 10 + value
+        end
+        reader.position = reader.position + 1
+        value = digit_value(here(reader), base: 10)
+    end
+    return number
+end
+
+// What a digit is worth in base 10 or 16. -1 if the character is not such a digit.
+function digit_value(character: Text, base: Integer) returns Integer
+    example digit_value("7", base: 10) == 7
+    example digit_value("f", base: 16) == 15
+    example digit_value("f", base: 10) == -1
+
+    const code = code_of(character)
+    if code >= 48 and code <= 57
+        return code - 48
+    else if base == 16 and code >= 97 and code <= 102
+        return code - 87
+    else if base == 16 and code >= 65 and code <= 70
+        return code - 55
+    end
+    return -1
+end
+
+// The steps for a piece that is there a number of times.
+function repeated(piece: List<Step>, count: Count, eager: Boolean) returns List<Step>
+    const size = piece.length()
+    var steps: List<Step> = []
+    for turn in range(1, to: count.least)
+        add_steps(change steps, more: piece)
+    end
+    if count.most < 0 and count.least == 0
+        // Any number of times: once or more, or not at all.
+        steps.add(choice(1, leave: size + 2, eager: eager))
+        add_steps(change steps, more: piece)
+        steps.add(choice(0 - size, leave: 1, eager: eager))
+    else if count.most < 0
+        // The last copy can be gone through again.
+        steps.add(choice(0 - size, leave: 1, eager: eager))
+    else
+        // Each copy after the ones that must be there can be left out, with all that follow it.
+        const extra = count.most - count.least
+        for turn in range(1, to: extra)
+            steps.add(choice(1, leave: (extra - turn + 1) * (size + 1), eager: eager))
+            add_steps(change steps, more: piece)
+        end
+    end
+    return steps
+end
+
+// A step that goes on from two places. An eager one prefers `on`, which takes more of the text, to `leave`.
+function choice(on: Integer, leave: Integer, eager: Boolean) returns Step
+    if eager
+        return Step.either(first: on, second: leave)
+    end
+    return Step.either(first: leave, second: on)
+end
+
+// One piece: a character, a set, a group, or a sign that says where.
+function read_one(change reader: Reader, depth: Integer) returns List<Step> fails PatternError
+    const begins = reader.position
+    const character = here(reader)
+    reader.position = reader.position + 1
+    if character == "("
+        return try read_group(change reader, depth: depth)
+    else if character == "["
+        return [Step.one_of(ranges: try read_set(change reader))]
+    else if character == "."
+        if reader.across_lines
+            return [Step.one_of(ranges: [0, last_character()])]
+        end
+        return [Step.one_of(ranges: all_but([10, 10]))]
+    else if character == "^"
+        if reader.by_lines
+            return [Step.line_start]
+        end
+        return [Step.text_start]
+    else if character == "$"
+        if reader.by_lines
+            return [Step.line_end]
+        end
+        return [Step.text_end]
+    else if character == '\'
+        return try read_escape(change reader)
+    else if character == "*" or character == "+" or character == "?"
+        fail problem(begins, what: "there is nothing before this `{character}` for it to repeat. One to be found in the text is written `\\{character}`")
+    else if character == '{'
+        fail problem(begins, what: "there is nothing before this `\{` for it to repeat. One to be found in the text is written `\\\{`")
+    end
+    return [one_character(reader, code: code_of(character))]
+end
+
+// The step for one character of the text.
+function one_character(reader: Reader, code: Integer) returns Step
+    if reader.any_case
+        const folded = tidy(both_cases([code, code], unicode: reader.unicode))
+        if folded.length() > 2 or folded[0] != code or folded[1] != code
+            return Step.one_of(ranges: move folded)
+        end
+    end
+    return Step.character(code: code)
+end
+
+// The step for a set of characters.
+function one_of_set(reader: Reader, ranges: List<Integer>) returns Step
+    if reader.any_case
+        return Step.one_of(ranges: tidy(both_cases(ranges, unicode: reader.unicode)))
+    end
+    return Step.one_of(ranges: ranges.copy())
+end
+
+// A group. The reader is just past its `(`.
+function read_group(change reader: Reader, depth: Integer) returns List<Step> fails PatternError
+    const begins = reader.position - 1
+    if depth >= deepest()
+        fail problem(begins, what: "groups are more than {deepest()} deep")
+    end
+    var number = 0  // 0 for a group that is not remembered
+    if here(reader) != "?"
+        reader.groups = reader.groups + 1
+        reader.names.add("")
+        number = reader.groups
+    else
+        reader.position = reader.position + 1
+        var sign = here(reader)
+        if sign == "P"  // `(?P<name>` is another way to write `(?<name>`
+            reader.position = reader.position + 1
+            sign = here(reader)
+            if sign != "<"
+                fail problem(begins, what: "after `(?P` comes a name, as in `(?P<year>\\d+)`")
+            end
+        end
+        const next = reader.characters.at(reader.position + 1) else ""
+        if sign == ":"
+            reader.position = reader.position + 1
+        else if sign == "=" or sign == "!" or (sign == "<" and (next == "=" or next == "!"))
+            fail problem(begins, what: "looking ahead or behind is not part of these patterns, which are made to take no longer than the text is long")
+        else if sign == "<"
+            reader.position = reader.position + 1
+            const name = try read_name(change reader)
+            reader.groups = reader.groups + 1
+            reader.names.add(move name)
+            number = reader.groups
+        else if sign == "i" or sign == "m" or sign == "s"
+            fail problem(begins, what: "options such as `(?i)` are written once, at the very start of the pattern")
+        else
+            fail problem(begins, what: "after `(?` comes `:` for a group that is not remembered, or `<name>` for one with a name")
+        end
+    end
+    const inner = try read_choice(change reader, depth: depth + 1)
+    if here(reader) != ")"
+        fail problem(begins, what: "this `(` is never closed")
+    end
+    reader.position = reader.position + 1
+    if number == 0
+        return inner
+    end
+    var steps: List<Step> = [Step.mark(slot: number * 2)]
+    add_steps(change steps, more: inner)
+    steps.add(Step.mark(slot: number * 2 + 1))
+    return steps
+end
+
+// The name of a group, up to its `>`. The reader is just past the `<`.
+function read_name(change reader: Reader) returns Text fails PatternError
+    const begins = reader.position
+    var name = ""
+    while here(reader) != ">"
+        const character = here(reader)
+        const code = code_of(character)
+        if character.is_empty() or not in_ranges(word_characters(), code: code) or (name.is_empty() and in_ranges(digits(), code: code))
+            fail problem(begins, what: "the name of a group is made of letters, digits and `_`, does not begin with a digit, and ends with `>`")
+        end
+        name = name + character
+        reader.position = reader.position + 1
+    end
+    if name.is_empty()
+        fail problem(begins, what: "the name of a group is made of letters, digits and `_`, does not begin with a digit, and ends with `>`")
+    end
+    if reader.names.contains(name)
+        fail problem(begins, what: "there is already a group named `{name}`")
+    end
+    reader.position = reader.position + 1
+    return name
+end
+
+// What follows a `\` outside a set. The reader is just past the `\`.
+function read_escape(change reader: Reader) returns List<Step> fails PatternError
+    const character = here(reader)
+    if character == "b"
+        reader.position = reader.position + 1
+        return [Step.word_edge]
+    else if character == "B"
+        reader.position = reader.position + 1
+        return [Step.no_word_edge]
+    else if character == "A"
+        reader.position = reader.position + 1
+        return [Step.text_start]
+    else if character == "z"
+        reader.position = reader.position + 1
+        return [Step.text_end]
+    else if character == "p" or character == "P"
+        const ranges = try read_property(change reader, negated: character == "P")
+        return [one_of_set(reader, ranges: ranges)]
+    end
+    const kind = kind_of(character, unicode: reader.unicode)
+    if not kind.is_empty()
+        reader.position = reader.position + 1
+        return [Step.one_of(ranges: move kind)]
+    end
+    const code = try read_code(change reader)
+    return [one_character(reader, code: code)]
+end
+
+// The set that `\d`, `\w`, `\s` and their capitals stand for. Empty for any other letter.
+function kind_of(letter: Text, unicode: Boolean) returns List<Integer>
+    if letter == "d"
+        if unicode
+            return unicode_digits()
+        end
+        return digits()
+    else if letter == "D"
+        if unicode
+            return all_but(unicode_digits())
+        end
+        return all_but(digits())
+    else if letter == "w"
+        if unicode
+            return unicode_word_characters()
+        end
+        return word_characters()
+    else if letter == "W"
+        if unicode
+            return all_but(unicode_word_characters())
+        end
+        return all_but(word_characters())
+    else if letter == "s"
+        if unicode
+            return unicode_spaces()
+        end
+        return spaces()
+    else if letter == "S"
+        if unicode
+            return all_but(unicode_spaces())
+        end
+        return all_but(spaces())
+    end
+    return []
+end
+
+// The one character that a `\` and what follows it stand for. The reader is just past the `\`.
+function read_code(change reader: Reader) returns Integer fails PatternError
+    const begins = reader.position - 1
+    const character = here(reader)
+    if character.is_empty()
+        fail problem(begins, what: "this `\\` is at the end of the pattern, with nothing after it")
+    end
+    reader.position = reader.position + 1
+    if character == "n"
+        return 10
+    else if character == "t"
+        return 9
+    else if character == "r"
+        return 13
+    else if character == "f"
+        return 12
+    else if character == "v"
+        return 11
+    else if character == "0"
+        return 0
+    else if character == "x"
+        return try read_hex(change reader, width: 2)
+    else if character == "u"
+        return try read_hex(change reader, width: 4)
+    else if character == "U"
+        return try read_hex(change reader, width: 8)
+    end
+    const code = code_of(character)
+    if in_ranges(digits(), code: code)
+        fail problem(begins, what: "referring back to a group, as `\\{character}` does elsewhere, is not part of these patterns, which are made to take no longer than the text is long")
+    else if in_ranges(word_characters(), code: code) and character != "_"
+        fail problem(begins, what: "`\\{character}` does not stand for anything")
+    end
+    return code
+end
+
+// The number written with this many digits of base 16. The reader is just past the `x` or `u`.
+function read_hex(change reader: Reader, width: Integer) returns Integer fails PatternError
+    const begins = reader.position - 2
+    var number = 0
+    for digit in range(1, to: width)
+        const value = digit_value(here(reader), base: 16)
+        if value < 0
+            fail problem(begins, what: "`\\{reader.characters[begins + 1]}` is followed by {width} digits of base 16, as in `{sample(width)}`")
+        end
+        number = number * 16 + value
+        reader.position = reader.position + 1
+    end
+    if number > last_character()
+        fail problem(begins, what: "there is no character with a number this large")
+    end
+    return number
+end
+
+function sample(width: Integer) returns Text
+    if width == 2
+        return '\x41'
+    else if width == 4
+        return '\u00E9'
+    end
+    return '\U0001F600'
+end
+
+// A set of characters in square brackets, as tidy ranges. The reader is just past the `[`.
+function read_set(change reader: Reader) returns List<Integer> fails PatternError
+    const begins = reader.position - 1
+    var others = false
+    if here(reader) == "^"
+        others = true
+        reader.position = reader.position + 1
+    end
+    var ranges: List<Integer> = []
+    while here(reader) != "]"
+        if here(reader).is_empty()
+            fail problem(begins, what: "this `[` is never closed")
+        end
+        const first = try read_member(change reader, ranges: change ranges)
+        if first < 0
+            continue  // `\d` and the like: a set of its own, already added
+        end
+        var last = first
+        const next = reader.characters.at(reader.position + 1) else ""
+        if here(reader) == "-" and next != "]" and not next.is_empty()
+            const dash = reader.position
+            reader.position = reader.position + 1
+            last = try read_member(change reader, ranges: change ranges)
+            if last < 0
+                fail problem(dash, what: "a range ends with one character, as in `a-z`. A `-` to be found in the text is written first, last, or as `\\-`")
+            else if last < first
+                fail problem(dash, what: "this range is the wrong way round: the earlier character comes first, as in `a-z`")
+            end
+        end
+        ranges.add(first)
+        ranges.add(last)
+    end
+    reader.position = reader.position + 1
+    if ranges.is_empty()
+        fail problem(begins, what: "there is nothing between this `[` and its `]`. A `]` to be found in the text is written `\\]`")
+    end
+    if reader.any_case
+        ranges = both_cases(ranges, unicode: reader.unicode)
+    end
+    ranges = tidy(ranges)
+    if others
+        return all_but(ranges)
+    end
+    return ranges
+end
+
+// One member of a set: the number of a character, or -1 after adding what `\d` and the like stand for.
+function read_member(change reader: Reader, change ranges: List<Integer>) returns Integer fails PatternError
+    const character = here(reader)
+    reader.position = reader.position + 1
+    if character != '\'
+        return code_of(character)
+    end
+    const kind = kind_of(here(reader), unicode: reader.unicode)
+    if not kind.is_empty()
+        reader.position = reader.position + 1
+        for number in kind
+            ranges.add(number)
+        end
+        return -1
+    end
+    if here(reader) == "p" or here(reader) == "P"
+        const prop = try read_property(change reader, negated: here(reader) == "P")
+        for number in prop
+            ranges.add(number)
+        end
+        return -1
+    end
+    if here(reader) == "b" or here(reader) == "B" or here(reader) == "A" or here(reader) == "z"
+        fail problem(reader.position - 1, what: "`\\{here(reader)}` says where, and a set says what character")
+    end
+    return try read_code(change reader)
+end
+
+// ----- looking for a pattern -----
+//
+// Every way the pattern could fit is followed at once, one character of the text at a time. A way that
+// is being followed is a "thread": the step it has reached, and the marks it has made so far. There
+// are never more threads than the pattern has steps, which is why no text can make this slow.
+
+// The threads that are waiting for the next character, the most preferred first.
+record Threads
+    steps: List<Integer>  // the step each one is at
+    marks: List<Integer>  // which set of marks each one has: a place in `Search.marks`
+end
+
+record Search
+    seen: List<Integer>           // for each step, the position in the text at which it was last reached
+    marks: List<List<Integer>>    // every set of marks made so far: where the match and each group begin and end
+    waiting: List<Integer>        // for `follow`: the steps it has still to look at; the last is looked at first
+    waiting_marks: List<Integer>  // and which set of marks goes with each
+end
+
+// Looks for the pattern from `begin` on. Gives the marks of the match that is preferred: the one that
+// begins earliest, and of those the one the pattern's own order prefers. Empty if nothing fits.
+// With `whole`, the match must begin at `begin` and reach the end of the text. A match that is empty
+// and at `barred` does not count.
+function search(self: Pattern, codes: List<Integer>, begin: Integer, whole: Boolean, barred: Integer) returns List<Integer>
+    const length = codes.length()
+    var blank: List<Integer> = []
+    for slot in range(1, to: self.groups * 2 + 2)
+        blank.add(-1)
+    end
+    var state = Search(seen: [], marks: [move blank], waiting: [], waiting_marks: [])
+    for step in self.steps
+        state.seen.add(-1)
+    end
+    var current = Threads(steps: [], marks: [])
+    var found: List<Integer> = []
+    var position = begin
+    while position <= length
+        if found.is_empty() and (position == begin or not whole)
+            // A match may begin here too. It is preferred less than any that began earlier.
+            self.follow(codes, state: change state, threads: change current, step: 0, marks: 0, position: position)
+        end
+        if current.steps.is_empty() and (whole or not found.is_empty())
+            break
+        end
+        var next = Threads(steps: [], marks: [])
+        const code = codes.at(position) else -1
+        var number = 0
+        while number < current.steps.length()
+            const at = current.steps[number]
+            const marks = current.marks[number]
+            number = number + 1
+            match self.steps[at]
+                case character(wanted)
+                    if code == wanted
+                        self.follow(codes, state: change state, threads: change next, step: at + 1, marks: marks, position: position + 1)
+                    end
+                case one_of(ranges)
+                    if code >= 0 and in_ranges(ranges, code: code)
+                        self.follow(codes, state: change state, threads: change next, step: at + 1, marks: marks, position: position + 1)
+                    end
+                case done
+                    const fits = not (whole and position < length) and not (position == barred and state.marks[marks][0] == position)
+                    if fits
+                        found = state.marks[marks].copy()
+                        break  // the threads after this one are preferred less
+                    end
+                else
+                    // No other step waits for a character.
+            end
+        end
+        current = move next
+        position = position + 1
+        if state.marks.length() > 4 * self.steps.length() + 16
+            keep_marks(change state, threads: change current)
+        end
+    end
+    return found
+end
+
+// Adds to `threads` every step that waits for a character, or is `done`, and can be reached from
+// `step` without taking a character from the text. The most preferred are added first.
+function follow(self: Pattern, codes: List<Integer>, change state: Search, change threads: Threads, step: Integer, marks: Integer, position: Integer)
+    state.waiting.add(step)
+    state.waiting_marks.add(marks)
+    while not state.waiting.is_empty()
+        const last = state.waiting.length() - 1
+        const at = state.waiting[last]
+        const held = state.waiting_marks[last]
+        state.waiting.remove_at(last)
+        state.waiting_marks.remove_at(last)
+        if state.seen[at] == position
+            continue  // a thread that is preferred more has been here already
+        end
+        state.seen[at] = position
+        var on = false  // whether to go on to the step after this one
+        match self.steps[at]
+            case either(first, second)
+                state.waiting.add(at + second)
+                state.waiting_marks.add(held)
+                state.waiting.add(at + first)
+                state.waiting_marks.add(held)
+            case go_to(by)
+                state.waiting.add(at + by)
+                state.waiting_marks.add(held)
+            case mark(slot)
+                var fresh = state.marks[held].copy()
+                fresh[slot] = position
+                state.marks.add(move fresh)
+                state.waiting.add(at + 1)
+                state.waiting_marks.add(state.marks.length() - 1)
+            case text_start
+                on = position == 0
+            case text_end
+                on = position == codes.length()
+            case line_start
+                on = position == 0 or codes[position - 1] == 10
+            case line_end
+                on = position == codes.length() or codes[position] == 10
+            case word_edge
+                on = in_word(codes, at: position - 1, unicode: self.unicode) != in_word(codes, at: position, unicode: self.unicode)
+            case no_word_edge
+                on = in_word(codes, at: position - 1, unicode: self.unicode) == in_word(codes, at: position, unicode: self.unicode)
+            else
+                threads.steps.add(at)
+                threads.marks.add(held)
+        end
+        if on
+            state.waiting.add(at + 1)
+            state.waiting_marks.add(held)
+        end
+    end
+end
+
+function in_word(codes: List<Integer>, at: Integer, unicode: Boolean) returns Boolean
+    if at < 0 or at >= codes.length()
+        return false
+    end
+    if unicode
+        return in_ranges(unicode_word_characters(), code: codes[at])
+    end
+    return in_ranges(word_characters(), code: codes[at])
+end
+
+// Throws away the sets of marks that no thread has any more, so that they do not pile up over a long text.
+function keep_marks(change state: Search, change threads: Threads)
+    var kept: List<List<Integer>> = [state.marks[0].copy()]  // the first set is the blank one that every match begins with
+    var places: List<Integer> = []
+    for held in threads.marks
+        if held == 0
+            places.add(0)
+        else
+            kept.add(state.marks[held].copy())
+            places.add(kept.length() - 1)
+        end
+    end
+    state.marks = move kept
+    threads.marks = move places
+end
+
+// Every match in the text, as marks, from first to last.
+function every(self: Pattern, codes: List<Integer>) returns List<List<Integer>>
+    var all: List<List<Integer>> = []
+    var position = 0
+    var barred = -1
+    while position <= codes.length()
+        const marks = self.search(codes, begin: position, whole: false, barred: barred)
+        if marks.is_empty()
+            break
+        end
+        position = marks[1]
+        // After a match that took nothing, the next one may begin at the same place, but must take something.
+        barred = -1
+        if marks[0] == marks[1]
+            barred = position
+        end
+        all.add(marks.copy())
+    end
+    return all
+end
+
+// The match that these marks describe.
+function match_of(self: Pattern, marks: List<Integer>, codes: List<Integer>) returns Match
+    var groups: List<Text?> = []
+    var named: Map<Text, Text> = [:]
+    for number in range(1, to: self.groups)
+        const begun = marks[number * 2]
+        const ended = marks[number * 2 + 1]
+        if begun < 0 or ended < 0
+            groups.add(nothing)
+        else
+            const part = text_of(codes, start: begun, length: ended - begun)
+            const name = self.names[number - 1]
+            if not name.is_empty()
+                named.set(name.copy(), value: part.copy())
+            end
+            groups.add(move part)
+        end
+    end
+    return Match(text: text_of(codes, start: marks[0], length: marks[1] - marks[0]), start: marks[0], groups: move groups, named: move named)
+end

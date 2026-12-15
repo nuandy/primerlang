@@ -1,0 +1,39 @@
+// Runtime safety: what happens when a position does not exist, or a number does not fit.
+module safety
+
+import primer.console
+
+// `[...]` is for a position that is known to exist. If it does not, the program stops.
+function first_word(line: Text) returns Text
+    const words = line.split(" ")
+    return words[0].copy()  // `split` always gives at least one part
+end
+
+// `at` is for a position that may not exist. It gives `Text?`, so the caller must say what then.
+function word(line: Text, position: Integer) returns Text
+    return line.split(" ").at(position) else "(no word {position})"
+end
+
+// An Integer has 64 bits. A result that does not fit stops the program, and never wraps around.
+function factorial(n: Integer) returns Integer
+    var result = 1
+    for step in range(1, to: n)
+        result = result * step
+    end
+    return result
+end
+
+function main()
+    uses console
+    const line = "the quick brown fox"
+    console.print("{first_word(line)}, {word(line, position: 3)}, {word(line, position: 4)}")
+
+    const scores = [70, 85, 92]
+    if const third = scores.at(2)
+        console.print("Third score: {third}")
+    end
+    console.print("Tenth score: {scores.at(9) else 0}")
+
+    console.print("20! = {factorial(20)}")
+    console.print("21! = {factorial(21)}")  // stops here: the result needs more than 64 bits
+end

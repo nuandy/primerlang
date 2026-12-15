@@ -1,0 +1,428 @@
+=== helpers: lists in reverse, with an item put in, searched and added up
+--- file main.primer
+module main
+
+import primer.console
+
+function is_big(n: Integer) returns Boolean
+    return n > 2
+end
+
+function main()
+    uses console
+
+    var numbers = [3, 1, 2]
+    console.print("{numbers.reverse()} {numbers}")
+    numbers.insert(9, at: 0)
+    numbers.insert(8, at: 4)
+    numbers.insert(7, at: 2)
+    console.print("{numbers}")
+    const limit = 7
+    console.print("{numbers.any(is_big)} {numbers.all(is_big)} {numbers.any(function(n) n > limit)} {numbers.all(function(n) n < 10)}")
+    console.print("{numbers.find(is_big) else 0} {numbers.find(function(n) n > limit + 5) else -1}")
+    console.print("{numbers.sum()} {[1.5, 2.25].sum()} {[0.5.to_float(), 0.25.to_float()].sum()} {numbers.slice(0, length: 0).sum()}")
+    console.print("{numbers.minimum() else 0} {numbers.maximum() else 0} {["pear", "apple"].minimum() else ""} {[1.5, 0.5].maximum() else 0.0}")
+    const empty: List<Integer> = []
+    console.print("{empty.minimum() else -1} {empty.any(is_big)} {empty.all(is_big)} {empty.reverse()} {empty.find(is_big) else -1}")
+    var names: List<Text> = ["b"]
+    names.insert("a", at: 0)
+    names.insert("c", at: 2)
+    console.print("{names} {names.reverse()} {names.find(function(name) name > "a") else ""}")
+    const none: List<Decimal> = []
+    console.print("{none.sum()} {[2, 2, 1].minimum() else 0} {[1, 2, 2].maximum() else 0}")
+end
+--- run
+--- prints
+[2, 1, 3] [3, 1, 2]
+[9, 3, 7, 1, 2, 8]
+true false true true
+9 -1
+30 3.75 0.75 0
+1 9 apple 1.5
+-1 false true [] -1
+["a", "b", "c"] ["c", "b", "a"] b
+0.0 1 2
+=== helpers: the smallest and the largest by a type's own `compare`
+--- file main.primer
+module main
+
+import primer.console
+
+record Item implements Comparable
+    name: Text
+    price: Decimal
+end
+
+function compare(self: Item, other: Item) returns Integer
+    if self.price < other.price
+        return -1
+    else if self.price > other.price
+        return 1
+    end
+    return 0
+end
+
+function main()
+    uses console
+
+    const items = [Item(name: "tea", price: 1.50), Item(name: "milk", price: 0.90), Item(name: "jam", price: 2.10), Item(name: "oil", price: 0.90)]
+    const cheapest = items.minimum() else return
+    const dearest = items.maximum() else return
+    const found = items.find(function(item) item.price > 2.00) else return
+    console.print("{cheapest.name} {dearest.name} {found.name} {items.reverse()[0].name} {items.length()}")
+    const nobody: List<Item> = []
+    const least = nobody.minimum() else
+        console.print("nothing")
+        return
+    end
+end
+--- run
+--- prints
+milk jam jam oil 4
+nothing
+=== helpers: a `for` loop that numbers its items
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+
+    const names = ["a", "b", "c"]
+    for position, name in names
+        if position == 1
+            continue
+        end
+        console.print("{position}: {name} {[1, 2].map(function(n) n + position)}")
+    end
+    const data: Bytes = [65, 66]
+    for i, byte in data
+        console.print("{i}={byte}")
+    end
+    const words = Channel<Text>(capacity: 3)
+    words.send("x")
+    words.send("y")
+    words.close()
+    for count, word in words
+        console.print("{count} {word}")
+    end
+    for outer, name in names
+        for inner, other in names
+            if inner > outer
+                break
+            end
+            console.print("{outer}{inner} {name}{other}")
+        end
+    end
+end
+--- run
+--- prints
+0: a [1, 2]
+2: c [3, 4]
+0=65
+1=66
+0 x
+1 y
+00 aa
+10 ba
+11 bb
+20 ca
+21 cb
+22 cc
+=== helpers: the tree and the layout of a numbered loop
+--- file main.primer
+module main
+function main()
+    for  position ,name   in names
+        show(name)
+    end
+end
+--- primer run $PRIMER/compiler/show_syntax.primer main.primer
+--- prints
+module main @1:1
+function main @2:10 returns - fails - uses
+  (for@3:10 position, name (name@3:30 names) (expr@4:9 (call@4:9 (name@4:9 show) (arg@4:14 - - (name@4:14 name)))))
+--- primer format main.primer
+--- prints
+Formatted main.primer
+--- leaves main.primer
+module main
+
+function main()
+    for position, name in names
+        show(name)
+    end
+end
+=== helpers: numbers as text with places, a width and a fill
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+
+    const price = 3.14159
+    const ratio = 2.0.to_float() / 3.0.to_float()
+    console.print("[{price.to_text(places: 2)}] [{price.to_text(places: 0)}] [{price.to_text(places: 7, width: 12)}] [{ratio.to_text(places: 3)}] [{ratio.to_text(places: 2, width: 8, fill: "*")}]")
+    console.print("[{42.to_text(width: 5)}] [{42.to_text(width: 5, fill: "0")}] [{(-42).to_text(width: 6, fill: "0")}] [{(-42).to_text(width: 6)}] [{42.to_text(width: 1)}] [{7.to_text(width: 3, fill: "é")}]")
+    const small: Int16 = -5
+    const byte: Byte = 7
+    console.print("[{small.to_text(width: 4)}] [{byte.to_text(width: 3, fill: "0")}] [{(-0.001).to_text(places: 2)}] [{(0.0.to_float() - 0.001.to_float()).to_text(places: 2)}] [{1.5.to_text(width: 6)}]")
+    console.print("[{2.5.to_text(places: 0)}] [{0.125.to_text(places: 2)}] [{2.5.to_float().to_text(places: 0)}] [{1234567.891.to_text(places: 1, width: 12, fill: "0")}] [{(-1.5).to_text(places: 1, width: 7, fill: "0")}]")
+    for count, name in ["tea", "milk"]
+        console.print("{(count + 1).to_text(width: 3)}. {name} {(1.5 * (count + 1).to_decimal()).to_text(places: 2, width: 8)}")
+    end
+end
+--- run
+--- prints
+[3.14] [3] [   3.1415900] [0.667] [****0.67]
+[   42] [00042] [-00042] [   -42] [42] [éé7]
+[  -5] [007] [0.00] [0.00] [   1.5]
+[3] [0.13] [3] [0001234567.9] [-0001.5]
+  1. tea     1.50
+  2. milk     3.00
+=== helpers: what the checker says about them
+--- file main.primer
+module main
+
+import primer.console
+
+record Point
+    x: Integer
+end
+
+function main()
+    uses console
+
+    const numbers = [1, 2]
+    numbers.insert(3, at: 0)
+    var points = [Point(x: 1)]
+    console.print("{points.sum()} {points.minimum() else Point(x: 0)} {["a"].sum()}")
+    points.insert(1, at: 0)
+    points.insert(Point(x: 2), 0)
+    console.print("{numbers.any(5)} {numbers.find(function(n) n + 1)} {numbers.all()}")
+    for i, n in numbers
+        i = 3
+    end
+    for n, n in numbers
+        console.print("{n}")
+    end
+end
+--- check
+--- problems
+main.primer:13:13 `numbers` is a const, so it cannot be changed. Declare it with `var` to allow changes.
+main.primer:15:28 List<Point> has no function `sum`.
+main.primer:15:43 `minimum` works on Integer, Decimal and Text, not Point. To put `Point` values in order, write `implements Comparable` after its name and a function `compare`.
+main.primer:15:78 List<Text> has no function `sum`.
+main.primer:16:19 `insert` expects Point for `item`, but this is Integer.
+main.primer:17:32 Arguments after the first are named. Write `at: ...` here.
+main.primer:18:33 `any` expects function(Integer) returns Boolean for `test`, but this is Integer.
+main.primer:18:65 This anonymous function returns Boolean, but this value is Integer.
+main.primer:18:80 `all` takes 1 argument(s), but 0 given.
+main.primer:20:9 `i` is a const, so it cannot be changed. Declare it with `var` to allow changes.
+main.primer:22:9 The name `n` is already used by another variable here. Choose a different name.
+=== helpers: what the checker says about a number as text
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+
+    const price = 1.5
+    console.print(price.to_text(2))
+    console.print(price.to_text(digits: 2))
+    console.print(price.to_text(width: 2, places: 2))
+    console.print(price.to_text(places: "2", width: 2.5, fill: 0))
+    console.print(price.to_text(fill: "0"))
+    console.print(5.to_text(places: 2))
+    console.print(5.to_text(width: 2, width: 3))
+    console.print(true.to_text(width: 2))
+    console.print("x".to_text(width: 2))
+end
+--- check
+--- problems
+main.primer:9:33 The arguments of `to_text` are named: for Decimal they are `places:`, `width:` and `fill:`.
+main.primer:10:33 `to_text` has no `digits:` for Decimal. It takes `places:`, `width:` and `fill:`.
+main.primer:11:43 The arguments of `to_text` are written once each, in this order: `places:`, `width:` and `fill:`.
+main.primer:12:41 `to_text` expects Integer for `places`, but this is Text.
+main.primer:12:53 `to_text` expects Integer for `width`, but this is Decimal.
+main.primer:12:64 `to_text` expects Text for `fill`, but this is Integer.
+main.primer:13:33 `fill:` is what the text is made wider with, so it comes after a `width:`.
+main.primer:14:29 `to_text` has no `places:` for Integer. It takes `width:` and `fill:`.
+main.primer:15:39 The arguments of `to_text` are written once each, in this order: `width:` and `fill:`.
+main.primer:16:24 `to_text` takes 0 argument(s), but 1 given.
+main.primer:17:23 Text has no function `to_text`.
+=== helpers: a loop that names one thing after the comma
+--- file main.primer
+module main
+
+function main()
+    for i, in [1]
+    end
+end
+--- check
+--- problems
+main.primer:4:12 Expected a name for each item, after the name for its position, but found `in` (that word is reserved by the language).
+=== helpers: what stops a program (insert)
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+
+function main()
+    uses console, environment
+
+    const which = environment.arguments().first() else "none"
+    var numbers = [1, 2]
+    if which == "insert"
+        numbers.insert(3, at: 5)
+    else if which == "fill"
+        console.print(5.to_text(width: 3, fill: "ab"))
+    else if which == "places"
+        console.print(1.5.to_text(places: 0 - 1))
+    else if which == "float"
+        console.print(1.5.to_float().to_text(places: 16))
+    else if which == "sum"
+        console.print("{[9223372036854775807, 1].sum()}")
+    end
+end
+--- run
+--- arguments
+insert
+--- stops 12
+insert(at: 5) is outside a list of length 2: the positions are 0 to 2.
+=== helpers: what stops a program (fill)
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+
+function main()
+    uses console, environment
+
+    const which = environment.arguments().first() else "none"
+    var numbers = [1, 2]
+    if which == "insert"
+        numbers.insert(3, at: 5)
+    else if which == "fill"
+        console.print(5.to_text(width: 3, fill: "ab"))
+    else if which == "places"
+        console.print(1.5.to_text(places: 0 - 1))
+    else if which == "float"
+        console.print(1.5.to_float().to_text(places: 16))
+    else if which == "sum"
+        console.print("{[9223372036854775807, 1].sum()}")
+    end
+end
+--- run
+--- arguments
+fill
+--- stops 14
+to_text needs one character for `fill`, and "ab" has 2.
+=== helpers: what stops a program (places)
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+
+function main()
+    uses console, environment
+
+    const which = environment.arguments().first() else "none"
+    var numbers = [1, 2]
+    if which == "insert"
+        numbers.insert(3, at: 5)
+    else if which == "fill"
+        console.print(5.to_text(width: 3, fill: "ab"))
+    else if which == "places"
+        console.print(1.5.to_text(places: 0 - 1))
+    else if which == "float"
+        console.print(1.5.to_float().to_text(places: 16))
+    else if which == "sum"
+        console.print("{[9223372036854775807, 1].sum()}")
+    end
+end
+--- run
+--- arguments
+places
+--- stops 16
+to_text needs zero or more places, and this is -1.
+=== helpers: what stops a program (float)
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+
+function main()
+    uses console, environment
+
+    const which = environment.arguments().first() else "none"
+    var numbers = [1, 2]
+    if which == "insert"
+        numbers.insert(3, at: 5)
+    else if which == "fill"
+        console.print(5.to_text(width: 3, fill: "ab"))
+    else if which == "places"
+        console.print(1.5.to_text(places: 0 - 1))
+    else if which == "float"
+        console.print(1.5.to_float().to_text(places: 16))
+    else if which == "sum"
+        console.print("{[9223372036854775807, 1].sum()}")
+    end
+end
+--- run
+--- arguments
+float
+--- stops 18
+to_text on a Float needs between 0 and 15 places.
+=== helpers: what stops a program (sum)
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+
+function main()
+    uses console, environment
+
+    const which = environment.arguments().first() else "none"
+    var numbers = [1, 2]
+    if which == "insert"
+        numbers.insert(3, at: 5)
+    else if which == "fill"
+        console.print(5.to_text(width: 3, fill: "ab"))
+    else if which == "places"
+        console.print(1.5.to_text(places: 0 - 1))
+    else if which == "float"
+        console.print(1.5.to_float().to_text(places: 16))
+    else if which == "sum"
+        console.print("{[9223372036854775807, 1].sum()}")
+    end
+end
+--- run
+--- arguments
+sum
+--- stops 20
+Integer overflow.
+=== helpers: the example program
+--- primer run $PRIMER/examples/report.primer
+--- prints
+01   12 x     1.50 =    18.00  tea
+02   20 x     0.95 =    19.00  bread
+03    3 x     2.75 =     8.25  coffee
+04    1 x    12.00 =    12.00  cake
+                  total    57.25
+The largest sale was 19.00.
+The smallest sale was 8.25.
+The first sale of ten or more was tea.
+Was anything sold one at a time? true
+Did every sale cost less than 20? true
+Last sold first: cake, coffee, bread, tea

@@ -1,0 +1,228 @@
+// The other side for the programs of the tests that ask for pages: a web server on this machine, written
+// out by hand so that it can also answer wrongly. It does not use `primer.http`, which is what is tested.
+// tests/run.primer starts it beside a case that says `--- beside http_peer`, and stops it afterwards.
+//
+// It writes the port it listens on to the file `beside.port`, which is how the runner knows that it is
+// ready. Every request that comes in is added to the file `requests.txt`: its first line, then its headers
+// in the order of their names, which are written in small letters, and then its body.
+module http_peer
+
+import primer.clock
+import primer.console
+import primer.files
+import primer.network
+
+function is_end_of_head(bytes: Bytes, at: Integer) returns Boolean
+    return bytes[at] == 13 and bytes[at + 1] == 10 and bytes[at + 2] == 13 and bytes[at + 3] == 10
+end
+
+// Where the empty line after the headers begins, or -1 when it has not come yet.
+function end_of_head(bytes: Bytes) returns Integer
+    var index = 0
+    while index + 3 < bytes.length()
+        if is_end_of_head(bytes, at: index)
+            return index
+        end
+        index = index + 1
+    end
+    return -1
+end
+
+function text_of(bytes: Bytes) returns Text
+    return bytes.to_text() else "(not text)"
+end
+
+// An answer with these headers and this body, and a header that says how long the body is.
+function answer(status: Text, body: Text, headers: List<Text>) returns Bytes
+    var lines = ["HTTP/1.1 {status}"]
+    for header in headers
+        lines.add(header.copy())
+    end
+    lines.add("Content-Length: {body.to_bytes().length()}")
+    return "{lines.join("\r\n")}\r\n\r\n{body}".to_bytes()
+end
+
+// The pieces to send, one after the other.
+function pieces_for(method: Text, target: Text, headers: Map<Text, Text>, body: Bytes) returns List<Bytes>
+    const path = target.split("?")[0]
+    var query = ""
+    if target.length() > path.length()
+        query = target.slice(path.length() + 1, length: target.length() - path.length() - 1)
+    end
+    const text = "Content-Type: text/plain"
+    if path == "/hello"
+        var name = "you"
+        if query.contains("=")
+            name = query.split("=")[1].copy()
+        end
+        const said = "hello {name}"
+        var shown = said.copy()
+        if method == "HEAD"
+            shown = ""
+        end
+        return ["HTTP/1.1 200 OK\r\n{text}\r\nContent-Length: {said.length()}\r\n\r\n{shown}".to_bytes()]
+    end
+    if path == "/"
+        return [answer("200 OK", body: "the front page", headers: [text.copy()])]
+    end
+    if path == "/echo" and method == "PUT"
+        const kind = headers.get("content-type") else ""
+        const asker = headers.get("x-asked-by") else ""
+        return [answer("200 OK", body: "{text_of(body).to_upper()} asked by {asker}", headers: ["Content-Type: {kind}"])]
+    end
+    if path == "/echo"
+        const kind = headers.get("content-type") else ""
+        return [answer("200 OK", body: text_of(body), headers: ["Content-Type: {kind}"])]
+    end
+    if path == "/pieces"
+        return ["HTTP/1.1 200 OK\r\n{text}\r\nTransfer-Encoding: chunked\r\n\r\n".to_bytes(), "5\r\nhello\r\n".to_bytes(), "6;note=1\r\n world\r\n0\r\nX-After: 1\r\n\r\n".to_bytes()]
+    end
+    if path == "/to-the-end"
+        return ["HTTP/1.0 200 OK\r\n{text}\r\n\r\nall of ".to_bytes(), "it".to_bytes()]
+    end
+    if path == "/go-on"
+        return ["HTTP/1.1 100 Continue\r\n\r\n".to_bytes(), answer("200 OK", body: "after", headers: [text.copy()])]
+    end
+    if path == "/twice"
+        return [answer("200 OK", body: "two", headers: [text.copy(), "content-type: more"])]
+    end
+    if path == "/large"
+        var whole = "HTTP/1.1 200 OK\r\n{text}\r\nContent-Length: 200007\r\n\r\n".to_bytes()
+        for one in range(1, to: 200000)
+            whole.add(32)
+        end
+        whole.add_all("the end".to_bytes())
+        return [whole.slice(0, length: 100), whole.slice(100, length: 69900), whole.slice(70000, length: whole.length() - 70000)]
+    end
+    if path == "/moved"
+        return [answer("302 Found", body: "", headers: ["Location: /hello"])]
+    end
+    // Where an answer that sends the request on leads: what came, and the headers other than the usual ones.
+    if path == "/what"
+        var names: List<Text> = []
+        for name in headers.keys().sort()
+            if name != "host" and name != "connection"
+                names.add(name.copy())
+            end
+        end
+        return [answer("200 OK", body: "{method} with {body.length()} bytes and {names.join(", ")}", headers: [text.copy()])]
+    end
+    if path == "/found"
+        return [answer("302 Found", body: "", headers: ["Location: /what"])]
+    end
+    if path == "/see-other"
+        return [answer("303 See Other", body: "", headers: ["Location: /what"])]
+    end
+    if path == "/temporary"
+        return [answer("307 Temporary Redirect", body: "", headers: ["Location: /what"])]
+    end
+    if path == "/permanent"
+        return [answer("308 Permanent Redirect", body: "", headers: ["Location: /what"])]
+    end
+    if path == "/relative"
+        return [answer("301 Moved Permanently", body: "", headers: ["Location: hello?name=there"])]
+    end
+    if path == "/elsewhere"
+        const port = (headers.get("host") else "").split(":").last() else ""
+        return [answer("302 Found", body: "", headers: ["Location: http://127.0.0.1:{port}/what"])]
+    end
+    if path == "/secure"
+        return [answer("302 Found", body: "", headers: ["Location: https://localhost/"])]
+    end
+    if path == "/loop"
+        return [answer("302 Found", body: "", headers: ["Location: /loop"])]
+    end
+    if path == "/nothing"
+        return ["HTTP/1.1 204 No Content\r\n\r\n".to_bytes()]
+    end
+    if path == "/not-http"
+        return ["hello there\r\n\r\n".to_bytes()]
+    end
+    if path == "/silent"
+        return []
+    end
+    if path == "/cut-short"
+        return ["HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort".to_bytes()]
+    end
+    if path == "/bad-length"
+        return ["HTTP/1.1 200 OK\r\nContent-Length: many\r\n\r\n".to_bytes()]
+    end
+    if path == "/bad-piece"
+        return ["HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n".to_bytes()]
+    end
+    if path == "/bad-header"
+        return ["HTTP/1.1 200 OK\r\nno colon here\r\n\r\n".to_bytes()]
+    end
+    return [answer("404 Not Found", body: "no such page", headers: [text.copy()])]
+end
+
+// One caller: reads its request, writes it down, and answers. The connection closes when this ends.
+function serve(move connection: network.Connection)
+    uses clock, files
+
+    var data = "".to_bytes()
+    var head_ends = -1
+    while head_ends < 0
+        const read = connection.read() else return
+        const chunk = move read else return
+        data.add_all(chunk)
+        head_ends = end_of_head(data)
+    end
+    const lines = text_of(data.slice(0, length: head_ends)).split("\r\n")
+    var body = data.slice(head_ends + 4, length: data.length() - head_ends - 4)
+    var headers: Map<Text, Text> = [:]
+    for line in rest_of(lines)
+        const name = line.split(":")[0]
+        var value = ""
+        if line.length() > name.length()
+            value = line.slice(name.length() + 1, length: line.length() - name.length() - 1).trim()
+        end
+        headers.set(name.to_lower(), value: move value)
+    end
+    const length = (headers.get("content-length") else "0").to_integer() else 0
+    while body.length() < length
+        const read = connection.read() else return
+        const chunk = move read else return
+        body.add_all(chunk)
+    end
+    var written = "{lines[0]}\n"
+    for name in headers.keys().sort()
+        written = written + "    {name}: {headers.get(name) else ""}\n"
+    end
+    written = written + "    the body, {body.length()} bytes: {text_of(body).replace("\n", with: "\\n")}\n"
+    files.append("requests.txt", contents: written) else return
+    const words = lines[0].split(" ")
+    if words.length() < 2
+        return
+    end
+    for piece in pieces_for(words[0], target: words[1], headers: headers, body: body)
+        connection.write(piece) else return
+        clock.sleep(0.02)
+    end
+end
+
+function rest_of(lines: List<Text>) returns List<Text>
+    if lines.length() < 2
+        return []
+    end
+    return lines.slice(1, length: lines.length() - 1)
+end
+
+function main()
+    uses clock, console, files, network
+
+    const listener = network.listen("127.0.0.1", port: 0) else
+        console.print(error.message)
+        return
+    end
+    files.write("requests.txt", contents: "") else console.print(error.message)
+    files.write("beside.port", contents: "{listener.port()}\n") else console.print(error.message)
+    together
+        while true
+            const connection = listener.accept() else
+                break
+            end
+            start serve(move connection)
+        end
+    end
+end

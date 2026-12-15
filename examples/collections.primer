@@ -1,0 +1,86 @@
+// A set and a queue: the fewest stops from one station to every other.
+//
+//     ./primer run examples/collections.primer
+//
+// A `Set<T>` holds each item once and finds it quickly: here, the stations that were already reached.
+// A `Queue<T>` gives its items back in the order they came: here, the stations still to look at. Looking
+// at the nearest ones first is what makes the first way that is found to a station the shortest.
+module collections
+
+import primer.console
+
+// A station that was reached, and how many stops it is from the start.
+record Reached
+    name: Text
+    stops: Integer
+end
+
+// The lines of a small railway: each station, and the ones next to it.
+function railway() returns Map<Text, List<Text>>
+    return [
+        "Harbour": ["Market"],
+        "Market": ["Harbour", "Castle", "Bridge"],
+        "Castle": ["Market", "Bridge", "Hill"],
+        "Bridge": ["Market", "Castle", "Mill"],
+        "Hill": ["Castle"],
+        "Mill": ["Bridge"],
+        "Island": []
+    ]
+end
+
+// Every station that can be reached from `start`, the nearest first.
+function reach(lines: Map<Text, List<Text>>, start: Text) returns List<Reached>
+    example reach(railway(), start: "Hill").length() == 6
+    example reach(railway(), start: "Island") == [Reached(name: "Island", stops: 0)]
+    example reach(railway(), start: "Nowhere").is_empty()
+
+    var found: List<Reached> = []
+    if not lines.has(start)
+        return found
+    end
+    var seen: Set<Text> = [start.copy()]
+    var waiting: Queue<Reached> = [Reached(name: start.copy(), stops: 0)]
+    while true
+        const here = waiting.take() else
+            break
+        end
+        for next in lines.get(here.name) else []
+            if not seen.contains(next)
+                seen.add(next.copy())
+                waiting.add(Reached(name: next.copy(), stops: here.stops + 1))
+            end
+        end
+        found.add(move here)
+    end
+    return found
+end
+
+// The stations of both lists, each named once.
+function either(first: List<Text>, second: List<Text>) returns Set<Text>
+    example either(["a", "b"], second: ["b", "c"]) == ["a", "b", "c"]
+
+    return first.to_set().union(second.to_set())
+end
+
+function main()
+    uses console
+    const lines = railway()
+    for station in reach(lines, start: "Harbour")
+        console.print("{station.stops} stop(s) to {station.name}")
+    end
+
+    const near_castle = lines.get("Castle") else []
+    const near_bridge = lines.get("Bridge") else []
+    const castle = near_castle.to_set()
+    const bridge = near_bridge.to_set()
+    console.print("Next to Castle or Bridge: {either(near_castle, second: near_bridge).to_list().sort().join(", ")}")
+    console.print("Next to both: {castle.intersection(bridge).to_list().join(", ")}")
+    console.print("Next to Castle only: {castle.difference(bridge).to_list().join(", ")}")
+
+    const all = lines.keys().to_set()
+    var reached: Set<Text> = []
+    for station in reach(lines, start: "Harbour")
+        reached.add(station.name.copy())
+    end
+    console.print("No way to: {all.difference(reached).to_list().join(", ")}")
+end

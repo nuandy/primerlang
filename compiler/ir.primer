@@ -1,0 +1,2166 @@
+// The intermediate form of a program, between the checked tree and machine code: what the native backend
+// is made of. `lower` makes it from the tree, and `arm64` makes assembly from it.
+//
+// A function has numbered values, each a word of 64 bits, which hold its parameters, its variables and
+// what is worked out in between: the parameters are the first ones. Its steps run one after another,
+// and jump to labels. Every value has a place in the function's frame on the stack.
+module ir
+
+public record Unit
+    functions: List<Function>
+    texts: List<Text>            // the texts written in the program, by number: each is a Text of the runtime
+    tables: List<List<Integer>>  // `memory.constants`, by number: `table_0`, 8 bytes each
+    endless: List<Text>          // the functions that never come back: what a call of one is followed by, no step reaches
+    stopping: List<Text>         // the functions where a task may be stopped, and unwinds (lower.with_unwinding)
+    main: Text                   // the name of the program's `main`, or empty text
+    main_gives: Boolean          // `main` gives back the status the program ends with
+    hooks: Map<Text, Text>       // a kernel's own functions the backend's code calls, by role: `faulted` -> its symbol
+    named: Map<Text, Text>       // the program's own functions, by symbol: their names as written, for what a stop says
+    foreign: List<Foreign>       // the functions of C the program calls, each by way of `primer_c_NAME`
+end
+
+// A function of C, as the backend calls it (`primer_c_NAME`): which of the words it is given are Floats, which
+// go to it as such, and what it gives back: "none", "word", "float", "bool", "int8", "int16", "int32", "uint8",
+// "uint16", "uint32", or "bytes", a pair that goes to the place given last.
+public record Foreign
+    name: Text
+    floats: List<Boolean>
+    result: Text
+end
+
+public record Function
+    name: Text           // the name of its symbol
+    parameters: Integer  // values 0 to `parameters - 1`
+    values: Integer      // how many values it has, parameters included
+    rooms: Integer       // how many places of 24 bytes it has in its frame, for a runtime's Buffer
+    gives: Boolean       // it gives back a value
+    steps: List<Step>
+    line: Integer        // where it is declared, for the message of a function that ends without leaving
+end
+
+public variant Step
+    whole(into: Integer, number: Integer)      // a whole number
+    no_integer(into: Integer)                  // the one pattern of 64 bits that is no Integer: `nothing`
+    text(into: Integer, literal: Integer)      // the address of the Text of a literal
+    bytes(into: Integer, literal: Integer)     // the address of the bytes of a literal
+    symbol(into: Integer, name: Text)          // the address of something of the runtime: `T_Integer`
+    room(into: Integer, number: Integer)       // the address of a room of the frame, which is made empty
+    copy(into: Integer, from: Integer)
+    frame_address(into: Integer, of: Integer)  // where a value is in the frame: for `change`
+    // `+`, `-`, `*`, `divided_by`, `%`, `bit_and`, `bit_or`, `bit_xor`, `shifted_left` and `shifted_right`
+    // of Integers: one that does not fit, a division by zero or a shift by more than 63 bits stops the
+    // program at `line`
+    arithmetic(into: Integer, operator: Text, left: Integer, right: Integer, line: Integer)
+    compare(into: Integer, operator: Text, left: Integer, right: Integer)  // `<` and the others: 1 or 0
+    negate(into: Integer, from: Integer, line: Integer)
+    not_of(into: Integer, from: Integer)
+    call(into: Integer, name: Text, arguments: List<Integer>)              // `into` is -1 when nothing is kept
+    label(number: Integer)
+    jump(target: Integer)
+    jump_if_zero(value: Integer, target: Integer)
+    jump_if_not_zero(value: Integer, target: Integer)
+    load(into: Integer, address: Integer, bits: Integer)                   // 8, 32 or 64 bits at an address of the machine
+    store(address: Integer, value: Integer, bits: Integer)
+    barrier                                                                // what was written before is seen before what is written after
+    function_address(into: Integer, name: Text)                            // where a function's code is: a function as a value
+    call_value(into: Integer, target: Integer, arguments: List<Integer>)   // a call of a function that is a value
+    system_read(into: Integer, register: Text)                             // a register of the processor, as `cntfrq_el0`
+    system_write(register: Text, value: Integer)
+    interrupts(on: Boolean)                                                // whether the processor takes interrupts
+    wait                                                                   // until an interrupt comes
+    instruction_barrier                                                    // what changed the processor's state is seen by the instructions after it
+    forget_translations                                                    // the processor forgets the translations of addresses it kept
+    // An atomic operation, sequentially consistent, on the `bits` (32 or 64) at `address`: "load", "store",
+    // "exchange", "swap_if" (from `value` to `other`), "add", "subtract", "set_bits", "clear_bits" (`value`
+    // is then the bits that are kept). `into` gets
+    // what was there before, or for "swap_if" whether it swapped. An add or a subtract that leaves the type
+    // stops the program at `line` with its name (`kind`, as `primer.kernel` numbers them).
+    atomic(into: Integer, operation: Text, address: Integer, value: Integer, other: Integer, bits: Integer, signed: Boolean, kind: Integer, line: Integer)
+    system_call(into: Integer, number: Integer, arguments: List<Integer>)  // Linux's: its number in x8, what it is given in x0 to x5
+    give(value: Integer)                                                   // gives the value back, and leaves
+    leave                                                                  // leaves, giving nothing back
+    ended(line: Integer)                                                   // the function ended without leaving: it stops the program
+    // where what follows is in the program, for a debugger (`primer build --debug`): no code of its own
+    source(module_name: Text, line: Integer)
+end
+
+// Whether a step jumps somewhere, or leaves: what follows it is only reached through a label.
+public function ends_block(step: Step) returns Boolean
+    match step
+        case jump(target)
+            return true
+        case give(value)
+            return true
+        case leave
+            return true
+        case ended(line)
+            return true
+        else
+            return false
+    end
+end
+
+// ----- small functions, in their callers -----
+//
+// A call of a small function (at most 40 steps, no rooms, and no call but of a function by its name) is
+// replaced by the function's steps, its values and labels numbered after the caller's: its parameters are copies of the
+// arguments, and `give` is a copy into the call's value and a jump to after it. Then a place in the frame
+// that is only read and written whole, as a `change` parameter's is, is the value itself: the value need
+// not live in the frame, and a register can hold it.
+
+public function inlined(unit: Unit) returns Unit
+    return inlined_with(unit, extra_small: [], extra_endless: []).unit
+end
+
+// What `inlined_with` made: the unit, and its small functions as they were put in their callers, which a
+// program built with the kernel's functions made before (`extra_small`) puts in its own.
+public record Inlined
+    unit: Unit
+    small: List<Function>
+end
+
+// As `inlined`, with small functions and functions that never come back from outside the unit: those of the
+// kernel and the platform, made before.
+public function inlined_with(unit: Unit, extra_small: List<Function>, extra_endless: List<Text>) returns Inlined
+    // first, the functions that never come back: a function with no step that leaves, once what no step
+    // reaches is gone; then one that only gets as far as a call of one, and so on
+    var made: List<Function> = []
+    for routine in unit.functions
+        made.add(simplified(routine, endless: extra_endless))
+    end
+    var endless = extra_endless.copy()
+    var rounds = 0
+    var more = true
+    var found: List<Text> = []  // those found in the latest round: only a function that calls one changes
+    while more and rounds < 6
+        more = false
+        rounds = rounds + 1
+        found = []
+        for routine in made
+            if not endless.contains(routine.name) and never_leaves(routine)
+                endless.add(routine.name.copy())
+                found.add(routine.name.copy())
+                more = true
+            end
+        end
+        if more
+            var again: List<Function> = []
+            for routine in made
+                if calls_one_of(routine, names: found)
+                    again.add(simplified(routine, endless: endless))
+                else
+                    again.add(routine.copy())
+                end
+            end
+            made = move again
+        end
+    end
+    // then the small functions in their callers, but those that never come back: a way that ends the
+    // program is not worth the room
+    var small: Map<Text, Function> = [:]
+    var own_small: List<Function> = []
+    for routine in extra_small
+        if not endless.contains(routine.name)
+            small.set(routine.name.copy(), value: routine.copy())
+        end
+    end
+    for routine in made
+        if is_small(routine) and not endless.contains(routine.name)
+            small.set(routine.name.copy(), value: routine.copy())
+            own_small.add(routine.copy())
+        end
+    end
+    // A load made again is the one before only in a program for a system, and only in its own functions:
+    // what it reads is its own (a task's values are its alone), and nothing else writes it between. A
+    // kernel reads what devices change, and the runtime (`primer.kernel` and the platform) what its threads
+    // share; neither is looked at so.
+    const allocates = unit.hooks.get("allocate") else ""
+    const hosted = allocates.starts_with("f_primer_linux_") or allocates.starts_with("f_primer_macos_")
+    var finished: List<Function> = []
+    for routine in made  // twice: what a small function calls, once it is in its caller, too
+        const own = not (routine.name.starts_with("f_primer_kernel_") or routine.name.starts_with("f_primer_linux_") or routine.name.starts_with("f_primer_macos_"))
+        finished.add(simplified_with(forwarded(with_small_inlined(with_small_inlined(routine, small: small), small: small)), endless: endless, loads: hosted and own))
+    end
+    return Inlined(unit: Unit(functions: move finished, texts: unit.texts.copy(), tables: unit.tables.copy(), endless: move endless, stopping: unit.stopping.copy(), main: unit.main.copy(), main_gives: unit.main_gives, hooks: unit.hooks.copy(), named: unit.named.copy(), foreign: unit.foreign.copy()), small: move own_small)
+end
+
+// A function of a cache, with the texts and tables it reads numbered after those of the program it goes in.
+public function moved_by(routine: Function, texts: Integer, tables: Integer) returns Function
+    var steps: List<Step> = []
+    for one in routine.steps
+        match one
+            case text(into, literal)
+                steps.add(Step.text(into: into, literal: literal + texts))
+            case bytes(into, literal)
+                steps.add(Step.bytes(into: into, literal: literal + texts))
+            case symbol(into, name)
+                if name.starts_with("table_")
+                    steps.add(Step.symbol(into: into, name: "table_{(name.slice(6, length: name.length() - 6).to_integer() else 0) + tables}"))
+                else
+                    steps.add(one.copy())
+                end
+            else
+                steps.add(one.copy())
+        end
+    end
+    var made = routine.copy()
+    made.steps = move steps
+    return made
+end
+
+function never_leaves(routine: Function) returns Boolean
+    for one in routine.steps
+        match one
+            case give(value)
+                return false
+            case leave
+                return false
+            else
+                continue
+        end
+    end
+    return true
+end
+
+function is_small(routine: Function) returns Boolean
+    if routine.steps.length() > 40 or routine.rooms > 0
+        return false
+    end
+    var seen: List<Integer> = []
+    for one in routine.steps
+        match one
+            case label(number)
+                seen.add(number)
+            case jump(target)
+                if seen.contains(target)
+                    return false
+                end
+            case jump_if_zero(value, target)
+                if seen.contains(target)
+                    return false
+                end
+            case jump_if_not_zero(value, target)
+                if seen.contains(target)
+                    return false
+                end
+            case call_value(into, target, arguments)
+                return false
+            case system_call(into, number, arguments)
+                return false
+            case room(into, number)
+                return false
+            else
+                continue
+        end
+    end
+    return true
+end
+
+function calls_any(routine: Function) returns Boolean
+    for one in routine.steps
+        match one
+            case call(into, name, arguments)
+                return true
+            else
+                continue
+        end
+    end
+    return false
+end
+
+function highest_label(routine: Function) returns Integer
+    var highest = -1
+    for one in routine.steps
+        match one
+            case label(number)
+                if number > highest
+                    highest = number
+                end
+            else
+                continue
+        end
+    end
+    return highest
+end
+
+function with_small_inlined(routine: Function, small: Map<Text, Function>) returns Function
+    var steps: List<Step> = []
+    var values = routine.values
+    var labels = highest_label(routine) + 1
+    var changed = false
+    var budget = 400 + routine.steps.length().divided_by(4)  // how many steps it may grow by, but by the tiniest functions
+    for one in routine.steps
+        match one
+            case call(into, name, arguments)
+                if name != routine.name and small.has(name)
+                    const callee = small.get(name) else
+                        steps.add(one.copy())
+                        continue
+                    end
+                    const tiny = callee.steps.length() <= 12 and not calls_any(callee)  // no larger than its call
+                    if not tiny and callee.steps.length() > budget
+                        steps.add(one.copy())
+                        continue
+                    end
+                    if not tiny
+                        budget = budget - callee.steps.length()
+                    end
+                    const base = values
+                    values = values + callee.values
+                    const offset = labels  // the callee's label n is offset + n
+                    const after = offset + highest_label(callee) + 1
+                    labels = after + 1
+                    for position, argument in arguments
+                        steps.add(Step.copy(into: base + position, from: argument))
+                    end
+                    for at, inner in callee.steps
+                        const last = at == callee.steps.length() - 1  // then what follows is `after`
+                        match inner
+                            case give(value)
+                                if into >= 0
+                                    steps.add(Step.copy(into: into, from: base + value))
+                                end
+                                if not last
+                                    steps.add(Step.jump(target: after))
+                                end
+                            case leave
+                                if not last
+                                    steps.add(Step.jump(target: after))
+                                end
+                            case source(module_name, line)  // put in its caller, it is of the caller's line, for a debugger
+                                continue
+                            else
+                                steps.add(renumbered(inner, base: base, labels: offset))
+                        end
+                    end
+                    steps.add(Step.label(number: after))
+                    changed = true
+                    continue
+                end
+                steps.add(one.copy())
+            else
+                steps.add(one.copy())
+        end
+    end
+    if not changed
+        return routine.copy()
+    end
+    return Function(name: routine.name.copy(), parameters: routine.parameters, values: values, rooms: routine.rooms, gives: routine.gives, steps: move steps, line: routine.line)
+end
+
+// A step of an inlined function: its values from `base` on, its labels from `labels` on.
+function renumbered(one: Step, base: Integer, labels: Integer) returns Step
+    match one
+        case whole(into, number)
+            return Step.whole(into: moved_to(into, base: base), number: number)
+        case no_integer(into)
+            return Step.no_integer(into: moved_to(into, base: base))
+        case text(into, literal)
+            return Step.text(into: moved_to(into, base: base), literal: literal)
+        case bytes(into, literal)
+            return Step.bytes(into: moved_to(into, base: base), literal: literal)
+        case symbol(into, name)
+            return Step.symbol(into: moved_to(into, base: base), name: name.copy())
+        case copy(into, from)
+            return Step.copy(into: moved_to(into, base: base), from: moved_to(from, base: base))
+        case frame_address(into, of)
+            return Step.frame_address(into: moved_to(into, base: base), of: moved_to(of, base: base))
+        case arithmetic(into, operator, left, right, line)
+            return Step.arithmetic(into: moved_to(into, base: base), operator: operator.copy(), left: moved_to(left, base: base), right: moved_to(right, base: base), line: line)
+        case compare(into, operator, left, right)
+            return Step.compare(into: moved_to(into, base: base), operator: operator.copy(), left: moved_to(left, base: base), right: moved_to(right, base: base))
+        case negate(into, from, line)
+            return Step.negate(into: moved_to(into, base: base), from: moved_to(from, base: base), line: line)
+        case not_of(into, from)
+            return Step.not_of(into: moved_to(into, base: base), from: moved_to(from, base: base))
+        case call(into, name, arguments)
+            var given: List<Integer> = []
+            for argument in arguments
+                given.add(moved_to(argument, base: base))
+            end
+            return Step.call(into: moved_to(into, base: base), name: name.copy(), arguments: move given)
+        case label(number)
+            return Step.label(number: labels + number)
+        case jump(target)
+            return Step.jump(target: labels + target)
+        case jump_if_zero(value, target)
+            return Step.jump_if_zero(value: moved_to(value, base: base), target: labels + target)
+        case jump_if_not_zero(value, target)
+            return Step.jump_if_not_zero(value: moved_to(value, base: base), target: labels + target)
+        case load(into, address, bits)
+            return Step.load(into: moved_to(into, base: base), address: moved_to(address, base: base), bits: bits)
+        case store(address, value, bits)
+            return Step.store(address: moved_to(address, base: base), value: moved_to(value, base: base), bits: bits)
+        case function_address(into, name)
+            return Step.function_address(into: moved_to(into, base: base), name: name.copy())
+        case system_read(into, register)
+            return Step.system_read(into: moved_to(into, base: base), register: register.copy())
+        case system_write(register, value)
+            return Step.system_write(register: register.copy(), value: moved_to(value, base: base))
+        case atomic(into, operation, address, value, other, bits, signed, kind, line)
+            return Step.atomic(into: moved_to(into, base: base), operation: operation.copy(), address: moved_to(address, base: base), value: moved_to(value, base: base), other: moved_to(other, base: base), bits: bits, signed: signed, kind: kind, line: line)
+        else
+            return one.copy()  // no values: a barrier, `wait`, `ended`, and the others
+    end
+end
+
+function moved_to(value: Integer, base: Integer) returns Integer
+    if value < 0
+        return value
+    end
+    return base + value
+end
+
+// The value a step makes, or -1.
+public function made_by(one: Step) returns Integer
+    match one
+        case whole(into, number)
+            return into
+        case no_integer(into)
+            return into
+        case text(into, literal)
+            return into
+        case bytes(into, literal)
+            return into
+        case symbol(into, name)
+            return into
+        case room(into, number)
+            return into
+        case copy(into, from)
+            return into
+        case frame_address(into, of)
+            return into
+        case arithmetic(into, operator, left, right, line)
+            return into
+        case compare(into, operator, left, right)
+            return into
+        case negate(into, from, line)
+            return into
+        case not_of(into, from)
+            return into
+        case call(into, name, arguments)
+            return into
+        case load(into, address, bits)
+            return into
+        case function_address(into, name)
+            return into
+        case call_value(into, target, arguments)
+            return into
+        case system_read(into, register)
+            return into
+        case atomic(into, operation, address, value, other, bits, signed, kind, line)
+            return into
+        case system_call(into, number, arguments)
+            return into
+        else
+            return -1
+    end
+end
+
+// The values a step reads.
+function read_by(one: Step) returns List<Integer>
+    match one
+        case copy(into, from)
+            return [from]
+        case frame_address(into, of)
+            return [of]
+        case arithmetic(into, operator, left, right, line)
+            return [left, right]
+        case compare(into, operator, left, right)
+            return [left, right]
+        case negate(into, from, line)
+            return [from]
+        case not_of(into, from)
+            return [from]
+        case call(into, name, arguments)
+            return arguments.copy()
+        case jump_if_zero(value, target)
+            return [value]
+        case jump_if_not_zero(value, target)
+            return [value]
+        case load(into, address, bits)
+            return [address]
+        case store(address, value, bits)
+            return [address, value]
+        case call_value(into, target, arguments)
+            var made = arguments.copy()
+            made.add(target)
+            return made
+        case system_write(register, value)
+            return [value]
+        case atomic(into, operation, address, value, other, bits, signed, kind, line)
+            return [address, value, other]
+        case system_call(into, number, arguments)
+            var made = arguments.copy()
+            made.add(number)
+            return made
+        case give(value)
+            return [value]
+        else
+            return []
+    end
+end
+
+// A place in the frame that is only read and written whole, through its address or copies of it, is the
+// value itself: a load is a copy from it, and a store a copy to it.
+function forwarded(routine: Function) returns Function
+    var makes: List<Integer> = []
+    var place: List<Integer> = []  // for an address: the value it is the place of, or -1
+    var escapes: List<Boolean> = []
+    for index in range(1, to: routine.values)
+        makes.add(0)
+        place.add(-1)
+        escapes.add(false)
+    end
+    for one in routine.steps
+        const made = made_by(one)
+        if made >= 0 and made < routine.values
+            makes[made] = makes[made] + 1
+        end
+    end
+    var any = false
+    for one in routine.steps
+        match one
+            case frame_address(into, of)
+                if into >= 0 and makes[into] == 1
+                    place[into] = of
+                    any = true
+                end
+            case copy(into, from)
+                if into >= 0 and from >= 0 and makes[into] == 1 and place[from] >= 0
+                    place[into] = place[from]
+                end
+            else
+                continue
+        end
+    end
+    if not any
+        return routine.copy()
+    end
+    for one in routine.steps  // where an address goes other than to a whole load or store, its value escapes
+        match one
+            case load(into, address, bits)
+                if address >= 0 and place[address] >= 0 and bits != 64
+                    escapes[place[address]] = true
+                end
+            case store(address, value, bits)
+                if address >= 0 and place[address] >= 0 and bits != 64
+                    escapes[place[address]] = true
+                end
+                if value >= 0 and place[value] >= 0
+                    escapes[place[value]] = true
+                end
+            case copy(into, from)
+                if from >= 0 and place[from] >= 0 and (into < 0 or place[into] < 0)
+                    escapes[place[from]] = true
+                end
+            case frame_address(into, of)
+                continue
+            else
+                for value in read_by(one)
+                    if value >= 0 and place[value] >= 0
+                        escapes[place[value]] = true
+                    end
+                end
+        end
+    end
+    var steps: List<Step> = []
+    for one in routine.steps
+        match one
+            case load(into, address, bits)
+                if address >= 0 and place[address] >= 0 and not escapes[place[address]]
+                    steps.add(Step.copy(into: into, from: place[address]))
+                    continue
+                end
+            case store(address, value, bits)
+                if address >= 0 and place[address] >= 0 and not escapes[place[address]]
+                    steps.add(Step.copy(into: place[address], from: value))
+                    continue
+                end
+            case frame_address(into, of)
+                if into >= 0 and place[into] >= 0 and not escapes[place[into]]
+                    continue  // no longer read
+                end
+            case copy(into, from)
+                if into >= 0 and place[into] >= 0 and not escapes[place[into]]
+                    continue
+                end
+            else
+                steps.add(one.copy())
+                continue
+        end
+        steps.add(one.copy())
+    end
+    return Function(name: routine.name.copy(), parameters: routine.parameters, values: routine.values, rooms: routine.rooms, gives: routine.gives, steps: move steps, line: routine.line)
+end
+
+// ----- simpler steps -----
+//
+// A value made once, by a whole number (or a copy of one), is that number: an operation of two such is
+// worked out here when it cannot stop the program, a jump on one is taken or not here, what no jump
+// reaches goes, a jump to the label just after it goes, and so does a step whose value no step reads,
+// when it does nothing else. Over and over, as one makes room for another.
+
+public function simplified(routine: Function, endless: List<Text>) returns Function
+    return simplified_with(routine, endless: endless, loads: false)
+end
+
+// The same; with `loads`, a load that is made again, from the same address with nothing written since, is
+// the one before (`with_common_steps_reused`).
+public function simplified_with(routine: Function, endless: List<Text>, loads: Boolean) returns Function
+    var steps = routine.steps.copy()
+    var rounds = 0
+    var going = true
+    while going and rounds < 6  // each pass changes the steps in place, and only when it has something to change
+        rounds = rounds + 1
+        going = with_constants_folded(change steps, values: routine.values, parameters: routine.parameters)
+        if with_reached_only(change steps, endless: endless)
+            going = true
+        end
+        if with_copies_seen_through(change steps, values: routine.values, parameters: routine.parameters)
+            going = true
+        end
+        if with_local_copies_seen_through(change steps, values: routine.values, parameters: routine.parameters)
+            going = true
+        end
+        if with_common_steps_reused(change steps, values: routine.values, endless: endless, loads: loads)
+            going = true
+        end
+        if with_invariants_hoisted(change steps, values: routine.values, parameters: routine.parameters)
+            going = true
+        end
+        if with_results_in_place(change steps, values: routine.values)
+            going = true
+        end
+        if without_dead_values(change steps, values: routine.values)
+            going = true
+        end
+    end
+    return Function(name: routine.name.copy(), parameters: routine.parameters, values: routine.values, rooms: routine.rooms, gives: routine.gives, steps: move steps, line: routine.line)
+end
+
+// The values made once, by a whole number or a copy of one (`known`), and the numbers they hold.
+public function constant_values(routine: Function, change known: List<Boolean>) returns List<Integer>
+    return constants_of(routine.steps, values: routine.values, parameters: routine.parameters, known: change known)
+end
+
+// The number each value made once by a whole number holds, and whether it is such.
+function constants_of(steps: List<Step>, values: Integer, parameters: Integer, change known: List<Boolean>) returns List<Integer>
+    var makes: List<Integer> = []
+    var numbers: List<Integer> = []
+    for index in range(1, to: values)
+        makes.add(0)
+        numbers.add(0)
+        known.add(false)
+    end
+    for one in steps
+        const made = made_by(one)
+        if made >= 0 and made < values
+            makes[made] = makes[made] + 1
+        end
+        match one
+            case frame_address(into, of)  // written where no step sees
+                if of >= 0 and of < values
+                    makes[of] = makes[of] + 2
+                end
+            else
+                continue
+        end
+    end
+    var spreading = true
+    while spreading
+        spreading = false
+        for one in steps
+            match one
+                case whole(into, number)
+                    if into >= parameters and into < values and makes[into] == 1 and not known[into]
+                        known[into] = true
+                        numbers[into] = number
+                        spreading = true
+                    end
+                case copy(into, from)
+                    if into >= parameters and into < values and from >= 0 and from < values and makes[into] == 1 and known[from] and not known[into]
+                        known[into] = true
+                        numbers[into] = numbers[from]
+                        spreading = true
+                    end
+                else
+                    continue
+            end
+        end
+    end
+    return numbers
+end
+
+// The steps with the edits made: at each place of `edits`, what `instead` has (none, or a step). False
+// when there are none, and the steps are as they were.
+function with_edits(change steps: List<Step>, edits: List<Integer>, instead: List<List<Step>>) returns Boolean
+    if edits.is_empty()
+        return false
+    end
+    var made: List<Step> = []
+    var next = 0
+    for position, one in steps
+        if next < edits.length() and edits[next] == position
+            for other in instead[next]
+                made.add(other.copy())
+            end
+            next = next + 1
+        else
+            made.add(one.copy())
+        end
+    end
+    steps = move made
+    return true
+end
+
+// The steps that `keep` says are kept: false when that is all of them.
+function kept_only(change steps: List<Step>, keep: List<Boolean>) returns Boolean
+    if not keep.contains(false)
+        return false
+    end
+    var made: List<Step> = []
+    for position, one in steps
+        if keep[position]
+            made.add(one.copy())
+        end
+    end
+    steps = move made
+    return true
+end
+
+function with_constants_folded(change steps: List<Step>, values: Integer, parameters: Integer) returns Boolean
+    var known: List<Boolean> = []
+    const numbers = constants_of(steps, values: values, parameters: parameters, known: change known)
+    var edits: List<Integer> = []  // where a step is replaced, or left out
+    var instead: List<List<Step>> = []
+    for position, one in steps
+        if const replaced = folded_step(one, known: known, numbers: numbers, values: values)
+            edits.add(position)
+            instead.add(move replaced)
+        end
+    end
+    return with_edits(change steps, edits: edits, instead: instead)
+end
+
+// A step with what is known worked out: nothing when it stays as it is, or what is there in its place.
+function folded_step(one: Step, known: List<Boolean>, numbers: List<Integer>, values: Integer) returns List<Step>?
+    match one
+        case arithmetic(into, operator, left, right, line)
+            if left >= 0 and right >= 0 and left < values and right < values and known[left] and known[right]
+                const answer = worked_out(operator, a: numbers[left], b: numbers[right])
+                if answer != nothing
+                    return [Step.whole(into: into, number: answer else 0)]
+                end
+            end
+            const plus = operator == "+" or operator == "wrapping_+" or operator == "-" or operator == "wrapping_-"
+            if plus and right >= 0 and right < values and known[right] and numbers[right] == 0  // x + 0 is x
+                return [Step.copy(into: into, from: left)]
+            end
+            if (operator == "+" or operator == "wrapping_+") and left >= 0 and left < values and known[left] and numbers[left] == 0
+                return [Step.copy(into: into, from: right)]
+            end
+        case compare(into, operator, left, right)
+            if left >= 0 and right >= 0 and left < values and right < values and known[left] and known[right] and ["<", "<=", ">", ">=", "==", "!="].contains(operator)
+                const a = numbers[left]
+                const b = numbers[right]
+                var holds = false
+                if operator == "<"
+                    holds = a < b
+                else if operator == "<="
+                    holds = a <= b
+                else if operator == ">"
+                    holds = a > b
+                else if operator == ">="
+                    holds = a >= b
+                else if operator == "=="
+                    holds = a == b
+                else
+                    holds = a != b
+                end
+                var number = 0
+                if holds
+                    number = 1
+                end
+                return [Step.whole(into: into, number: number)]
+            end
+        case not_of(into, from)
+            if from >= 0 and from < values and known[from] and (numbers[from] == 0 or numbers[from] == 1)
+                return [Step.whole(into: into, number: 1 - numbers[from])]
+            end
+        case jump_if_zero(value, target)
+            if value >= 0 and value < values and known[value]
+                if numbers[value] == 0
+                    return [Step.jump(target: target)]
+                end
+                return []
+            end
+        case jump_if_not_zero(value, target)
+            if value >= 0 and value < values and known[value]
+                if numbers[value] != 0
+                    return [Step.jump(target: target)]
+                end
+                return []
+            end
+        else
+            return nothing
+    end
+    return nothing
+end
+
+// `a operator b` of Integers, if it is worked out without stopping the program, and is an Integer.
+function worked_out(operator: Text, a: Integer, b: Integer) returns Integer?
+    const largest = 9223372036854775807
+    if operator == "+"
+        if (b > 0 and a > largest - b) or (b < 0 and a < -largest - b)
+            return nothing
+        end
+        return a + b
+    else if operator == "-"
+        if (b < 0 and a > largest + b) or (b > 0 and a < -largest + b)
+            return nothing
+        end
+        return a - b
+    else if operator == "*"
+        if a > -2147483648 and a < 2147483648 and b > -2147483648 and b < 2147483648
+            return a * b
+        end
+    else if operator == "bit_and" or operator == "bits_and"
+        return a.bit_and(b)
+    else if operator == "bit_or" or operator == "bits_or"
+        if a >= 0 and b >= 0
+            return a.bit_or(b)
+        end
+    else if operator == "bit_xor" or operator == "bits_xor"
+        if a >= 0 and b >= 0
+            return a.bit_xor(b)
+        end
+    end
+    return nothing
+end
+
+// A step whose value only the next step reads, copying it into another, makes that other one itself.
+function with_results_in_place(change steps: List<Step>, values: Integer) returns Boolean
+    var makes: List<Integer> = []
+    var reads: List<Integer> = []
+    for index in range(1, to: values)
+        makes.add(0)
+        reads.add(0)
+    end
+    for one in steps
+        const made = made_by(one)
+        if made >= 0 and made < values
+            makes[made] = makes[made] + 1
+        end
+        for value in read_by(one)
+            if value >= 0 and value < values
+                reads[value] = reads[value] + 1
+            end
+        end
+        match one
+            case frame_address(into, of)
+                if of >= 0 and of < values
+                    makes[of] = makes[of] + 2
+                end
+            else
+                continue
+        end
+    end
+    var edits: List<Integer> = []
+    var instead: List<List<Step>> = []
+    var position = 0
+    while position + 1 < steps.length()
+        const into = made_by(steps[position])
+        var merged = false
+        if into >= 0 and into < values and makes[into] == 1 and reads[into] == 1
+            match steps[position + 1]
+                case copy(target, from)
+                    merged = from == into and target >= 0 and target != into and can_make_into(steps[position])
+                    if merged
+                        edits.add(position)
+                        instead.add([made_into(steps[position], target: target)])
+                        edits.add(position + 1)
+                        instead.add([])
+                    end
+                else
+                    merged = false
+            end
+        end
+        if merged
+            position = position + 2
+        else
+            position = position + 1
+        end
+    end
+    return with_edits(change steps, edits: edits, instead: instead)
+end
+
+function can_make_into(one: Step) returns Boolean
+    match one
+        case arithmetic(into, operator, left, right, line)
+            return true
+        case compare(into, operator, left, right)
+            return true
+        case negate(into, from, line)
+            return true
+        case not_of(into, from)
+            return true
+        case load(into, address, bits)
+            return true
+        case call(into, name, arguments)
+            return true
+        else
+            return false
+    end
+end
+
+// The step, making `target` instead: for the steps that read what they are given before they make it.
+function made_into(one: Step, target: Integer) returns Step
+    match one
+        case arithmetic(into, operator, left, right, line)
+            return Step.arithmetic(into: target, operator: operator.copy(), left: left, right: right, line: line)
+        case compare(into, operator, left, right)
+            return Step.compare(into: target, operator: operator.copy(), left: left, right: right)
+        case negate(into, from, line)
+            return Step.negate(into: target, from: from, line: line)
+        case not_of(into, from)
+            return Step.not_of(into: target, from: from)
+        case load(into, address, bits)
+            return Step.load(into: target, address: address, bits: bits)
+        case call(into, name, arguments)
+            return Step.call(into: target, name: name.copy(), arguments: arguments.copy())
+        else
+            return one.copy()
+    end
+end
+
+// A value made once, as a copy of one that is never made again (made once, or a parameter never made),
+// is that one: where it is read, the other is read, and the copy goes when nothing reads it.
+function with_copies_seen_through(change steps: List<Step>, values: Integer, parameters: Integer) returns Boolean
+    var makes: List<Integer> = []
+    var same: List<Integer> = []
+    for index in range(1, to: values)
+        makes.add(0)
+        same.add(-1)
+    end
+    for one in steps
+        const made = made_by(one)
+        if made >= 0 and made < values
+            makes[made] = makes[made] + 1
+        end
+        match one
+            case frame_address(into, of)  // its place is written where no step sees
+                if of >= 0 and of < values
+                    makes[of] = makes[of] + 2
+                end
+            else
+                continue
+        end
+    end
+    var any = false
+    for one in steps
+        match one
+            case copy(into, from)
+                if into >= parameters and into < values and from >= 0 and from < values and makes[into] == 1
+                    const steady = (from < parameters and makes[from] == 0) or (from >= parameters and makes[from] == 1)
+                    if steady
+                        same[into] = from
+                        any = true
+                    end
+                end
+            else
+                continue
+        end
+    end
+    if not any
+        return false
+    end
+    var made: List<Step> = []
+    for one in steps
+        made.add(seen_through(one, same: same))
+    end
+    steps = move made
+    return true
+end
+
+// A copy of a value that is modified elsewhere in the function (such as a loop counter passed to an
+// inlined function), when the copy is made once and `from` does not change between the copy and its last
+// read, and no jump from outside that span enters the middle of it: read `from` directly.
+function with_local_copies_seen_through(change steps: List<Step>, values: Integer, parameters: Integer) returns Boolean
+    var makes: List<Integer> = []
+    var escaped: List<Boolean> = []
+    var first_read: List<Integer> = []
+    var last_read: List<Integer> = []
+    for index in range(1, to: values)
+        makes.add(0)
+        escaped.add(false)
+        first_read.add(-1)
+        last_read.add(-1)
+    end
+    var label_min_from: Map<Integer, Integer> = [:]
+    var label_max_from: Map<Integer, Integer> = [:]
+    for position, one in steps
+        const made = made_by(one)
+        if made >= 0 and made < values
+            makes[made] = makes[made] + 1
+        end
+        for value in read_by(one)
+            if value >= 0 and value < values
+                if first_read[value] < 0
+                    first_read[value] = position
+                end
+                last_read[value] = position
+            end
+        end
+        var target = -1
+        match one
+            case frame_address(into, of)
+                if of >= 0 and of < values
+                    escaped[of] = true
+                end
+            case jump(to)
+                target = to
+            case jump_if_zero(v, to)
+                target = to
+            case jump_if_not_zero(v, to)
+                target = to
+            else
+                target = -1
+        end
+        if target >= 0
+            const lo = label_min_from.get(target) else position
+            if position < lo or not label_min_from.has(target)
+                label_min_from.set(target, value: position)
+            end
+            const hi = label_max_from.get(target) else position
+            if position > hi or not label_max_from.has(target)
+                label_max_from.set(target, value: position)
+            end
+        end
+    end
+    var same: List<Integer> = []
+    for index in range(1, to: values)
+        same.add(-1)
+    end
+    var any = false
+    for position, one in steps
+        match one
+            case copy(into, from)
+                if into >= parameters and into < values and from >= 0 and from < values and into != from and makes[into] == 1 and not escaped[into] and not escaped[from] and first_read[into] > position and last_read[into] - position <= 64
+                    const end_pos = last_read[into]
+                    var ok = true
+                    var at = position + 1
+                    while at <= end_pos
+                        if made_by(steps[at]) == from
+                            ok = false
+                            break
+                        end
+                        match steps[at]
+                            case label(number)
+                                if label_min_from.has(number)
+                                    const lo = label_min_from.get(number) else -1
+                                    const hi = label_max_from.get(number) else -1
+                                    if lo < position or hi > end_pos
+                                        ok = false
+                                        break
+                                    end
+                                end
+                            else
+                        end
+                        at = at + 1
+                    end
+                    if ok
+                        same[into] = from
+                        any = true
+                    end
+                end
+            else
+                continue
+        end
+    end
+    if not any
+        return false
+    end
+    // Do not chain two local replacements in the same round (the next round handles chains safely).
+    for index in range(0, to: values - 1)
+        if same[index] >= 0 and same[same[index]] >= 0
+            same[index] = -1
+        end
+    end
+    var changed = false
+    var made: List<Step> = []
+    for one in steps
+        var replaced = seen_through(one, same: same)
+        if same_used(one, same: same)
+            changed = true
+        end
+        made.add(move replaced)
+    end
+    if not changed
+        return false
+    end
+    steps = move made
+    return true
+end
+
+function same_used(one: Step, same: List<Integer>) returns Boolean
+    for value in read_by(one)
+        if value >= 0 and value < same.length() and same[value] >= 0
+            return true
+        end
+    end
+    return false
+end
+
+// Within straight-line code (continuing across cold guards that jump over an endless stop), reuses
+// identical arithmetic and comparisons whose inputs have not changed, and folds repeated comparisons
+// already proven zero by a cold guard (eliminating duplicate bounds checks like `c[row + j] = c[row + j]`).
+function with_common_steps_reused(change steps: List<Step>, values: Integer, endless: List<Text>, loads: Boolean) returns Boolean
+    var escaped: List<Boolean> = []
+    for index in range(1, to: values)
+        escaped.add(false)
+    end
+    var label_pos: Map<Integer, Integer> = [:]
+    var label_hits: Map<Integer, Integer> = [:]
+    for position, one in steps
+        match one
+            case label(number)
+                label_pos.set(number, value: position)
+            case frame_address(into, of)
+                if of >= 0 and of < values
+                    escaped[of] = true
+                end
+            case jump(target)
+                label_hits.set(target, value: (label_hits.get(target) else 0) + 1)
+            case jump_if_zero(v, target)
+                label_hits.set(target, value: (label_hits.get(target) else 0) + 1)
+            case jump_if_not_zero(v, target)
+                label_hits.set(target, value: (label_hits.get(target) else 0) + 1)
+            else
+                continue
+        end
+    end
+    var guard_skip: List<Integer> = []
+    var guard_val: List<Integer> = []
+    for one in steps
+        guard_skip.add(-1)
+        guard_val.add(-1)
+    end
+    for position, one in steps
+        match one
+            case jump_if_zero(v, target)
+                const skip = label_pos.get(target) else -1
+                const hits = label_hits.get(target) else 0
+                if hits == 1 and skip > position + 1 and skip <= position + 16
+                    var ends_cold = false
+                    match steps[skip - 1]
+                        case call(into, name, arguments)
+                            ends_cold = endless.contains(name)
+                        case ended(line)
+                            ends_cold = true
+                        else
+                            ends_cold = false
+                    end
+                    if ends_cold
+                        var clean = true
+                        var at = position + 1
+                        while at < skip - 1
+                            match steps[at]
+                                case label(n)
+                                    clean = false
+                                case jump(to)
+                                    clean = false
+                                case jump_if_zero(x, to)
+                                    clean = false
+                                case jump_if_not_zero(x, to)
+                                    clean = false
+                                else
+                            end
+                            if not clean
+                                break
+                            end
+                            at = at + 1
+                        end
+                        if clean
+                            guard_skip[position] = skip
+                            guard_val[position] = v
+                        end
+                    end
+                end
+            else
+                continue
+        end
+    end
+    var expr_val: Map<Text, Integer> = [:]
+    var by_value: Map<Integer, List<Text>> = [:]
+    var known_zero: List<Integer> = []
+    var edits: List<Integer> = []
+    var instead: List<List<Step>> = []
+    var position = 0
+    while position < steps.length()
+        if guard_skip[position] >= 0
+            const zeroed = guard_val[position]
+            if zeroed >= 0 and zeroed < values and not escaped[zeroed] and not known_zero.contains(zeroed)
+                known_zero.add(zeroed)
+            end
+            position = guard_skip[position] + 1
+            continue
+        end
+        const one = steps[position]
+        match one
+            case label(number)
+                expr_val = [:]
+                by_value = [:]
+                known_zero = []
+                position = position + 1
+                continue
+            else
+                if ends_block(one) or calls_endless(one, endless: endless)
+                    expr_val = [:]
+                    by_value = [:]
+                    known_zero = []
+                    position = position + 1
+                    continue
+                end
+        end
+        var key = ""
+        var into_v = -1
+        var left_v = -1
+        var right_v = -1
+        var is_compare = false
+        match one
+            case arithmetic(into, operator, left, right, line)
+                if cse_operator(operator) and into >= 0 and left >= 0 and right >= 0 and into < values and left < values and right < values and not escaped[into] and not escaped[left] and not escaped[right]
+                    var a = left
+                    var b = right
+                    if commutative_operator(operator) and b < a
+                        a = right
+                        b = left
+                    end
+                    if operator == "float_of_integer"  // of one value: what goes beside it is a 0 made each time
+                        b = -1
+                    end
+                    key = "a:{operator}:{a}:{b}"
+                    into_v = into
+                    left_v = left
+                    right_v = right
+                end
+            case compare(into, operator, left, right)
+                if into >= 0 and left >= 0 and right >= 0 and into < values and left < values and right < values and not escaped[into] and not escaped[left] and not escaped[right]
+                    key = "c:{operator}:{left}:{right}"
+                    into_v = into
+                    left_v = left
+                    right_v = right
+                    is_compare = true
+                end
+            case load(into, address, bits)
+                if loads and into >= 0 and address >= 0 and into < values and address < values and not escaped[into] and not escaped[address]
+                    key = "l:{bits}:{address}"
+                    into_v = into
+                    left_v = address
+                    right_v = address
+                end
+            else
+                key = ""
+        end
+        if writes_memory(one)  // what was loaded may be other now
+            forget_loads(change expr_val)
+        end
+        if not key.is_empty() and expr_val.has(key)
+            const existing = expr_val.get(key) else -1
+            if existing >= 0 and existing != into_v
+                edits.add(position)
+                if is_compare and known_zero.contains(existing)
+                    instead.add([Step.whole(into: into_v, number: 0)])
+                else
+                    instead.add([Step.copy(into: into_v, from: existing)])
+                end
+                invalidate_cse(into_v, expr_val: change expr_val, by_value: change by_value, known_zero: change known_zero)
+                position = position + 1
+                continue
+            end
+        end
+        const written = made_by(one)
+        if written >= 0
+            invalidate_cse(written, expr_val: change expr_val, by_value: change by_value, known_zero: change known_zero)
+        end
+        if not key.is_empty() and into_v != left_v and into_v != right_v
+            expr_val.set(key.copy(), value: into_v)
+            record_cse_dep(into_v, key: key, by_value: change by_value)
+            record_cse_dep(left_v, key: key, by_value: change by_value)
+            if right_v != left_v
+                record_cse_dep(right_v, key: key, by_value: change by_value)
+            end
+        end
+        position = position + 1
+    end
+    return with_edits(change steps, edits: edits, instead: instead)
+end
+
+// ----- what a loop works out the same each time, worked out before it -----
+//
+// A loop is a jump back to a label, and all that is between them; it is entered only by coming to that
+// label from the step before it (no jump from outside goes to a label of the loop). A step of the loop is
+// moved to before it when it cannot stop the program (`hoistable`), its value is made by it alone and
+// nothing reaches it through the frame, and each value it reads is made only before the loop, or is a
+// parameter that nothing makes again: then it is the same each time round, and the same when it is made
+// once before the loop, even if the loop never runs. Loops inside loops: what moves out of the inner one
+// can move out of the outer one in the next round.
+function with_invariants_hoisted(change steps: List<Step>, values: Integer, parameters: Integer) returns Boolean
+    var moved = false
+    var loops = 0
+    while loops < 64 and one_loop_hoisted(change steps, values: values, parameters: parameters)  // each loop, until none has more
+        moved = true
+        loops = loops + 1
+    end
+    return moved
+end
+
+function one_loop_hoisted(change steps: List<Step>, values: Integer, parameters: Integer) returns Boolean
+    var label_at: Map<Integer, Integer> = [:]
+    for position, one in steps
+        match one
+            case label(number)
+                label_at.set(number, value: position)
+            else
+                continue
+        end
+    end
+    var makes: List<Integer> = []
+    var last_made: List<Integer> = []
+    var escaped: List<Boolean> = []
+    for index in range(1, to: values)
+        makes.add(0)
+        last_made.add(-1)
+        escaped.add(false)
+    end
+    for position, one in steps
+        const made = made_by(one)
+        if made >= 0 and made < values
+            makes[made] = makes[made] + 1
+            last_made[made] = position
+        end
+        match one
+            case frame_address(into, of)
+                if of >= 0 and of < values
+                    escaped[of] = true
+                end
+            else
+                continue
+        end
+    end
+    var found_top = -1
+    var found: List<Integer> = []
+    for position, one in steps  // each jump back, the innermost loops first since they end first
+        const target = jumps_to(one)
+        const top = label_at.get(target) else -1
+        if target < 0 or top < 0 or top >= position
+            continue
+        end
+        if not entered_at_top(steps, top: top, bottom: position, label_at: label_at)
+            continue
+        end
+        var moving: List<Integer> = []
+        var at = top + 1
+        while at < position
+            const one_step = steps[at]
+            const made = made_by(one_step)
+            var steady = hoistable(one_step) and made >= parameters and made < values and makes[made] == 1 and not escaped[made]
+            if steady
+                for read in read_by(one_step)
+                    if read < 0 or read >= values or escaped[read]
+                        steady = false
+                    else if moving_made(steps, moving: moving, value: read)  // made by one moving too, which goes before it
+                        continue
+                    else if last_made[read] >= top  // made again in the loop, a parameter too
+                        steady = false
+                    else if read >= parameters and last_made[read] < 0  // never made
+                        steady = false
+                    end
+                end
+            end
+            if steady
+                moving.add(at)
+            end
+            at = at + 1
+        end
+        if not moving.is_empty()
+            found_top = top
+            found = move moving
+            break
+        end
+    end
+    if found_top < 0
+        return false
+    end
+    var kept: List<Step> = []  // what is before the loop, what moves, and the loop and all after it, but what moved
+    var position_before = 0
+    while position_before < found_top
+        kept.add(steps[position_before].copy())
+        position_before = position_before + 1
+    end
+    for one_moving in found
+        kept.add(steps[one_moving].copy())
+    end
+    var after = found_top
+    while after < steps.length()
+        if not found.contains(after)
+            kept.add(steps[after].copy())
+        end
+        after = after + 1
+    end
+    steps = move kept
+    return true  // one loop at a time: the places have changed
+end
+
+// Whether a step is made by one of the steps that are moving.
+function moving_made(steps: List<Step>, moving: List<Integer>, value: Integer) returns Boolean
+    for one in moving
+        if made_by(steps[one]) == value
+            return true
+        end
+    end
+    return false
+end
+
+// The label a jump goes to, or -1.
+function jumps_to(one: Step) returns Integer
+    match one
+        case jump(target)
+            return target
+        case jump_if_zero(value, target)
+            return target
+        case jump_if_not_zero(value, target)
+            return target
+        else
+            return -1
+    end
+end
+
+// No jump from outside the loop (`top` to `bottom`) goes to a label in it: it is entered from the step
+// before `top` alone.
+function entered_at_top(steps: List<Step>, top: Integer, bottom: Integer, label_at: Map<Integer, Integer>) returns Boolean
+    for position, one in steps
+        if position >= top and position <= bottom
+            continue
+        end
+        const target = jumps_to(one)
+        const at = label_at.get(target) else -1
+        if target >= 0 and at >= top and at <= bottom
+            return false
+        end
+    end
+    return true
+end
+
+// A step that cannot stop the program and does nothing but make its value from those it reads.
+function hoistable(one: Step) returns Boolean
+    match one
+        case arithmetic(into, operator, left, right, line)
+            return ["float_of_integer", "wrapping_+", "wrapping_-", "wrapping_*", "float_neg", "float_abs", "float_min", "float_max"].contains(operator)
+        case compare(into, operator, left, right)
+            return true
+        case not_of(into, from)
+            return true
+        else
+            return false
+    end
+end
+
+// What can be worked out once for two steps alike. One that can stop the program (`+`, `divided_by`, a
+// Float `/`) stops at the first if it stops at all, so the second is the first's value when it is reached.
+function cse_operator(operator: Text) returns Boolean
+    return ["+", "-", "*", "divided_by", "%", "wrapping_+", "wrapping_-", "bits_and", "bits_or", "bits_xor", "bits_shifted_left", "bits_shifted_right", "float_+", "float_-", "float_*", "float_/", "float_min", "float_max", "float_of_integer"].contains(operator)
+end
+
+// A step after which memory may hold something else: what was loaded before it is loaded again.
+function writes_memory(one: Step) returns Boolean
+    match one
+        case store(address, value, bits)
+            return true
+        case call(into, name, arguments)
+            return true
+        case call_value(into, target, arguments)
+            return true
+        case atomic(into, operation, address, value, other, bits, signed, kind, line)
+            return true
+        case system_call(into, number, arguments)
+            return true
+        case barrier
+            return true
+        case system_write(register, value)
+            return true
+        case wait
+            return true
+        case interrupts(on)
+            return true
+        case instruction_barrier
+            return true
+        case forget_translations
+            return true
+        else
+            return false
+    end
+end
+
+function forget_loads(change expr_val: Map<Text, Integer>)
+    for key in expr_val.keys()
+        if key.starts_with("l:")
+            expr_val.remove(key)
+        end
+    end
+end
+
+function commutative_operator(operator: Text) returns Boolean
+    return ["+", "*", "wrapping_+", "bits_and", "bits_or", "bits_xor", "float_+", "float_*", "float_min", "float_max"].contains(operator)
+end
+
+function record_cse_dep(value: Integer, key: Text, change by_value: Map<Integer, List<Text>>)
+    var list = by_value.get(value) else []
+    list.add(key.copy())
+    by_value.set(value, value: move list)
+end
+
+function invalidate_cse(value: Integer, change expr_val: Map<Text, Integer>, change by_value: Map<Integer, List<Text>>, change known_zero: List<Integer>)
+    if by_value.has(value)
+        const keys = by_value.get(value) else []
+        for k in keys
+            if expr_val.has(k)
+                expr_val.remove(k)
+            end
+        end
+        by_value.remove(value)
+    end
+    var index = 0
+    while index < known_zero.length()
+        if known_zero[index] == value
+            known_zero.remove_at(index)
+        else
+            index = index + 1
+        end
+    end
+end
+
+// The value a value stands for, through copies.
+function source_of(value: Integer, same: List<Integer>) returns Integer
+    var at = value
+    var steps = 0
+    while at >= 0 and at < same.length() and same[at] >= 0 and steps < 100
+        at = same[at]
+        steps = steps + 1
+    end
+    return at
+end
+
+// A step reading, for each value it reads, the one it stands for.
+function seen_through(one: Step, same: List<Integer>) returns Step
+    match one
+        case copy(into, from)
+            return Step.copy(into: into, from: source_of(from, same: same))
+        case arithmetic(into, operator, left, right, line)
+            return Step.arithmetic(into: into, operator: operator.copy(), left: source_of(left, same: same), right: source_of(right, same: same), line: line)
+        case compare(into, operator, left, right)
+            return Step.compare(into: into, operator: operator.copy(), left: source_of(left, same: same), right: source_of(right, same: same))
+        case negate(into, from, line)
+            return Step.negate(into: into, from: source_of(from, same: same), line: line)
+        case not_of(into, from)
+            return Step.not_of(into: into, from: source_of(from, same: same))
+        case call(into, name, arguments)
+            var given: List<Integer> = []
+            for argument in arguments
+                given.add(source_of(argument, same: same))
+            end
+            return Step.call(into: into, name: name.copy(), arguments: move given)
+        case jump_if_zero(value, target)
+            return Step.jump_if_zero(value: source_of(value, same: same), target: target)
+        case jump_if_not_zero(value, target)
+            return Step.jump_if_not_zero(value: source_of(value, same: same), target: target)
+        case load(into, address, bits)
+            return Step.load(into: into, address: source_of(address, same: same), bits: bits)
+        case store(address, value, bits)
+            return Step.store(address: source_of(address, same: same), value: source_of(value, same: same), bits: bits)
+        case give(value)
+            return Step.give(value: source_of(value, same: same))
+        case system_write(register, value)
+            return Step.system_write(register: register.copy(), value: source_of(value, same: same))
+        else
+            return one.copy()
+    end
+end
+
+// Without what no step reaches: what follows a jump, or a leaving, up to a label some jump goes to; and
+// without the labels no jump goes to, a jump to a label that only jumps elsewhere, and a jump to the
+// label just after it.
+function with_reached_only(change steps: List<Step>, endless: List<Text>) returns Boolean
+    var redirect: Map<Integer, Integer> = [:]
+    var pos = 0
+    while pos + 1 < steps.length()
+        match steps[pos]
+            case label(number)
+                match steps[pos + 1]
+                    case jump(target)
+                        if target != number
+                            redirect.set(number, value: target)
+                        end
+                    else
+                end
+            else
+        end
+        pos = pos + 1
+    end
+    var threaded = false
+    if not redirect.is_empty()
+        var rewritten: List<Step> = []
+        for one in steps
+            match one
+                case jump(target)
+                    const to = follow_label(target, redirect: redirect)
+                    if to != target
+                        threaded = true
+                        rewritten.add(Step.jump(target: to))
+                    else
+                        rewritten.add(one.copy())
+                    end
+                case jump_if_zero(value, target)
+                    const to = follow_label(target, redirect: redirect)
+                    if to != target
+                        threaded = true
+                        rewritten.add(Step.jump_if_zero(value: value, target: to))
+                    else
+                        rewritten.add(one.copy())
+                    end
+                case jump_if_not_zero(value, target)
+                    const to = follow_label(target, redirect: redirect)
+                    if to != target
+                        threaded = true
+                        rewritten.add(Step.jump_if_not_zero(value: value, target: to))
+                    else
+                        rewritten.add(one.copy())
+                    end
+                else
+                    rewritten.add(one.copy())
+            end
+        end
+        if threaded
+            steps = move rewritten
+        end
+    end
+    var none: List<Integer> = []
+    var targets = none.to_set()
+    for one in steps
+        match one
+            case jump(target)
+                targets.add(target)
+            case jump_if_zero(value, target)
+                targets.add(target)
+            case jump_if_not_zero(value, target)
+                targets.add(target)
+            else
+                continue
+        end
+    end
+    var keep: List<Boolean> = []
+    var reached = true
+    for position, one in steps
+        var kept = false
+        match one
+            case label(number)
+                if targets.contains(number)
+                    reached = true
+                    kept = true
+                end
+            case jump(target)
+                kept = reached and not (position + 1 < steps.length() and is_label(steps[position + 1], number: target))
+                reached = false
+            else
+                if reached
+                    kept = true
+                    if ends_block(one) or calls_endless(one, endless: endless)
+                        reached = false
+                    end
+                end
+        end
+        keep.add(kept)
+    end
+    if kept_only(change steps, keep: keep)
+        return true
+    end
+    return threaded
+end
+
+function follow_label(target: Integer, redirect: Map<Integer, Integer>) returns Integer
+    var at = target
+    var hops = 0
+    while hops < 16 and redirect.has(at)
+        at = redirect.get(at) else at
+        hops = hops + 1
+    end
+    return at
+end
+
+// Whether a step of the function calls one of these.
+function calls_one_of(routine: Function, names: List<Text>) returns Boolean
+    for one in routine.steps
+        if calls_endless(one, endless: names)
+            return true
+        end
+    end
+    return false
+end
+
+function calls_endless(one: Step, endless: List<Text>) returns Boolean
+    match one
+        case call(into, name, arguments)
+            return endless.contains(name)
+        else
+            return false
+    end
+end
+
+function is_label(one: Step, number: Integer) returns Boolean
+    match one
+        case label(other)
+            return other == number
+        else
+            return false
+    end
+end
+
+// Without the steps that only make a value no step reads.
+function without_dead_values(change steps: List<Step>, values: Integer) returns Boolean
+    var reads: List<Integer> = []
+    for index in range(1, to: values)
+        reads.add(0)
+    end
+    for one in steps
+        for value in read_by(one)
+            if value >= 0 and value < values
+                reads[value] = reads[value] + 1
+            end
+        end
+    end
+    var keep: List<Boolean> = []
+    for one in steps
+        const into = made_by(one)
+        keep.add(not (into >= 0 and into < values and reads[into] == 0 and does_nothing_else(one)))
+    end
+    return kept_only(change steps, keep: keep)
+end
+
+function does_nothing_else(one: Step) returns Boolean
+    match one
+        case whole(into, number)
+            return true
+        case no_integer(into)
+            return true
+        case copy(into, from)
+            return true
+        case compare(into, operator, left, right)
+            return true
+        case not_of(into, from)
+            return true
+        case frame_address(into, of)
+            return true
+        case symbol(into, name)
+            return true
+        case text(into, literal)
+            return true
+        case bytes(into, literal)
+            return true
+        case function_address(into, name)
+            return true
+        case arithmetic(into, operator, left, right, line)
+            return operator.starts_with("wrapping_") or operator.starts_with("bits_") or operator.ends_with("!") or ["float_min", "float_max", "float_neg", "float_abs", "float_floor", "float_ceiling", "float_product_error"].contains(operator)
+        else
+            return false
+    end
+end
+
+// ----- functions kept in a cache -----
+//
+// The small functions of a system's runtime are kept with its code (compiler/command.primer), so that a
+// program's own functions still have them in them. A function as lines of text: `F` with its name and
+// numbers, a line for each step, what it is and what it has apart with spaces (a list of values with
+// commas, `-` for none), and `E`.
+
+// The function with the names it calls renamed as `names` says, itself among them.
+public function renamed(routine: Function, names: Map<Text, Text>) returns Function
+    var steps: List<Step> = []
+    for one in routine.steps
+        match one
+            case call(into, name, arguments)
+                steps.add(Step.call(into: into, name: names.get(name) else name.copy(), arguments: arguments.copy()))
+            case function_address(into, name)
+                steps.add(Step.function_address(into: into, name: names.get(name) else name.copy()))
+            case symbol(into, name)
+                steps.add(Step.symbol(into: into, name: names.get(name) else name.copy()))
+            else
+                steps.add(one.copy())
+        end
+    end
+    var made = routine.copy()
+    made.name = names.get(routine.name) else routine.name.copy()
+    made.steps = move steps
+    return made
+end
+
+function values_text(values: List<Integer>) returns Text
+    if values.is_empty()
+        return "-"
+    end
+    var shown: List<Text> = []
+    for value in values
+        shown.add("{value}")
+    end
+    return shown.join(",")
+end
+
+function values_from(text: Text) returns List<Integer>
+    var made: List<Integer> = []
+    if text == "-"
+        return made
+    end
+    for one in text.split(",")
+        made.add(one.to_integer() else 0)
+    end
+    return made
+end
+
+function flag(yes: Boolean) returns Text
+    if yes
+        return "1"
+    end
+    return "0"
+end
+
+public function function_text(routine: Function) returns Text
+    var lines = ["F {routine.name} {routine.parameters} {routine.values} {routine.rooms} {flag(routine.gives)} {routine.line}"]
+    for one in routine.steps
+        match one
+            case whole(into, number)
+                lines.add("whole {into} {number}")
+            case no_integer(into)
+                lines.add("no_integer {into}")
+            case text(into, literal)
+                lines.add("text {into} {literal}")
+            case bytes(into, literal)
+                lines.add("bytes {into} {literal}")
+            case symbol(into, name)
+                lines.add("symbol {into} {name}")
+            case room(into, number)
+                lines.add("room {into} {number}")
+            case copy(into, from)
+                lines.add("copy {into} {from}")
+            case frame_address(into, of)
+                lines.add("frame_address {into} {of}")
+            case arithmetic(into, operator, left, right, line)
+                lines.add("arithmetic {into} {operator} {left} {right} {line}")
+            case compare(into, operator, left, right)
+                lines.add("compare {into} {operator} {left} {right}")
+            case negate(into, from, line)
+                lines.add("negate {into} {from} {line}")
+            case not_of(into, from)
+                lines.add("not_of {into} {from}")
+            case call(into, name, arguments)
+                lines.add("call {into} {name} {values_text(arguments)}")
+            case label(number)
+                lines.add("label {number}")
+            case jump(target)
+                lines.add("jump {target}")
+            case jump_if_zero(value, target)
+                lines.add("jump_if_zero {value} {target}")
+            case jump_if_not_zero(value, target)
+                lines.add("jump_if_not_zero {value} {target}")
+            case load(into, address, bits)
+                lines.add("load {into} {address} {bits}")
+            case store(address, value, bits)
+                lines.add("store {address} {value} {bits}")
+            case barrier
+                lines.add("barrier")
+            case function_address(into, name)
+                lines.add("function_address {into} {name}")
+            case call_value(into, target, arguments)
+                lines.add("call_value {into} {target} {values_text(arguments)}")
+            case system_read(into, register)
+                lines.add("system_read {into} {register}")
+            case system_write(register, value)
+                lines.add("system_write {register} {value}")
+            case interrupts(on)
+                lines.add("interrupts {flag(on)}")
+            case wait
+                lines.add("wait")
+            case instruction_barrier
+                lines.add("instruction_barrier")
+            case forget_translations
+                lines.add("forget_translations")
+            case atomic(into, operation, address, value, other, bits, signed, kind, line)
+                lines.add("atomic {into} {operation} {address} {value} {other} {bits} {flag(signed)} {kind} {line}")
+            case system_call(into, number, arguments)
+                lines.add("system_call {into} {number} {values_text(arguments)}")
+            case give(value)
+                lines.add("give {value}")
+            case leave
+                lines.add("leave")
+            case ended(line)
+                lines.add("ended {line}")
+            case source(module_name, line)
+                lines.add("source {module_name} {line}")
+        end
+    end
+    lines.add("E")
+    return lines.join("\n")
+end
+
+// The functions in lines of `function_text`, from `at`, which goes past them: nothing if they are not that.
+public function functions_from(lines: List<Text>, change at: Integer) returns List<Function>?
+    var made: List<Function> = []
+    while at < lines.length() and lines[at].starts_with("F ")
+        const head = lines[at].split(" ")
+        if head.length() != 7
+            return nothing
+        end
+        var routine = Function(name: head[1].copy(), parameters: head[2].to_integer() else 0, values: head[3].to_integer() else 0, rooms: head[4].to_integer() else 0, gives: head[5] == "1", steps: [], line: head[6].to_integer() else 0)
+        at = at + 1
+        while at < lines.length() and lines[at] != "E"
+            const step = step_from(lines[at].split(" ")) else
+                return nothing
+            end
+            routine.steps.add(move step)
+            at = at + 1
+        end
+        if at >= lines.length()
+            return nothing
+        end
+        at = at + 1
+        made.add(move routine)
+    end
+    return made
+end
+
+function number_at(parts: List<Text>, place: Integer) returns Integer
+    if place >= parts.length()
+        return 0
+    end
+    return parts[place].to_integer() else 0
+end
+
+function step_from(parts: List<Text>) returns Step?
+    const kind = parts[0]
+    const a = number_at(parts, place: 1)
+    const b = number_at(parts, place: 2)
+    const c = number_at(parts, place: 3)
+    if kind == "whole"
+        return Step.whole(into: a, number: b)
+    else if kind == "no_integer"
+        return Step.no_integer(into: a)
+    else if kind == "text"
+        return Step.text(into: a, literal: b)
+    else if kind == "bytes"
+        return Step.bytes(into: a, literal: b)
+    else if kind == "symbol" and parts.length() == 3
+        return Step.symbol(into: a, name: parts[2].copy())
+    else if kind == "room"
+        return Step.room(into: a, number: b)
+    else if kind == "copy"
+        return Step.copy(into: a, from: b)
+    else if kind == "frame_address"
+        return Step.frame_address(into: a, of: b)
+    else if kind == "arithmetic" and parts.length() == 6
+        return Step.arithmetic(into: a, operator: parts[2].copy(), left: c, right: number_at(parts, place: 4), line: number_at(parts, place: 5))
+    else if kind == "compare" and parts.length() == 5
+        return Step.compare(into: a, operator: parts[2].copy(), left: c, right: number_at(parts, place: 4))
+    else if kind == "negate"
+        return Step.negate(into: a, from: b, line: c)
+    else if kind == "not_of"
+        return Step.not_of(into: a, from: b)
+    else if kind == "call" and parts.length() == 4
+        return Step.call(into: a, name: parts[2].copy(), arguments: values_from(parts[3]))
+    else if kind == "label"
+        return Step.label(number: a)
+    else if kind == "jump"
+        return Step.jump(target: a)
+    else if kind == "jump_if_zero"
+        return Step.jump_if_zero(value: a, target: b)
+    else if kind == "jump_if_not_zero"
+        return Step.jump_if_not_zero(value: a, target: b)
+    else if kind == "load"
+        return Step.load(into: a, address: b, bits: c)
+    else if kind == "store"
+        return Step.store(address: a, value: b, bits: c)
+    else if kind == "barrier"
+        return Step.barrier
+    else if kind == "function_address" and parts.length() == 3
+        return Step.function_address(into: a, name: parts[2].copy())
+    else if kind == "call_value" and parts.length() == 4
+        return Step.call_value(into: a, target: b, arguments: values_from(parts[3]))
+    else if kind == "system_read" and parts.length() == 3
+        return Step.system_read(into: a, register: parts[2].copy())
+    else if kind == "system_write" and parts.length() == 3
+        return Step.system_write(register: parts[1].copy(), value: b)
+    else if kind == "interrupts"
+        return Step.interrupts(on: a == 1)
+    else if kind == "wait"
+        return Step.wait
+    else if kind == "instruction_barrier"
+        return Step.instruction_barrier
+    else if kind == "forget_translations"
+        return Step.forget_translations
+    else if kind == "atomic" and parts.length() == 10
+        return Step.atomic(into: a, operation: parts[2].copy(), address: c, value: number_at(parts, place: 4), other: number_at(parts, place: 5), bits: number_at(parts, place: 6), signed: parts[7] == "1", kind: number_at(parts, place: 8), line: number_at(parts, place: 9))
+    else if kind == "system_call" and parts.length() == 4
+        return Step.system_call(into: a, number: b, arguments: values_from(parts[3]))
+    else if kind == "give"
+        return Step.give(value: a)
+    else if kind == "leave"
+        return Step.leave
+    else if kind == "ended"
+        return Step.ended(line: a)
+    else if kind == "source" and parts.length() == 3
+        return Step.source(module_name: parts[1].copy(), line: number_at(parts, place: 2))
+    end
+    return nothing
+end
+
+// Values guaranteed to hold a non-negative Integer (>= 0) at every point they are read: every write to
+// the value must produce a non-negative Integer (non-negative literal, compare, not_of, copy of one, or
+// checked `+`/`*`/`divided_by`/`%` of non-negative operands). Used to omit `ccmp` (and overflow checks
+// on `a - b` when both are >= 0).
+public function non_negative_values(routine: Function) returns List<Boolean>
+    var makes: List<Integer> = []
+    var nonneg: List<Boolean> = []
+    var escaped: List<Boolean> = []
+    for index in range(1, to: routine.values)
+        makes.add(0)
+        nonneg.add(true)
+        escaped.add(false)
+    end
+    var param = 0
+    while param < routine.parameters and param < routine.values
+        nonneg[param] = false
+        param = param + 1
+    end
+    for one in routine.steps
+        const made = made_by(one)
+        if made >= 0 and made < routine.values
+            makes[made] = makes[made] + 1
+        end
+        match one
+            case frame_address(into, of)
+                if of >= 0 and of < routine.values
+                    escaped[of] = true
+                    nonneg[of] = false
+                end
+            else
+                continue
+        end
+    end
+    for index in range(0, to: routine.values - 1)
+        if makes[index] == 0
+            nonneg[index] = false
+        end
+    end
+    var changed = true
+    var rounds = 0
+    while changed and rounds < 8
+        changed = false
+        rounds = rounds + 1
+        for one in routine.steps
+            const made = made_by(one)
+            if made < 0 or made >= routine.values or not nonneg[made]
+                continue
+            end
+            var ok = false
+            match one
+                case whole(into, number)
+                    ok = number >= 0
+                case copy(into, from)
+                    ok = from >= 0 and from < routine.values and nonneg[from]
+                case compare(into, operator, left, right)
+                    ok = true
+                case not_of(into, from)
+                    ok = true
+                case arithmetic(into, operator, left, right, line)
+                    const a_nn = left >= 0 and left < routine.values and nonneg[left]
+                    const b_nn = right >= 0 and right < routine.values and nonneg[right]
+                    if operator == "+" or operator == "*" or operator == "divided_by" or operator == "%"
+                        ok = a_nn and b_nn
+                    else if operator == "bits_shifted_right"
+                        ok = a_nn
+                    else if operator == "bit_and" or operator == "bits_and"
+                        ok = a_nn or b_nn
+                    end
+                else
+                    ok = false
+            end
+            if not ok
+                nonneg[made] = false
+                changed = true
+            end
+        end
+    end
+    return nonneg
+end
+
+// ----- for a debugger (`primer build --debug`) -----
+//
+// A backend puts a label of no bytes where each `source` step is, after the two instructions that make a
+// function's frame, and after all of its code; their places, once the code is made, are what
+// compiler/dwarf.primer writes down. The names say what each is, and the line and module of a source.
+
+// Whether a function was made for a debugger: it has a `source` step, as each then has where it begins.
+public function made_for_debugger(routine: Function) returns Boolean
+    for one in routine.steps
+        match one
+            case source(module_name, line)
+                return true
+            else
+                continue
+        end
+    end
+    return false
+end
+
+public function source_label(number: Integer, position: Integer, module_name: Text, line: Integer) returns Text
+    return "Lsrc_{number}_{position}_{line}_{hex_of(module_name)}"
+end
+
+// A frame's labels: `a` after the instruction that keeps the caller's frame and return address, `b` after
+// the one that makes the new frame, and `end` after all of the function's code.
+public function frame_label(kind: Text, routine: Text) returns Text
+    return "Lcfi_{kind}_{routine}"
+end
+
+function hex_of(text: Text) returns Text
+    const digits = "0123456789abcdef"
+    var made = ""
+    for one in text.to_bytes()
+        const number = one.to_integer()
+        made = made + digits.slice(number.shifted_right(4), length: 1) + digits.slice(number.bit_and(15), length: 1)
+    end
+    return made
+end
+
+// The module and line a `source_label` names, or nothing for another label.
+public record SourcePlace
+    module_name: Text
+    line: Integer
+end
+
+public function source_place(label: Text) returns SourcePlace?
+    const parts = label.split("_")
+    if parts.length() != 5 or parts[0] != "Lsrc"
+        return nothing
+    end
+    const line = parts[3].to_integer() else return nothing
+    const digits = "0123456789abcdef"
+    var bytes: Bytes = []
+    var at = 0
+    while at + 1 < parts[4].length()
+        const high = digits.index_of(parts[4].slice(at, length: 1)) else return nothing
+        const low = digits.index_of(parts[4].slice(at + 1, length: 1)) else return nothing
+        bytes.add((high * 16 + low).to_byte() else 0)
+        at = at + 2
+    end
+    const module_name = bytes.to_text() else return nothing
+    return SourcePlace(module_name: move module_name, line: line)
+end

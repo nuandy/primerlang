@@ -1,0 +1,209 @@
+// Scoped effects: what a function may touch, not only that it touches something.
+//
+// `uses files under "reports/"` is a scope. This module knows how scopes are written and when one fits
+// inside another.
+module scoped
+
+// The word that introduces the scope of an effect, or empty text for an effect that takes no scope.
+public function word_of(effect: Text) returns Text
+    if effect == "files"
+        return "under"
+    else if effect == "network"
+        return "to"
+    else if effect == "environment"
+        return "only"
+    else if effect == "process"
+        return "running"
+    end
+    return ""
+end
+
+// The effects that take a scope, in alphabetical order.
+public function takers() returns List<Text>
+    return ["environment", "files", "foreign", "network", "process"]
+end
+
+// `foreign` is followed by its libraries with no word between: `uses foreign "sqlite3"`.
+public function takes_scope(effect: Text) returns Boolean
+    return takers().contains(effect)
+end
+
+// How the scope of an effect is written, for messages.
+public function sample_of(effect: Text) returns Text
+    if effect == "files"
+        return "uses files under \"reports/\""
+    else if effect == "network"
+        return "uses network to \"api.example.com\""
+    else if effect == "environment"
+        return "uses environment only \"HOME\""
+    else if effect == "foreign"
+        return "uses foreign \"sqlite3\""
+    end
+    return "uses process running \"git\""
+end
+
+// True if the text has a character that is not shown and that a terminal may act on: the ones below a
+// space, the one that deletes, and the ones from 128 to 159.
+public function has_control(text: Text) returns Boolean
+    example not has_control("data/notes żółw")
+    example has_control("two\nlines")
+    example has_control("a\tb")
+
+    var before = 0
+    for code in text.to_bytes()
+        const number = code.to_integer()
+        if number < 32 or number == 127 or (before == 194 and number >= 128 and number <= 159)
+            return true
+        end
+        before = number
+    end
+    return false
+end
+
+// A scope entry in the form in which it is kept and compared, or what is wrong with it.
+public record Entry
+    value: Text
+    problem: Text  // empty if the entry is fine
+end
+
+public function normalize(effect: Text, text: Text) returns Entry
+    if has_control(text)
+        return Entry(value: "", problem: "A scope is written with characters that can be seen. This one has a control character in it, which could change what a terminal shows of a permissions report.")
+    end
+    if effect == "files"
+        if text.is_empty()
+            return Entry(value: "", problem: "A folder cannot be empty. The folder the program runs in is written \"./\".")
+        end
+        const from_top = text.starts_with("/")
+        var parts: List<Text> = []
+        for part in text.split("/")
+            if part.is_empty() or part == "."
+                continue
+            end
+            var above = false
+            if part == ".." and not parts.is_empty()
+                above = parts[parts.length() - 1] != ".."
+            end
+            if above
+                parts.remove_at(parts.length() - 1)
+            else if part == ".." and from_top
+                continue  // above the top folder there is only the top folder
+            else
+                parts.add(part.copy())
+            end
+        end
+        if from_top
+            return Entry(value: "/" + parts.join("/"), problem: "")
+        end
+        return Entry(value: parts.join("/"), problem: "")
+    end
+    if effect == "network"
+        const host = text.to_lower()
+        var bare = host.copy()
+        if host.starts_with("*.")
+            bare = host.slice(2, length: host.length() - 2)
+        end
+        var wrong = bare.is_empty() or bare.starts_with(".") or bare.ends_with(".")
+        for sign in ["/", ":", "*", "@", " "]
+            if bare.contains(sign)
+                wrong = true
+            end
+        end
+        if wrong
+            return Entry(value: "", problem: "A host is written by its name alone, with no `https://`, port or path, as in \"api.example.com\". \"*.example.com\" stands for every name that ends in .example.com.")
+        end
+        return Entry(value: move host, problem: "")
+    end
+    if effect == "foreign"  // the name of a library, which is handed to the C compiler
+        var plain = not text.is_empty() and not text.starts_with("-") and not text.starts_with(".")
+        for character in text.characters()
+            if not (character.is_letter() or character.is_digit() or ["_", "-", ".", "+"].contains(character)) or character.to_bytes().length() > 1
+                plain = false
+            end
+        end
+        if not plain
+            return Entry(value: "", problem: "A library is written by its name alone, as in \"sqlite3\": letters, digits and `_`, `-`, `.` or `+`.")
+        end
+        return Entry(value: text.copy(), problem: "")
+    end
+    var spaced = false
+    for character in text.characters()
+        if character.is_whitespace()
+            spaced = true
+        end
+    end
+    if text.is_empty() or spaced
+        var what = "A program's name"
+        if effect == "environment"
+            what = "A variable's name"
+        end
+        return Entry(value: "", problem: "{what} cannot be empty or have spaces in it.")
+    end
+    return Entry(value: text.copy(), problem: "")
+end
+
+// True for a folder scope that reaches outside the folder the program runs in.
+public function leaves_the_folder(entry: Text) returns Boolean
+    return entry.starts_with("/") or entry == ".." or entry.starts_with("../")
+end
+
+function folders(path: Text) returns List<Text>
+    var found: List<Text> = []
+    for part in path.split("/")
+        if not part.is_empty()
+            found.add(part.copy())
+        end
+    end
+    return found
+end
+
+// True if everything the entry `inner` allows is also allowed by the entry `outer`.
+public function entry_fits(effect: Text, inner: Text, outer: Text) returns Boolean
+    if effect == "files"
+        if inner.starts_with("/") != outer.starts_with("/")
+            return false  // one is counted from the top folder and the other is not
+        end
+        const inner_parts = folders(inner)
+        const outer_parts = folders(outer)
+        if inner_parts.length() < outer_parts.length()
+            return false
+        end
+        var index = 0
+        for part in outer_parts
+            if inner_parts[index] != part
+                return false
+            end
+            index = index + 1
+        end
+        return true
+    end
+    if effect == "network" and outer.starts_with("*.")
+        return inner.ends_with(outer.slice(1, length: outer.length() - 1))
+    end
+    return inner == outer
+end
+
+// A scope entry as it is written in messages.
+public function shown(effect: Text, entry: Text) returns Text
+    if effect != "files"
+        return entry.copy()
+    end
+    if entry.is_empty()
+        return "./"
+    else if entry == "/"
+        return "/"
+    end
+    return entry + "/"
+end
+
+// `files under "reports/", "config/"`.
+public function describe(effect: Text, entries: List<Text>) returns Text
+    var written: List<Text> = []
+    for entry in entries
+        written.add("\"{shown(effect, entry: entry)}\"")
+    end
+    if effect == "foreign"
+        return "{effect} {written.join(", ")}"
+    end
+    return "{effect} {word_of(effect)} {written.join(", ")}"
+end

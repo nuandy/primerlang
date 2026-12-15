@@ -1,0 +1,180 @@
+=== memory checker: a program that is right runs as it does, and gives back every block
+--- needs the native backend
+--- file main.primer
+module main
+import primer.console
+record Item
+    name: Text
+    count: Integer
+end
+function main()
+    uses console
+    var items: List<Item> = []
+    for n in range(1, to: 2000)
+        items.add(Item(name: "item {n}", count: n))
+    end
+    var names: Map<Text, Integer> = [:]
+    for item in items
+        names.set(item.name.copy(), value: item.count)
+    end
+    const joined = items.slice(0, length: 3).map(function(one) one.name.copy()).join(", ")
+    console.print("{items.length()} {names.length()} {items[1999].name}: {joined}")
+end
+--- primer run --check-memory main.primer
+--- prints
+2000 2000 item 2000: item 1, item 2, item 3
+=== memory checker: a block never given back is told of at the end
+--- needs the native backend
+--- file main.primer
+module main
+import primer.console
+function main()
+    uses console
+    console.print("hello {1 + 2}")
+end
+--- file hooks.txt
+@after     trace_start()
+hook_bug()
+@functions
+
+// A mistake of the compiler's, put in the platform as the program begins.
+function hook_bug()
+    uses hardware
+    const kept = allocate(24)  // never given back
+end
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made --check-memory
+--- start made
+--- prints
+hello 3
+--- says
+The program ended with 1 block(s) of memory never given back: a mistake of the compiler, not of the program.
+--- status 3
+=== memory checker: a block used after it was given back stops the program
+--- needs the native backend
+--- file main.primer
+module main
+import primer.console
+function main()
+    uses console
+    console.print("hello {1 + 2}")
+end
+--- file hooks.txt
+@after     trace_start()
+hook_bug()
+@functions
+
+// A mistake of the compiler's, put in the platform as the program begins.
+function hook_bug()
+    uses hardware
+    const block = allocate(24)
+    free(block)
+    memory.write_integer(memory.as_address(block), at: 0, value: 1)
+end
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made --check-memory
+--- start made
+--- says
+The program stopped: memory was used after it was given back, or past the end of a block. This is a mistake of the compiler, not of the program.
+--- status 2
+=== memory checker: a write just past the end of a block stops the program
+--- needs the native backend
+--- file main.primer
+module main
+import primer.console
+function main()
+    uses console
+    console.print("hello {1 + 2}")
+end
+--- file hooks.txt
+@after     trace_start()
+hook_bug()
+@functions
+
+// A mistake of the compiler's, put in the platform as the program begins.
+function hook_bug()
+    uses hardware
+    const block = allocate(24)
+    memory.write_integer(memory.as_address(block), at: 24, value: 1)
+end
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made --check-memory
+--- start made
+--- says
+The program stopped: memory was used after it was given back, or past the end of a block. This is a mistake of the compiler, not of the program.
+--- status 2
+=== memory checker: a block given back twice stops the program
+--- needs the native backend
+--- file main.primer
+module main
+import primer.console
+function main()
+    uses console
+    console.print("hello {1 + 2}")
+end
+--- file hooks.txt
+@after     trace_start()
+hook_bug()
+@functions
+
+// A mistake of the compiler's, put in the platform as the program begins.
+function hook_bug()
+    uses hardware
+    const block = allocate(24)
+    free(block)
+    free(block)
+end
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made --check-memory
+--- start made
+--- says
+The program stopped: memory was used after it was given back, or past the end of a block. This is a mistake of the compiler, not of the program.
+--- status 2
+=== memory checker: PRIMER_CHECK_MEMORY=1 checks every program that is made
+--- needs the native backend
+--- file main.primer
+module main
+import primer.console
+function main()
+    uses console
+    console.print("hello {1 + 2}")
+end
+--- file hooks.txt
+@after     trace_start()
+hook_bug()
+@functions
+
+// A mistake of the compiler's, put in the platform as the program begins.
+function hook_bug()
+    uses hardware
+    const kept = allocate(24)  // never given back
+end
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- set
+PRIMER_CHECK_MEMORY=1
+--- start made
+--- prints
+hello 3
+--- says
+The program ended with 1 block(s) of memory never given back: a mistake of the compiler, not of the program.
+--- status 3
+=== memory checker: a program made without it does not check
+--- needs programs made without the memory checker
+--- file main.primer
+module main
+import primer.console
+function main()
+    uses console
+    console.print("hello {1 + 2}")
+end
+--- file hooks.txt
+@after     trace_start()
+hook_bug()
+@functions
+
+// A mistake of the compiler's, put in the platform as the program begins.
+function hook_bug()
+    uses hardware
+    const kept = allocate(24)  // never given back
+end
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- start made
+--- prints
+hello 3
+--- status 0

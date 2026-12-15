@@ -1,0 +1,1114 @@
+=== foreign: functions of the C library and its math library, called as they are
+--- file main.primer
+module main
+
+import primer.console
+
+foreign function abs(value: Int32) returns Int32
+    uses foreign "c"
+
+foreign function strlen(text: Text) returns Integer
+    uses foreign "c"
+
+foreign function floor(value: Float) returns Float
+    uses foreign "m"
+
+foreign function getenv(name: Text) returns Text?
+    uses foreign "c"
+    uses environment
+
+function main()
+    uses console, environment
+    uses foreign "c", "m"
+    const small: Int32 = -5
+    console.print("{abs(small)}")
+    console.print("{strlen("héllo")}")
+    console.print("{floor(2.75)}")
+    if const where = getenv("PRIMER_CASE_PLACE")
+        console.print(where)
+    end
+    if getenv("PRIMER_CASE_NOT_SET") == nothing
+        console.print("not set")
+    end
+end
+--- run
+--- set
+PRIMER_CASE_PLACE=here
+--- prints
+5
+6
+2.0
+here
+not set
+=== foreign: the report names each library, and what C code says it does
+--- file main.primer
+module main
+
+import primer.console
+
+foreign function abs(value: Int32) returns Int32
+    uses foreign "c"
+
+foreign function strlen(text: Text) returns Integer
+    uses foreign "c"
+
+foreign function floor(value: Float) returns Float
+    uses foreign "m"
+
+foreign function getenv(name: Text) returns Text?
+    uses foreign "c"
+    uses environment
+
+function main()
+    uses console, environment
+    uses foreign "c", "m"
+    const small: Int32 = -5
+    console.print("{abs(small)}")
+    console.print("{strlen("héllo")}")
+    console.print("{floor(2.75)}")
+    if const where = getenv("PRIMER_CASE_PLACE")
+        console.print(where)
+    end
+    if getenv("PRIMER_CASE_NOT_SET") == nothing
+        console.print("not set")
+    end
+end
+--- check --effects
+--- prints
+console
+environment
+foreign c, m
+declared by C code, not checked: environment
+=== foreign: a recording holds each call, and a replay does not call C
+--- file main.primer
+module main
+
+import primer.console
+
+foreign function abs(value: Int32) returns Int32
+    uses foreign "c"
+
+foreign function strlen(text: Text) returns Integer
+    uses foreign "c"
+
+foreign function floor(value: Float) returns Float
+    uses foreign "m"
+
+foreign function getenv(name: Text) returns Text?
+    uses foreign "c"
+    uses environment
+
+function main()
+    uses console, environment
+    uses foreign "c", "m"
+    const small: Int32 = -5
+    console.print("{abs(small)}")
+    console.print("{strlen("héllo")}")
+    console.print("{floor(2.75)}")
+    if const where = getenv("PRIMER_CASE_PLACE")
+        console.print(where)
+    end
+    if getenv("PRIMER_CASE_NOT_SET") == nothing
+        console.print("not set")
+    end
+end
+--- primer run --record made.trace main.primer
+--- set
+PRIMER_CASE_PLACE=here
+--- prints
+5
+6
+2.0
+here
+not set
+--- says
+Recording to made.trace. It will hold everything the program reads, which may include secrets.
+--- has made.trace
+{"call": "foreign.abs", "module": "main", "line": 5, "args": [-5], "result": 5}
+{"call": "foreign.strlen", "module": "main", "line": 8, "args": ["héllo"], "result": 6}
+{"call": "foreign.floor", "module": "main", "line": 11, "args": [2.75], "result": 2.0}
+{"call": "foreign.getenv", "module": "main", "line": 14, "args": ["PRIMER_CASE_PLACE"], "result": "here"}
+{"call": "foreign.getenv", "module": "main", "line": 14, "args": ["PRIMER_CASE_NOT_SET"]}
+--- primer replay made.trace
+--- set
+PRIMER_CASE_PLACE=elsewhere
+--- prints
+5
+6
+2.0
+here
+not set
+--- says
+The replay did what was recorded.
+=== foreign: C code beside a module: text, bytes, truth values, small numbers and no result
+--- file main.primer
+module main
+
+import primer.console
+import mangle
+
+function main()
+    uses console
+    uses foreign "c"
+    console.print(mangle.loud("quiet"))
+    console.print("{mangle.backwards("abc".to_bytes())}")
+    console.print("{mangle.backwards("".to_bytes()).length()}")
+    console.print("{mangle.both(true, other: false)} {mangle.total(200, second: 100)}")
+    const first = mangle.loud("kept")
+    const second = mangle.loud("other")
+    console.print("{first} {second}")
+    mangle.note("seen")
+    console.print("{mangle.noted()}")
+end
+--- file mangle.primer
+// Text and bytes, changed by C code.
+module mangle
+
+// The text in capital letters.
+public foreign function loud(text: Text) returns Text
+    uses foreign "c"
+
+public foreign function backwards(data: Bytes) returns Bytes
+    uses foreign "c"
+
+public foreign function both(one: Boolean, other: Boolean) returns Boolean
+    uses foreign "c"
+
+public foreign function total(first: Byte, second: UInt16) returns Integer
+    uses foreign "c"
+
+public foreign function note(text: Text)
+    uses foreign "c"
+
+public foreign function noted() returns Integer
+    uses foreign "c"
+--- file mangle.c
+#include "primer.h"
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+static char kept[100];
+static int64_t count;
+
+const char *loud(const char *text) {
+    size_t length = strlen(text);
+    if (length >= sizeof kept) length = sizeof kept - 1;
+    for (size_t i = 0; i < length; i++) kept[i] = (char)toupper((unsigned char)text[i]);
+    kept[length] = '\0';
+    return kept;
+}
+
+struct primer_bytes backwards(const uint8_t *data, int64_t length) {
+    struct primer_bytes made = {malloc(length > 0 ? (size_t)length : 1), length};
+    for (int64_t i = 0; i < length; i++) made.data[i] = data[length - 1 - i];
+    return made;
+}
+
+bool both(bool one, bool other) { return one && other; }
+
+int64_t total(uint8_t first, uint16_t second) { return (int64_t)first + second; }
+
+void note(const char *text) { count += (int64_t)strlen(text); }
+
+int64_t noted(void) { return count; }
+--- run
+--- prints
+QUIET
+[99, 98, 97]
+0
+false 300
+KEPT OTHER
+4
+=== foreign: a program with C code beside a module, built and started
+--- file main.primer
+module main
+
+import primer.console
+import mangle
+
+function main()
+    uses console
+    uses foreign "c"
+    console.print(mangle.loud("quiet"))
+    console.print("{mangle.backwards("abc".to_bytes())}")
+    console.print("{mangle.backwards("".to_bytes()).length()}")
+    console.print("{mangle.both(true, other: false)} {mangle.total(200, second: 100)}")
+    const first = mangle.loud("kept")
+    const second = mangle.loud("other")
+    console.print("{first} {second}")
+    mangle.note("seen")
+    console.print("{mangle.noted()}")
+end
+--- file mangle.primer
+// Text and bytes, changed by C code.
+module mangle
+
+// The text in capital letters.
+public foreign function loud(text: Text) returns Text
+    uses foreign "c"
+
+public foreign function backwards(data: Bytes) returns Bytes
+    uses foreign "c"
+
+public foreign function both(one: Boolean, other: Boolean) returns Boolean
+    uses foreign "c"
+
+public foreign function total(first: Byte, second: UInt16) returns Integer
+    uses foreign "c"
+
+public foreign function note(text: Text)
+    uses foreign "c"
+
+public foreign function noted() returns Integer
+    uses foreign "c"
+--- file mangle.c
+#include "primer.h"
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+static char kept[100];
+static int64_t count;
+
+const char *loud(const char *text) {
+    size_t length = strlen(text);
+    if (length >= sizeof kept) length = sizeof kept - 1;
+    for (size_t i = 0; i < length; i++) kept[i] = (char)toupper((unsigned char)text[i]);
+    kept[length] = '\0';
+    return kept;
+}
+
+struct primer_bytes backwards(const uint8_t *data, int64_t length) {
+    struct primer_bytes made = {malloc(length > 0 ? (size_t)length : 1), length};
+    for (int64_t i = 0; i < length; i++) made.data[i] = data[length - 1 - i];
+    return made;
+}
+
+bool both(bool one, bool other) { return one && other; }
+
+int64_t total(uint8_t first, uint16_t second) { return (int64_t)first + second; }
+
+void note(const char *text) { count += (int64_t)strlen(text); }
+
+int64_t noted(void) { return count; }
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start made
+--- prints
+QUIET
+[99, 98, 97]
+0
+false 300
+KEPT OTHER
+4
+=== foreign: what a declaration cannot be
+--- file main.primer
+module main
+record P
+    x: Integer
+end
+foreign function one(items: List<Integer>) returns P
+    uses foreign "c"
+foreign function two(self: Integer)
+    uses foreign "c"
+foreign function three()
+foreign function four()
+    uses foreign
+foreign function five()
+    uses foreign "a", "b"
+foreign function six()
+    uses foreign "-lm"
+foreign function seven(x: Integer?) returns Integer?
+    uses foreign "c"
+foreign function main()
+    uses foreign "c"
+--- check
+--- problems
+main.primer:5:29 A foreign function cannot be given List<Integer>. What can be handed to C: Integer and the whole numbers of a fixed size, Byte, Float, Boolean, Text and Bytes.
+main.primer:5:52 A foreign function cannot give back P. What C can hand over: Integer and the whole numbers of a fixed size, Byte, Float, Boolean, Text, Text? and Bytes.
+main.primer:7:22 A foreign function is not called with a dot, so it has no `self`.
+main.primer:9:18 A foreign function says which library it is in, on a line under it: `uses foreign "sqlite3"`.
+main.primer:11:10 `foreign` names the libraries whose C code is used: `uses foreign "sqlite3"`.
+main.primer:12:18 A foreign function is in one library, and this one names 2.
+main.primer:15:18 A library is written by its name alone, as in "sqlite3": letters, digits and `_`, `-`, `.` or `+`.
+main.primer:16:27 A foreign function cannot be given Integer?. What can be handed to C: Integer and the whole numbers of a fixed size, Byte, Float, Boolean, Text and Bytes.
+main.primer:16:45 A foreign function cannot give back Integer?. What C can hand over: Integer and the whole numbers of a fixed size, Byte, Float, Boolean, Text, Text? and Bytes.
+main.primer:18:18 `main` is where a Primer program begins, so it cannot be a foreign function.
+=== foreign: it has no type parameters
+--- file main.primer
+module main
+foreign function one<T>(x: T)
+    uses foreign "c"
+--- check
+--- problems
+main.primer:2:21 A foreign function has no type parameters: C has no such thing.
+=== foreign: it only reads what it is given
+--- file main.primer
+module main
+foreign function one(change x: Integer)
+    uses foreign "c"
+--- check
+--- problems
+main.primer:2:22 A foreign function only reads what it is given, so its parameters have no `change`.
+=== foreign: it cannot fail
+--- file main.primer
+module main
+foreign function one() fails P
+    uses foreign "c"
+--- check
+--- problems
+main.primer:2:24 A foreign function cannot fail as a Primer function does. It gives back a number or a text that says how it went, and the function that calls it fails.
+=== foreign: it has no body
+--- file main.primer
+module main
+foreign function one() returns Integer
+    uses foreign "c"
+    return 1
+end
+--- check
+--- problems
+main.primer:4:5 A foreign function is its first line and its `uses` lines, and nothing more: what it does is written in C.
+=== foreign: it has no examples
+--- file main.primer
+module main
+foreign function one() returns Integer
+    uses foreign "c"
+    example one() == 1
+--- check
+--- problems
+main.primer:4:5 A foreign function is its first line and its `uses` lines, and nothing more: what it does is written in C.
+=== foreign: the word alone begins nothing
+--- file main.primer
+module main
+foreign
+function main()
+end
+--- check
+--- problems
+main.primer:2:1 Expected `import`, `record`, `variant` or `function`, but found `foreign`.
+=== foreign: every function that leads to C code says so, and names the library
+--- file main.primer
+module main
+import primer.console
+foreign function one() returns Integer
+    uses foreign "c"
+    uses files
+foreign function two() returns Integer
+    uses foreign "z"
+function plain() returns Integer
+    return one()
+end
+function wrong_library() returns Integer
+    uses foreign "c"
+    uses files
+    return two()
+end
+function narrow() returns Integer
+    uses foreign "c"
+    uses files under "data/"
+    return one()
+end
+function held() returns Integer
+    uses foreign "c"
+    uses files
+    var total = 0
+    atomically
+        total = one()
+    end
+    return total
+end
+function shown() returns Integer
+    uses foreign "c"
+    uses files
+    example shown() == 1
+    return one()
+end
+function main()
+    uses foreign under "c"
+    uses console to "x"
+end
+--- check
+--- problems
+main.primer:9:12 Function `one` uses `files`, but function `plain` does not declare it. Add `uses files` under its signature.
+main.primer:9:12 Function `one` uses `foreign "c"`, but function `plain` does not declare it. Add `uses foreign "c"` under its signature.
+main.primer:13:10 Function `wrong_library` declares `uses files` but never needs it.
+main.primer:14:12 Function `two` uses `foreign "z"`, but function `wrong_library` may only use `foreign "c"`.
+main.primer:19:12 Function `one` is C code that uses `files`, and nothing keeps C code to a part of it, but function `narrow` may only use `files under "data/"`.
+main.primer:26:17 Function `one` cannot be called inside `atomically`: it uses C code (line 3), and what C code does cannot be held back.
+main.primer:33:13 An example cannot call Function `shown`, because it uses `files`.
+main.primer:33:13 An example cannot call Function `shown`, because it uses `foreign`.
+main.primer:37:10 `foreign` is followed by its libraries, with no word between: `uses foreign "sqlite3"`.
+main.primer:37:10 Function `main` declares `uses foreign` but never needs it.
+main.primer:38:10 `console` takes no scope. The effects that do are `environment`, `files`, `foreign`, `network`, `process`.
+main.primer:38:10 Function `main` declares `uses console` but never needs it.
+=== foreign: in a function that is written where it is used, and in tasks
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+import primer.encoding
+import give
+
+function main()
+    uses console, environment
+    uses foreign "c", "m"
+    const halves: List<Float> = [1.5, 2.5]
+    const foreign = halves.map(function(one) give.floor(one))
+    console.print("{foreign}")
+    var counts: List<Integer> = []
+    together
+        start give.strlen("one")
+        start give.strlen("three")
+    end into counts
+    console.print("{counts}")
+    const which = environment.arguments()
+    if which.contains("zero")
+        const zero = encoding.from_hex("610062") else return
+        console.print("{give.strlen(zero.to_text() else "")}")
+    else if which.contains("nothing")
+        console.print(give.nothing_here())
+    else if which.contains("broken")
+        console.print(give.broken())
+    else if which.contains("long")
+        console.print("{give.too_long()}")
+    end
+end
+--- file give.primer
+module give
+
+public foreign function nothing_here() returns Text
+    uses foreign "c"
+
+public foreign function broken() returns Text
+    uses foreign "c"
+
+public foreign function too_long() returns Bytes
+    uses foreign "c"
+
+public foreign function strlen(text: Text) returns Integer
+    uses foreign "c"
+
+public foreign function floor(value: Float) returns Float
+    uses foreign "m"
+--- file give.c
+#include "primer.h"
+#include <stddef.h>
+const char *nothing_here(void) { return NULL; }
+const char *broken(void) { return "\xff\xfe"; }
+struct primer_bytes too_long(void) { struct primer_bytes made = {NULL, 5}; return made; }
+--- run
+--- prints
+[1.0, 2.0]
+[3, 5]
+=== foreign: what stops a program (zero)
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+import primer.encoding
+import give
+
+function main()
+    uses console, environment
+    uses foreign "c", "m"
+    const halves: List<Float> = [1.5, 2.5]
+    const foreign = halves.map(function(one) give.floor(one))
+    console.print("{foreign}")
+    var counts: List<Integer> = []
+    together
+        start give.strlen("one")
+        start give.strlen("three")
+    end into counts
+    console.print("{counts}")
+    const which = environment.arguments()
+    if which.contains("zero")
+        const zero = encoding.from_hex("610062") else return
+        console.print("{give.strlen(zero.to_text() else "")}")
+    else if which.contains("nothing")
+        console.print(give.nothing_here())
+    else if which.contains("broken")
+        console.print(give.broken())
+    else if which.contains("long")
+        console.print("{give.too_long()}")
+    end
+end
+--- file give.primer
+module give
+
+public foreign function nothing_here() returns Text
+    uses foreign "c"
+
+public foreign function broken() returns Text
+    uses foreign "c"
+
+public foreign function too_long() returns Bytes
+    uses foreign "c"
+
+public foreign function strlen(text: Text) returns Integer
+    uses foreign "c"
+
+public foreign function floor(value: Float) returns Float
+    uses foreign "m"
+--- file give.c
+#include "primer.h"
+#include <stddef.h>
+const char *nothing_here(void) { return NULL; }
+const char *broken(void) { return "\xff\xfe"; }
+struct primer_bytes too_long(void) { struct primer_bytes made = {NULL, 5}; return made; }
+--- run
+--- arguments
+zero
+--- prints
+[1.0, 2.0]
+[3, 5]
+--- stops 12
+A text given to `give.strlen` has a zero byte in it, and for C code a text ends there.
+=== foreign: what stops a program (nothing)
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+import primer.encoding
+import give
+
+function main()
+    uses console, environment
+    uses foreign "c", "m"
+    const halves: List<Float> = [1.5, 2.5]
+    const foreign = halves.map(function(one) give.floor(one))
+    console.print("{foreign}")
+    var counts: List<Integer> = []
+    together
+        start give.strlen("one")
+        start give.strlen("three")
+    end into counts
+    console.print("{counts}")
+    const which = environment.arguments()
+    if which.contains("zero")
+        const zero = encoding.from_hex("610062") else return
+        console.print("{give.strlen(zero.to_text() else "")}")
+    else if which.contains("nothing")
+        console.print(give.nothing_here())
+    else if which.contains("broken")
+        console.print(give.broken())
+    else if which.contains("long")
+        console.print("{give.too_long()}")
+    end
+end
+--- file give.primer
+module give
+
+public foreign function nothing_here() returns Text
+    uses foreign "c"
+
+public foreign function broken() returns Text
+    uses foreign "c"
+
+public foreign function too_long() returns Bytes
+    uses foreign "c"
+
+public foreign function strlen(text: Text) returns Integer
+    uses foreign "c"
+
+public foreign function floor(value: Float) returns Float
+    uses foreign "m"
+--- file give.c
+#include "primer.h"
+#include <stddef.h>
+const char *nothing_here(void) { return NULL; }
+const char *broken(void) { return "\xff\xfe"; }
+struct primer_bytes too_long(void) { struct primer_bytes made = {NULL, 5}; return made; }
+--- run
+--- arguments
+nothing
+--- prints
+[1.0, 2.0]
+[3, 5]
+--- stops 3
+`give.nothing_here` gave no text. If it can do that, declare it with `returns Text?`.
+=== foreign: what stops a program (broken)
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+import primer.encoding
+import give
+
+function main()
+    uses console, environment
+    uses foreign "c", "m"
+    const halves: List<Float> = [1.5, 2.5]
+    const foreign = halves.map(function(one) give.floor(one))
+    console.print("{foreign}")
+    var counts: List<Integer> = []
+    together
+        start give.strlen("one")
+        start give.strlen("three")
+    end into counts
+    console.print("{counts}")
+    const which = environment.arguments()
+    if which.contains("zero")
+        const zero = encoding.from_hex("610062") else return
+        console.print("{give.strlen(zero.to_text() else "")}")
+    else if which.contains("nothing")
+        console.print(give.nothing_here())
+    else if which.contains("broken")
+        console.print(give.broken())
+    else if which.contains("long")
+        console.print("{give.too_long()}")
+    end
+end
+--- file give.primer
+module give
+
+public foreign function nothing_here() returns Text
+    uses foreign "c"
+
+public foreign function broken() returns Text
+    uses foreign "c"
+
+public foreign function too_long() returns Bytes
+    uses foreign "c"
+
+public foreign function strlen(text: Text) returns Integer
+    uses foreign "c"
+
+public foreign function floor(value: Float) returns Float
+    uses foreign "m"
+--- file give.c
+#include "primer.h"
+#include <stddef.h>
+const char *nothing_here(void) { return NULL; }
+const char *broken(void) { return "\xff\xfe"; }
+struct primer_bytes too_long(void) { struct primer_bytes made = {NULL, 5}; return made; }
+--- run
+--- arguments
+broken
+--- prints
+[1.0, 2.0]
+[3, 5]
+--- stops 6
+`give.broken` gave a text that is not UTF-8.
+=== foreign: what stops a program (long)
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+import primer.encoding
+import give
+
+function main()
+    uses console, environment
+    uses foreign "c", "m"
+    const halves: List<Float> = [1.5, 2.5]
+    const foreign = halves.map(function(one) give.floor(one))
+    console.print("{foreign}")
+    var counts: List<Integer> = []
+    together
+        start give.strlen("one")
+        start give.strlen("three")
+    end into counts
+    console.print("{counts}")
+    const which = environment.arguments()
+    if which.contains("zero")
+        const zero = encoding.from_hex("610062") else return
+        console.print("{give.strlen(zero.to_text() else "")}")
+    else if which.contains("nothing")
+        console.print(give.nothing_here())
+    else if which.contains("broken")
+        console.print(give.broken())
+    else if which.contains("long")
+        console.print("{give.too_long()}")
+    end
+end
+--- file give.primer
+module give
+
+public foreign function nothing_here() returns Text
+    uses foreign "c"
+
+public foreign function broken() returns Text
+    uses foreign "c"
+
+public foreign function too_long() returns Bytes
+    uses foreign "c"
+
+public foreign function strlen(text: Text) returns Integer
+    uses foreign "c"
+
+public foreign function floor(value: Float) returns Float
+    uses foreign "m"
+--- file give.c
+#include "primer.h"
+#include <stddef.h>
+const char *nothing_here(void) { return NULL; }
+const char *broken(void) { return "\xff\xfe"; }
+struct primer_bytes too_long(void) { struct primer_bytes made = {NULL, 5}; return made; }
+--- run
+--- arguments
+long
+--- prints
+[1.0, 2.0]
+[3, 5]
+--- stops 9
+`give.too_long` gave bytes with a length that cannot be.
+=== foreign: C code that is reached inside atomically through a function value stops the program
+--- file main.primer
+module main
+
+import primer.console
+
+foreign function labs(value: Integer) returns Integer
+    uses foreign "c"
+
+function apply(value: Integer, with: function(Integer) returns Integer) returns Integer
+    var result = 0
+    atomically
+        result = with(value)
+    end
+    return result
+end
+
+function main()
+    uses console
+    uses foreign "c"
+    console.print("{apply(-3, with: function(one) labs(one))}")
+end
+--- run
+--- stops 5
+`main.labs`, which is C code, cannot be used inside `atomically`: it cannot be held back until the block ends.
+=== foreign: a library that is not there
+--- file main.primer
+module main
+
+foreign function nowhere() returns Integer
+    uses foreign "no-such-library"
+
+function main()
+    uses foreign "no-such-library"
+    const got = nowhere()
+end
+--- run
+--- says
+${said}
+--- status 1
+=== foreign: the word is not kept for it
+--- file main.primer
+module main
+
+import primer.console
+
+function foreign(function_count: Integer) returns Integer
+    return function_count + 1
+end
+
+function main()
+    uses console
+    const foreign_one = foreign(1)
+    var seen = [foreign_one]
+    console.print("{seen}")
+end
+--- run
+--- prints
+[2]
+=== foreign: how it is laid out, and what its page says
+--- file main.primer
+// Lengths, by C.
+module main
+// How many bytes the text has.
+public foreign   function strlen ( text:Text )returns Integer
+uses foreign "c"
+public foreign function getenv(name: Text) returns Text?
+uses foreign "c"
+uses environment
+public function main()
+end
+--- primer format main.primer
+--- prints
+Formatted main.primer
+--- leaves main.primer
+// Lengths, by C.
+module main
+
+// How many bytes the text has.
+public foreign function strlen(text: Text) returns Integer
+    uses foreign "c"
+
+public foreign function getenv(name: Text) returns Text?
+    uses foreign "c"
+    uses environment
+
+public function main()
+end
+--- primer doc main.primer
+--- prints
+# Module `main`
+
+Lengths, by C.
+
+Its functions use `environment`, `foreign`.
+
+Functions: `strlen`, `getenv`, `main`
+
+## Functions
+
+### `strlen`
+
+```
+foreign function strlen(text: Text) returns Integer
+    uses foreign "c"
+```
+
+How many bytes the text has.
+
+### `getenv`
+
+```
+foreign function getenv(name: Text) returns Text?
+    uses foreign "c"
+    uses environment
+```
+
+### `main`
+
+```
+function main()
+```
+=== foreign: the example program
+--- primer run $PRIMER/examples/c_code/main.primer
+--- prints
+5.0
+The ring has room for 3 more byte(s), not 5.
+5 byte(s) in the ring
+took he, 3 left
+lloworld
+This ring is closed.
+--- primer check --effects $PRIMER/examples/c_code/main.primer
+--- prints
+console
+foreign c, m
+C code that is part of the program, not checked: $PRIMER/examples/c_code/ring.c
+=== foreign: only one task at a time is in the C code of a library
+--- file main.primer
+module main
+
+import primer.console
+
+foreign function bump() returns Integer
+    uses foreign "c"
+
+function many(times: Integer) returns Integer
+    uses foreign "c"
+    var last = 0
+    for one in range(1, to: times)
+        last = bump()
+    end
+    return last
+end
+
+function main()
+    uses console
+    uses foreign "c"
+    var reached: List<Integer> = []
+    together
+        start many(3000)
+        start many(3000)
+        start many(3000)
+        start many(3000)
+    end into reached
+    console.print("{reached.maximum() else 0}")
+end
+--- file main.c
+#include "primer.h"
+
+static int64_t count;
+
+/* Not written for threads: another thread that came between the two lines would lose a count. */
+int64_t bump(void) {
+    volatile int64_t now = count;
+    for (volatile int i = 0; i < 20; i++) {}
+    count = now + 1;
+    return count;
+}
+--- run
+--- prints
+12000
+=== foreign: the same C code under a name of its own
+--- file main.primer
+module main
+
+import primer.console
+
+foreign function length_times_100(of: Text) returns Integer
+    uses foreign "c"
+
+foreign function strlen(of: Text) returns Integer
+    uses foreign "c"
+
+function main()
+    uses console
+    uses foreign "c"
+    console.print("{length_times_100("hello")} {strlen("hello")}")
+end
+--- file main.c
+#include <stdint.h>
+#include <string.h>
+int64_t length_times_100(const char *of) { return (int64_t)strlen(of) * 100; }
+--- run
+--- prints
+500 5
+=== foreign: C code beside a module is left out of a program that never calls it
+--- file main.primer
+module main
+
+import primer.console
+import util
+
+function main()
+    uses console
+    console.print("{util.double(21)}")
+end
+--- file util.primer
+module util
+
+foreign function quiet() returns Integer
+    uses foreign "c"
+
+public function double(n: Integer) returns Integer
+    return n * 2
+end
+
+// Nothing calls this either, so the program does not need the C code for it.
+function unused() returns Integer
+    uses foreign "c"
+    return quiet()
+end
+--- file util.c
+#include <stdint.h>
+#include <stdio.h>
+int64_t quiet(void) { return 7; }
+__attribute__((constructor)) static void first(void) { printf("the C code ran before main\n"); fflush(stdout); }
+--- run
+--- prints
+42
+--- check --effects
+--- prints
+console
+=== foreign: the same C code is part of a program that calls it, and the report says so
+--- file main.primer
+module main
+
+import primer.console
+import util
+
+function main()
+    uses console
+    uses foreign "c"
+    console.print("{util.double(21)} {util.quiet()}")
+end
+--- file util.primer
+module util
+
+public foreign function quiet() returns Integer
+    uses foreign "c"
+
+public function double(n: Integer) returns Integer
+    return n * 2
+end
+--- file util.c
+#include <stdint.h>
+#include <stdio.h>
+int64_t quiet(void) { return 7; }
+__attribute__((constructor)) static void first(void) { printf("the C code ran before main\n"); fflush(stdout); }
+--- run
+--- prints
+the C code ran before main
+42 7
+--- check --effects
+--- prints
+console
+foreign c
+C code that is part of the program, not checked: util.c
+=== foreign: C code that is reached through a function of an interface is part of the program
+--- file main.primer
+module main
+
+import primer.console
+
+interface Counted
+    function count(self) returns Integer
+        uses foreign "c"
+end
+
+record Box implements Counted
+    size: Integer
+end
+
+foreign function seven() returns Integer
+    uses foreign "c"
+
+function count(self: Box) returns Integer
+    uses foreign "c"
+    return self.size + seven()
+end
+
+function total(of: Counted) returns Integer
+    uses foreign "c"
+    return of.count()
+end
+
+function main()
+    uses console
+    uses foreign "c"
+    console.print("{total(Box(size: 1))}")
+end
+--- file main.c
+#include <stdint.h>
+int64_t seven(void) { return 7; }
+--- run
+--- prints
+8
+=== foreign: examples are tried without the C code, which they cannot call
+--- file main.primer
+module main
+
+import primer.console
+
+foreign function seven() returns Integer
+    uses foreign "c"
+
+function eight() returns Integer
+    uses foreign "c"
+    return seven() + 1
+end
+
+function double(n: Integer) returns Integer
+    example double(4) == 8
+
+    return n * 2
+end
+
+function main()
+    uses console
+    uses foreign "c"
+    console.print("{eight()}")
+end
+--- file main.c
+#include <stdint.h>
+#include <stdio.h>
+int64_t seven(void) { return 7; }
+__attribute__((constructor)) static void first(void) { printf("the C code ran before main\n"); fflush(stdout); }
+--- test
+--- prints
+1 example(s) passed, 0 failed.
+--- run
+--- prints
+the C code ran before main
+8

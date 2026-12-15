@@ -1,0 +1,46 @@
+// Record and replay: a run that depends on chance can be recorded, and then run again exactly.
+//
+//     ./primer run --record dice.trace examples/record_replay.primer
+//     ./primer replay dice.trace
+//
+// The program rolls two dice five times. A double six ends the game early, in about one run in eight.
+// A recording of such a run ends the same way every time it is replayed, with the same rolls and the
+// same time on the clock, which is what finding the cause of a rare problem needs.
+module record_replay
+
+import primer.console
+import primer.random
+import primer.clock
+
+record Unlucky
+    round: Integer
+end
+
+function roll_two() returns Integer
+    uses random
+    return random.integer(1, to: 6) + random.integer(1, to: 6)
+end
+
+function play(rounds: Integer) returns Integer fails Unlucky
+    uses console, random
+    var total = 0
+    for round in range(1, to: rounds)
+        const roll = roll_two()
+        if roll == 12
+            fail Unlucky(round: round)
+        end
+        console.print("Roll {round}: {roll}")
+        total = total + roll
+    end
+    return total
+end
+
+function main()
+    uses console, random, clock
+    const started = clock.now()
+    const total = play(5) else
+        console.print("A double six in roll {error.round}. Game over.")
+        return
+    end
+    console.print("Total: {total}, in {clock.now() - started} seconds")
+end

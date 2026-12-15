@@ -1,0 +1,101 @@
+// Values that may be absent.
+module absent
+
+import primer.console
+
+function nickname(names: List<Text>) returns Text?
+    if names.is_empty()
+        return nothing
+    end
+    return names[0].slice(0, length: 1)
+end
+
+function position(words: List<Text>, wanted: Text) returns Integer?
+    var index = 0
+    for word in words
+        if word == wanted
+            return index
+        end
+        index = index + 1
+    end
+    return nothing
+end
+
+function describe(count: Integer?, flag: Boolean?, name: Text?) returns Text
+    return "{count} {flag} {name}"
+end
+
+function main()
+    uses console
+
+    const none: List<Text> = []
+    console.print("{nickname(["zed"]) else "?"} {nickname(none) else "?"} {nickname(none) == nothing}")
+    const words = ["a", "b", "c"]
+    console.print("{position(words, wanted: "c") else -1} {position(words, wanted: "z") else -1}")
+    console.print("{position(words, wanted: "z") == nothing} {position(words, wanted: "a") == 0}")
+    console.print("{describe(3, flag: true, name: "x")} / {describe(nothing, flag: nothing, name: nothing)}")
+    var maybe: Text? = nothing
+    console.print("{maybe}")
+    maybe = "now set"
+    console.print("{maybe} {maybe == nothing} {words.first()} {none.first()} {[4, 5].last()}")
+    var people = [Person(name: "Ann", nickname: "annie", scores: []), Person(name: "Bo", nickname: nothing, scores: [3, 9, 4]),
+        Person(name: "Cy", nickname: nothing, scores: [])]
+    for person in people
+        console.print(greet(person))
+    end
+    if const nick = people[0].nickname
+        console.print(nick.to_upper())
+        people[0].nickname = nothing  // allowed: `nick` is not used again
+    end
+    if const nick = people[0].nickname
+        console.print("not reached {nick}")
+    else
+        console.print("no nickname now")
+    end
+    console.print("{longest(["aa", "bbbb", "c"])} {longest([])}")
+    console.print("{first_score(person_called("Ann"))} {first_score(person_called("nobody"))}")
+    var kept = person_called("Bo")
+    const taken = move kept else Person(name: "none", nickname: nothing, scores: [])
+    console.print(taken.name)
+end
+
+function person_called(name: Text) returns Person?
+    if name == "nobody"
+        return nothing
+    end
+    return Person(name: name.copy(), nickname: nothing, scores: [7, 3])
+end
+
+// `move maybe else ...` hands over what was inside a named value that may be absent.
+function first_score(maybe: Person?) returns Text
+    const mine = maybe.copy()
+    const person = move mine else return "no one"
+    return "{person.name}: {person.scores[0]}"
+end
+
+record Person
+    name: Text
+    nickname: Text?
+    scores: List<Integer>
+end
+
+// `if const` runs its branch only when a value is present.
+function greet(person: Person) returns Text
+    if const nick = person.nickname
+        return "hi {nick}"
+    else if const best = person.scores.sort().last()
+        return "hello {person.name}, best {best}"
+    end
+    return "hello {person.name}"
+end
+
+function longest(words: List<Text>) returns Text
+    if const word = words.sort_by(size).last()
+        return word  // a newly made value, so it can be given away
+    end
+    return "none"
+end
+
+function size(word: Text) returns Integer
+    return word.length()
+end

@@ -1,0 +1,34 @@
+# Modules
+
+- [`aead`](aead.md): Authenticated encryption with additional data: the building block that protocols such as TLS are
+- [`argon2`](argon2.md): Argon2id (RFC 9106): hashing a password so that guessing it costs memory as well as time, and the
+- [`collections`](collections.md): Extra collections: a double-ended queue (`Deque<T>`), a binary min-heap (`Heap<T>`), and a map kept in
+- [`crypto`](crypto.md): Cryptography: hashes, keys made from other keys, authenticated encryption, a post-quantum key exchange
+- [`csv`](csv.md): Spreadsheet-style data: rows of fields with commas between them, as RFC 4180 has it and as
+- [`curve25519`](curve25519.md): X25519 (RFC 7748): the key exchange on Curve25519 that TLS uses, and the classical half of the
+- [`der`](der.md): Reading DER (ITU-T X.690): the strict form of ASN.1 that certificates are written in.
+- [`ecdsa`](ecdsa.md): ECDSA on the curves P-256 and P-384 (FIPS 186-5), what many certificates and TLS servers sign with,
+- [`encoding`](encoding.md): Bytes written as text, in base 16 and in base 64.
+- [`gzip`](gzip.md): gzip: bytes packed so that they take less room, and unpacked again.
+- [`http`](http.md): HTTP on top of `primer.network`: asking a server for something, and answering as a server.
+- [`https`](https.md): HTTP over TLS: asking a server at an `https://` address. Nobody on the way can read or change what is
+- [`io`](io.md): Streaming I/O: Reader and Writer interfaces, in-memory streams, buffered line reading and writing,
+- [`json`](json.md): JSON: reading it into a value that can be taken apart, and writing such a value as text.
+- [`math`](math.md): Constants, and functions of two numbers. What is done to one number is that number's own function:
+- [`mldsa`](mldsa.md): ML-DSA-65 (FIPS 204): digital signatures that a quantum computer is not known to break. Packages on a
+- [`mlkem`](mlkem.md): ML-KEM-768 (FIPS 203): key exchange that a quantum computer is not known to break. TLS uses it
+- [`modular`](modular.md): Arithmetic with large whole numbers modulo an odd number: what checking RSA and ECDSA signatures needs.
+- [`options`](options.md): The options a program is started with: `--verbose`, `-o out.txt`, and the arguments after them.
+- [`paths`](paths.md): Paths: the names of files and folders, taken apart and put together.
+- [`pattern`](pattern.md): Patterns: saying what shape a piece of text has, and finding the pieces of that shape.
+- [`rng`](rng.md): Deterministic seeded pseudo-random number generator (xoshiro256** seeded via SplitMix64).
+- [`rsa`](rsa.md): Checking RSA signatures (RFC 8017): what most certificates on the web are still signed with. Only
+- [`secrets`](secrets.md): Secrets from outside the program: a key, a token or a password, read straight into a secret record.
+- [`semver`](semver.md): Semantic Versioning 2.0.0: parsing, ordering (`Comparable`), and version requirement matching.
+- [`store`](store.md): A store of keys and values that is kept in one file, and survives a crash.
+- [`tar`](tar.md): tar: many files and folders as one run of bytes, the format of `.tar` files.
+- [`time`](time.md): Dates and times of day: a moment as a calendar and a clock show it, and as text.
+- [`tls`](tls.md): TLS 1.3 (RFC 8446) on top of `primer.network`: a connection that nobody between the two sides can read
+- [`toml`](toml.md): TOML 1.0 configuration parser and writer.
+- [`url`](url.md): Addresses: `https://example.com:8443/notes/may?page=2#top` taken apart and put together.
+- [`x509`](x509.md): Certificates (X.509, RFC 5280): reading them, and checking that a chain of them proves that a server

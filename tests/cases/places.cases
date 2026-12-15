@@ -1,0 +1,98 @@
+=== place: what a place is of, and what it needs
+--- file main.primer
+module main
+import primer.hardware
+record Regs layout little_endian
+ data: UInt32
+ inner: Inner
+end
+record Inner layout little_endian
+ a: UInt16
+end
+record Plain
+ n: Integer
+end
+function no_effect(regs: hardware.Place<Regs>) returns UInt32
+ return regs.data
+end
+function wrong(regs: hardware.Place<Plain>)
+ uses hardware
+ hardware.write_byte(0, value: 0)
+end
+function main()
+ uses hardware
+ const a = hardware.at(Plain, address: 0)
+ const b = hardware.at(Regs)
+ const c = hardware.at(Regs, address: "x")
+ hardware.write_byte(0, value: 0)
+end
+--- check
+--- problems
+main.primer:14:14 Reading the memory at a place uses `hardware`, but function `no_effect` does not declare it. Add `uses hardware` under its signature.
+main.primer:16:22 A place is of a record with a layout: `hardware.Place<Pl011>`.
+main.primer:22:24 `hardware.at` takes the name of a record with a layout, and the address where it is: `hardware.at(Pl011, address: 0x0900_0000)`.
+main.primer:23:21 `hardware.at` needs the address: `hardware.at(Pl011, address: 0x0900_0000)`.
+main.primer:24:39 The address of a place is an Integer, and this is Text.
+=== place: its fields, and what it has
+--- file main.primer
+module main
+import primer.hardware
+record Regs layout little_endian
+ data: UInt32
+ inner: Inner
+end
+record Inner layout little_endian
+ a: UInt16
+end
+function main()
+ uses hardware
+ const regs = hardware.at(Regs, address: 0x1000)
+ const d = regs.missing
+ regs.inner = Inner(a: 1)
+ regs.clear()
+ regs.data = 5
+ regs.inner.a = 2
+ const now = regs.read()
+ regs.write(now)
+end
+--- check
+--- problems
+main.primer:13:17 Record `Regs` has no field `missing`. Its fields are: data, inner.
+main.primer:14:2 This field is a record with a layout, which is written with `write`: `regs.inner.write(value)`, or its own fields one at a time.
+main.primer:15:7 A place has `read()`, the record as it is in memory now, `write(value)`, and `address()`. Its fields are read and written by their names: `place.data`. `clear` is none of these.
+=== place: atomics, and the fields they are on
+--- file main.primer
+module main
+import primer.hardware
+record Little layout little_endian
+ tag: UInt16
+ small: UInt16
+ count: UInt32
+ odd: Byte
+ late: UInt32
+end
+record Big layout big_endian
+ count: UInt32
+end
+function main()
+ uses hardware
+ const little = hardware.at(Little, address: 0x1000)
+ const big = hardware.at(Big, address: 0x2000)
+ const a = little.small.add(1)
+ const b = big.count.exchange(2)
+ const c = little.late.load()
+ const d = little.count.swap_if(0, now: "one")
+ const e = little.count.add(1)
+ little.count.store(0)
+ const f = little.count.swap_if(0, now: 1)
+ const g = little.count.set_bits(4)
+ const h = little.count.clear_bits(4)
+ const i = little.count.subtract(1)
+ const j = little.count.bit_and(4)
+end
+--- check
+--- problems
+main.primer:17:25 An atomic `add` is on a field that is a UInt32, an Int32 or a UInt64, and `small` is UInt16.
+main.primer:18:22 An atomic `exchange` is on a field of a record with `layout little_endian`, the order the processor keeps numbers in; `Big` has the highest byte first.
+main.primer:19:24 An atomic `load` needs its field at a multiple of its size, 4 bytes, from the start of the record, and `late` is at 9.
+main.primer:20:41 `swap_if` expects UInt32 for `now`, but this is Text.

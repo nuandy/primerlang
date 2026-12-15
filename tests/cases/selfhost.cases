@@ -1,0 +1,1371 @@
+=== checker in primer: mistakes with a library module
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+import primer.probe
+--- check library
+--- problems
+main.primer:4:1 `primer.probe` is already imported.
+=== checker in primer: mistakes with a library module (2)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+import primer.inner
+import primer.inner
+--- check library
+--- problems
+main.primer:5:1 `primer.inner` is already imported.
+=== checker in primer: mistakes with a library module (3)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+import probe
+--- check library
+--- problems
+main.primer:4:1 `primer.probe` and `probe` would both be called `probe` in this file. A file can import only one of them.
+=== checker in primer: mistakes with a library module (4)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+function f() returns probe.Point
+ return probe.Point(x: 1)
+end
+--- check library
+--- problems
+main.primer:5:15 Creating `probe.Point` needs a value for: y.
+=== checker in primer: mistakes with a library module (5)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+function f() returns probe.Missing
+ return probe.missing()
+end
+--- check library
+--- problems
+main.primer:4:22 Unknown type `probe.Missing`.
+main.primer:5:15 Module `probe` has no function or record named `missing`.
+=== checker in primer: mistakes with a library module (6)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+function f() returns Integer
+ return probe.halve(3)
+end
+--- check library
+--- problems
+main.primer:5:15 `probe.halve` can fail with Trouble. Handle it with `else`, or pass it on with `try`.
+=== checker in primer: mistakes with a library module (7)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+function f() returns Integer fails probe.Trouble
+ return try probe.halve(3)
+end
+function g() returns Integer
+ return f() else error.nothing
+end
+--- check library
+--- problems
+main.primer:8:24 Record `Trouble` has no field `nothing`. Its fields are: reason.
+=== checker in primer: mistakes with a library module (8)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+function f()
+ probe.greet(probe.Point(x: 1, y: 2))
+end
+--- check library
+--- problems
+main.primer:5:8 Function `probe.greet` uses `console`, but function `f` does not declare it. Add `uses console` under its signature.
+main.primer:5:20 `probe.greet` expects Named for `who`, but this is Point. `Point` does not list `Named` after `implements`.
+=== checker in primer: mistakes with a library module (9)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+function f()
+ uses console
+ probe.greet(probe.Point(x: 1, y: 2))
+end
+--- check library
+--- problems
+main.primer:6:20 `probe.greet` expects Named for `who`, but this is Point. `Point` does not list `Named` after `implements`.
+=== checker in primer: mistakes with a library module (10)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+record Cat implements probe.Named
+ called: Text
+end
+--- check library
+--- problems
+main.primer:4:23 `Cat` says it implements `Named`, so it needs a function `name`. Write: `function name(self: Cat) returns Text`.
+=== checker in primer: mistakes with a library module (11)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+function f(shape: probe.Shape) returns Integer
+ match shape
+  case circle(radius)
+   return radius
+ end
+end
+--- check library
+--- problems
+main.primer:5:2 This `match` does not handle: square, nothing_at_all. Add those cases, or an `else`.
+=== checker in primer: mistakes with a library module (12)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+function f() returns probe.Pair<Integer, Text>
+ return probe.swap(probe.Pair(first: 1, second: 2))
+end
+--- check library
+--- problems
+main.primer:5:38 Field `first` is Text, but this value is Integer.
+=== checker in primer: mistakes with a library module (13)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+function f() returns Integer
+ return probe.far(probe.Point(x: 1, y: 2)).miles
+end
+--- check library
+--- problems
+main.primer:5:44 Record `Distance` has no field `miles`. Its fields are: steps.
+=== checker in primer: mistakes with a library module (14)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+function f() returns inner.Distance
+ return probe.far(probe.Point(x: 1, y: 2))
+end
+--- check library
+--- problems
+main.primer:4:22 Unknown type `inner.Distance`.
+=== checker in primer: mistakes with a library module (15)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+function f() returns Integer
+ return probe.Shape.circle(radius: 1).area(2)
+end
+--- check library
+--- problems
+main.primer:5:39 `area` takes 0 argument(s), but 1 given.
+=== checker in primer: mistakes with a library module (16)
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+function f() returns Integer
+ const probe = 1
+ return probe
+end
+--- check library
+--- problems
+main.primer:5:8 The name `probe` is already used by an imported module. Choose a different name.
+=== checker in primer: the header for a library module is correct
+--- file main.primer
+module main
+import primer.console
+import primer.probe
+--- check library
+=== checker in primer: the header itself is correct
+--- file main.primer
+module main
+import primer.console
+import primer.files
+record P
+ a: Integer
+ b: List<Integer>
+end
+variant V
+ one
+ two(x: Integer, y: Text)
+end
+function eat(move xs: List<Integer>)
+end
+function grow(change xs: List<Integer>)
+ xs.add(1)
+end
+function both(change a: List<Integer>, b: List<Integer>)
+end
+function twice(self: Integer) returns Integer
+ return self * 2
+end
+function add(a: Integer, b: Integer) returns Integer
+ return a + b
+end
+function shout(t: Text) returns Text
+ uses console
+ console.print(t)
+ return t.copy()
+end
+function parse(t: Text) returns Integer fails ConversionError
+ return try t.to_integer()
+end
+function nothing_back()
+end
+--- check
+=== lexer in primer: interpreted lexer agrees too
+--- primer run $PRIMER/compiler/show_tokens.primer $PRIMER/examples/ownership.primer
+--- prints
+2:1 keyword ["module"]
+2:8 name ["ownership"]
+2:17 newline ["\n"]
+4:1 keyword ["import"]
+4:8 name ["primer"]
+4:14 op ["."]
+4:15 name ["console"]
+4:22 newline ["\n"]
+6:1 keyword ["record"]
+6:8 name ["Item"]
+6:12 newline ["\n"]
+7:5 name ["name"]
+7:9 op [":"]
+7:11 name ["Text"]
+7:15 newline ["\n"]
+8:5 name ["quantity"]
+8:13 op [":"]
+8:15 name ["Integer"]
+8:22 newline ["\n"]
+9:1 keyword ["end"]
+9:4 newline ["\n"]
+12:1 keyword ["function"]
+12:10 name ["describe"]
+12:18 op ["("]
+12:19 name ["self"]
+12:23 op [":"]
+12:25 name ["Item"]
+12:29 op [")"]
+12:31 keyword ["returns"]
+12:39 name ["Text"]
+12:43 newline ["\n"]
+13:5 keyword ["return"]
+13:12 string [""] code@13:14["self.quantity"] text[" x "] code@13:32["self.name"]
+13:43 newline ["\n"]
+14:1 keyword ["end"]
+14:4 newline ["\n"]
+17:1 keyword ["function"]
+17:10 name ["restock"]
+17:17 op ["("]
+17:18 keyword ["change"]
+17:25 name ["item"]
+17:29 op [":"]
+17:31 name ["Item"]
+17:35 op [","]
+17:37 name ["amount"]
+17:43 op [":"]
+17:45 name ["Integer"]
+17:52 op [")"]
+17:53 newline ["\n"]
+18:5 name ["item"]
+18:9 op ["."]
+18:10 name ["quantity"]
+18:19 op ["="]
+18:21 name ["item"]
+18:25 op ["."]
+18:26 name ["quantity"]
+18:35 op ["+"]
+18:37 name ["amount"]
+18:43 newline ["\n"]
+19:1 keyword ["end"]
+19:4 newline ["\n"]
+22:1 keyword ["function"]
+22:10 name ["archive"]
+22:17 op ["("]
+22:18 keyword ["move"]
+22:23 name ["items"]
+22:28 op [":"]
+22:30 name ["List"]
+22:34 op ["<"]
+22:35 name ["Item"]
+22:39 op [">"]
+22:40 op [")"]
+22:42 keyword ["returns"]
+22:50 name ["Integer"]
+22:57 newline ["\n"]
+23:5 keyword ["return"]
+23:12 name ["items"]
+23:17 op ["."]
+23:18 name ["length"]
+23:24 op ["("]
+23:25 op [")"]
+23:26 newline ["\n"]
+24:1 keyword ["end"]
+24:4 newline ["\n"]
+26:1 keyword ["function"]
+26:10 name ["main"]
+26:14 op ["("]
+26:15 op [")"]
+26:16 newline ["\n"]
+27:5 keyword ["uses"]
+27:10 name ["console"]
+27:17 newline ["\n"]
+29:5 keyword ["var"]
+29:9 name ["widget"]
+29:16 op ["="]
+29:18 name ["Item"]
+29:22 op ["("]
+29:23 name ["name"]
+29:27 op [":"]
+29:29 string [""] text["widget"]
+29:37 op [","]
+29:39 name ["quantity"]
+29:47 op [":"]
+29:49 integer ["2"]
+29:50 op [")"]
+29:51 newline ["\n"]
+30:5 name ["restock"]
+30:12 op ["("]
+30:13 keyword ["change"]
+30:20 name ["widget"]
+30:26 op [","]
+30:28 name ["amount"]
+30:34 op [":"]
+30:36 integer ["5"]
+30:37 op [")"]
+30:38 newline ["\n"]
+31:5 name ["console"]
+31:12 op ["."]
+31:13 name ["print"]
+31:18 op ["("]
+31:19 name ["widget"]
+31:25 op ["."]
+31:26 name ["describe"]
+31:34 op ["("]
+31:35 op [")"]
+31:36 op [")"]
+31:37 newline ["\n"]
+33:5 keyword ["const"]
+33:11 name ["spare"]
+33:17 op ["="]
+33:19 name ["widget"]
+33:25 op ["."]
+33:26 name ["copy"]
+33:30 op ["("]
+33:31 op [")"]
+33:34 newline ["\n"]
+34:5 keyword ["var"]
+34:9 name ["shelf"]
+34:14 op [":"]
+34:16 name ["List"]
+34:20 op ["<"]
+34:21 name ["Item"]
+34:25 op [">"]
+34:27 op ["="]
+34:29 op ["["]
+34:30 op ["]"]
+34:31 newline ["\n"]
+35:5 name ["shelf"]
+35:10 op ["."]
+35:11 name ["add"]
+35:14 op ["("]
+35:15 keyword ["move"]
+35:20 name ["widget"]
+35:26 op [")"]
+35:34 newline ["\n"]
+36:5 name ["shelf"]
+36:10 op ["."]
+36:11 name ["add"]
+36:14 op ["("]
+36:15 keyword ["move"]
+36:20 name ["spare"]
+36:25 op [")"]
+36:26 newline ["\n"]
+38:5 keyword ["for"]
+38:9 name ["item"]
+38:14 keyword ["in"]
+38:17 name ["shelf"]
+38:24 newline ["\n"]
+39:9 name ["console"]
+39:16 op ["."]
+39:17 name ["print"]
+39:22 op ["("]
+39:23 string [""] text["On the shelf: "] code@39:39["item.describe()"]
+39:56 op [")"]
+39:57 newline ["\n"]
+40:5 keyword ["end"]
+40:8 newline ["\n"]
+42:5 keyword ["const"]
+42:11 name ["count"]
+42:17 op ["="]
+42:19 name ["archive"]
+42:26 op ["("]
+42:27 keyword ["move"]
+42:32 name ["shelf"]
+42:37 op [")"]
+42:38 newline ["\n"]
+43:5 name ["console"]
+43:12 op ["."]
+43:13 name ["print"]
+43:18 op ["("]
+43:19 string [""] text["Archived "] code@43:30["count"] text[" items"]
+43:43 op [")"]
+43:44 newline ["\n"]
+44:1 keyword ["end"]
+44:4 newline ["\n"]
+45:1 eof [""]
+=== parser in primer: errors are reported the same way
+--- file main.primer
+import primer.console
+--- check
+--- problems
+main.primer:1:1 Expected `module` at the top of the file, but found `import`.
+=== parser in primer: errors are reported the same way (2)
+--- file main.primer
+module m
+const x = 1
+--- check
+--- problems
+main.primer:2:1 Expected `import`, `record`, `variant` or `function`, but found `const`.
+=== parser in primer: errors are reported the same way (3)
+--- file main.primer
+module m
+function f()
+ if true
+  return
+--- check
+--- problems
+main.primer:3:2 This `if` is missing its `end`.
+=== parser in primer: errors are reported the same way (4)
+--- file main.primer
+module m
+record R
+ a: Integer
+--- check
+--- problems
+main.primer:2:1 Record `R` is missing its `end`.
+=== parser in primer: errors are reported the same way (5)
+--- file main.primer
+module m
+function f()
+ const match = 1
+end
+--- check
+--- problems
+main.primer:3:8 Expected a name, but found `match` (that word is reserved by the language).
+=== parser in primer: errors are reported the same way (6)
+--- file main.primer
+module m
+variant V
+ a()
+end
+--- check
+--- problems
+main.primer:3:2 A case with no fields is written without parentheses: `a`.
+=== parser in primer: errors are reported the same way (7)
+--- file main.primer
+module m
+function f() fails E returns Integer
+end
+--- check
+--- problems
+main.primer:2:22 `returns` is written before `fails`.
+=== parser in primer: errors are reported the same way (8)
+--- file main.primer
+module m
+function f()
+ const x = 1 < 2 < 3
+end
+--- check
+--- problems
+main.primer:3:18 Comparisons cannot be chained. Join two comparisons with `and`.
+=== parser in primer: errors are reported the same way (9)
+--- file main.primer
+module m
+function f()
+ f() = 2
+end
+--- check
+--- problems
+main.primer:3:2 Only a variable, a field or a list item can be assigned to.
+=== parser in primer: errors are reported the same way (10)
+--- file main.primer
+module m
+function f()
+ const x = [1, 2: 3]
+end
+--- check
+--- problems
+main.primer:3:12 A list cannot mix plain items with `key: value` pairs.
+=== parser in primer: errors are reported the same way (11)
+--- file main.primer
+module m
+function f()
+ const x = 1
+ example true
+end
+--- check
+--- problems
+main.primer:4:2 Examples are written at the top of a function, before its other statements.
+=== parser in primer: errors are reported the same way (12)
+--- file main.primer
+module m
+function f()
+ match x
+  const y = 1
+ end
+end
+--- check
+--- problems
+main.primer:4:3 Inside `match`, expected `case`, `else` or `end`, but found `const`.
+=== parser in primer: errors are reported the same way (13)
+--- file main.primer
+module m
+function f()
+ const x = "a{ }b"
+end
+--- check
+--- problems
+main.primer:3:15 Empty `{}` in text. Write `\\{` for a literal brace.
+=== parser in primer: errors are reported the same way (14)
+--- file main.primer
+module m
+function f()
+ const x = "a{b c}d"
+end
+--- check
+--- problems
+main.primer:3:17 Unexpected `c` inside `{...}`.
+=== parser in primer: errors are reported the same way (15)
+--- file main.primer
+module m
+function f()
+ const x = "a{b $ c}d"
+end
+--- check
+--- problems
+main.primer:3:17 Unexpected character `$`.
+=== parser in primer: errors are reported the same way (16)
+--- file main.primer
+module m
+function f()
+ const x = 
+end
+--- check
+--- problems
+main.primer:3:12 Expected a value, but found the end of the line.
+=== parser in primer: errors are reported the same way (17)
+--- file main.primer
+module m
+function f()
+ g(1, 2
+end
+--- check
+--- problems
+main.primer:4:1 Expected `)` to close the argument list, but found `end`.
+=== parser in primer: errors are reported the same way (18)
+--- file main.primer
+module m
+function f()
+ const x = 1 $ 2
+end
+--- check
+--- problems
+main.primer:3:14 Unexpected character `$`.
+=== parser in primer: errors are reported the same way (19)
+--- file main.primer
+module m
+record R
+ end: Integer
+end
+--- check
+--- problems
+main.primer:3:5 Expected the end of the line, but found `:`.
+=== parser in primer: errors are reported the same way (20)
+--- file main.primer
+module m
+function f(fails: Integer)
+end
+--- check
+--- problems
+main.primer:2:12 Expected a parameter name, but found `fails` (that word is reserved by the language).
+=== parser in primer: errors are reported the same way (21)
+--- file main.primer
+module m
+variant V
+ match
+end
+--- check
+--- problems
+main.primer:3:2 Expected a case name, but found `match` (that word is reserved by the language).
+=== parser in primer: errors are reported the same way (22)
+--- file main.primer
+module m
+function f()
+ if const x
+ end
+end
+--- check
+--- problems
+main.primer:3:12 Expected `=` to give `x` a value, but found the end of the line.
+=== parser in primer: errors are reported the same way (23)
+--- file main.primer
+module m
+function f()
+ if const if = 1
+ end
+end
+--- check
+--- problems
+main.primer:3:11 Expected a name, but found `if` (that word is reserved by the language).
+=== parser in primer: errors are reported the same way (24)
+--- file main.primer
+module m
+record Pair<A, B
+ a: A
+end
+--- check
+--- problems
+main.primer:2:17 Expected `>` to close the type parameters, but found the end of the line.
+=== parser in primer: errors are reported the same way (25)
+--- file main.primer
+module m
+function f<>()
+end
+--- check
+--- problems
+main.primer:2:12 Expected a type parameter name, but found `>`.
+=== parser in primer: errors are reported the same way (26)
+--- file main.primer
+module m
+function f()
+ const x = g<Integer, Text(1)
+end
+--- check
+--- problems
+main.primer:3:21 Expected the end of the line, but found `,`.
+=== parser in primer: errors are reported the same way (27)
+--- file main.primer
+module m
+function f()
+ const x = g<function(Integer) returns Text>()
+end
+--- check
+--- problems
+main.primer:3:32 An anonymous function does not say `returns`. What it gives back is worked out from its body, and it cannot fail.
+=== parser in primer: errors are reported the same way (28)
+--- file main.primer
+module m
+interface Shape
+ function area(self) returns Integer
+--- check
+--- problems
+main.primer:2:1 Interface `Shape` is missing its `end`.
+=== parser in primer: errors are reported the same way (29)
+--- file main.primer
+module m
+interface Shape
+ const x = 1
+end
+--- check
+--- problems
+main.primer:3:2 Expected `function` or `end` inside interface `Shape`, but found `const`.
+=== parser in primer: errors are reported the same way (30)
+--- file main.primer
+module m
+interface Shape
+ function area(shape: Shape)
+end
+--- check
+--- problems
+main.primer:3:16 A function in an interface starts with `self`, which stands for a value of whichever type implements it.
+=== parser in primer: errors are reported the same way (31)
+--- file main.primer
+module m
+interface Shape
+ function area(self: Shape)
+end
+--- check
+--- problems
+main.primer:3:20 In an interface, `self` is written without a type.
+=== parser in primer: errors are reported the same way (32)
+--- file main.primer
+module m
+interface Shape
+ function grow(change self, by)
+end
+--- check
+--- problems
+main.primer:3:31 Expected `:` after the parameter name, but found `)`.
+=== parser in primer: errors are reported the same way (33)
+--- file main.primer
+module m
+record R implements
+ a: Integer
+end
+--- check
+--- problems
+main.primer:2:20 Expected an interface name, but found the end of the line.
+=== parser in primer: errors are reported the same way (34)
+--- file main.primer
+module m
+function f<T>(a: T)
+ where T Comparable
+end
+--- check
+--- problems
+main.primer:3:10 Expected `is` and an interface, as in `where T is Comparable`, but found `Comparable`.
+=== parser in primer: errors are reported the same way (35)
+--- file main.primer
+module m
+function f<T>(a: T)
+ uses console
+ where T is Comparable
+end
+--- check
+--- problems
+main.primer:4:2 `where` is written before `uses`.
+=== parser in primer: errors are reported the same way (36)
+--- file main.primer
+module m
+record R<T>
+ where T is if
+ a: T
+end
+--- check
+--- problems
+main.primer:3:13 Expected an interface name, but found `if` (that word is reserved by the language).
+=== parser in primer: errors are reported the same way (37)
+--- file main.primer
+module m
+function f()
+ uses files under reports
+end
+--- check
+--- problems
+main.primer:3:19 `under` is followed by what `files` may touch, written as text: `uses files under "..."`.
+=== parser in primer: errors are reported the same way (38)
+--- file main.primer
+module m
+function f()
+ uses files under "a{b}"
+end
+--- check
+--- problems
+main.primer:3:19 A scope is plain text with no `{...}` in it, so that it can be checked before the program runs.
+=== parser in primer: errors are reported the same way (39)
+--- file main.primer
+module m
+function f()
+ uses files under "a/", console
+end
+--- check
+--- problems
+main.primer:3:25 An effect with a scope has a `uses` line of its own. Start a new line: `uses console`.
+=== parser in primer: errors are reported the same way (40)
+--- file main.primer
+module m
+function f()
+ uses console, files under "a/"
+end
+--- check
+--- problems
+main.primer:3:22 An effect with a scope has a `uses` line of its own. Start a new line: `uses files under ...`.
+=== parser in primer: errors are reported the same way (41)
+--- file main.primer
+module m
+function f()
+ uses files under "a/",
+end
+--- check
+--- problems
+main.primer:3:24 `under` is followed by what `files` may touch, written as text: `uses files under "..."`.
+=== parser in primer: errors are reported the same way (42)
+--- file main.primer
+module m
+function f()
+ g(function(a: Integer) a)
+end
+--- check
+--- problems
+main.primer:3:14 The parameters of an anonymous function are written without types. They get their types from the function it is passed to.
+=== parser in primer: errors are reported the same way (43)
+--- file main.primer
+module m
+function f()
+ g(function(a b) a)
+end
+--- check
+--- problems
+main.primer:3:15 Expected `)` to close the parameters, but found `b`.
+=== parser in primer: errors are reported the same way (44)
+--- file main.primer
+module m
+function f()
+ g(function(a) returns Integer)
+end
+--- check
+--- problems
+main.primer:3:16 An anonymous function does not say `returns`. What it gives back is worked out from its body, and it cannot fail.
+=== parser in primer: errors are reported the same way (45)
+--- file main.primer
+module m
+function f()
+ g(function(a) fails E)
+end
+--- check
+--- problems
+main.primer:3:16 An anonymous function does not say `fails`. What it gives back is worked out from its body, and it cannot fail.
+=== parser in primer: errors are reported the same way (46)
+--- file main.primer
+module m
+function f()
+ g(function(a)
+  return a
+ )
+end
+--- check
+--- problems
+main.primer:3:4 This anonymous function is missing its `end`.
+=== parser in primer: errors are reported the same way (47)
+--- file main.primer
+module m
+function f()
+ g(function(a)
+  return a
+ , 2)
+end
+--- check
+--- problems
+main.primer:3:4 This anonymous function is missing its `end`.
+=== parser in primer: errors are reported the same way (48)
+--- file main.primer
+module m
+function f()
+ g(function(a)
+  return a
+--- check
+--- problems
+main.primer:3:4 This anonymous function is missing its `end`.
+=== parser in primer: errors are reported the same way (49)
+--- file main.primer
+module m
+function f()
+ g(function a)
+end
+--- check
+--- problems
+main.primer:3:13 Expected `(` to begin the parameters of an anonymous function, but found `a`.
+=== parser in primer: errors are reported the same way (50)
+--- file main.primer
+module m
+function f()
+ together
+  start g
+ end
+end
+--- check
+--- problems
+main.primer:4:3 `start` runs a call as a task, as in `start fetch(url)`. A failure is handled by the `together` block, not here.
+=== parser in primer: errors are reported the same way (51)
+--- file main.primer
+module m
+function f()
+ together
+  start g()
+--- check
+--- problems
+main.primer:3:2 This `together` is missing its `end`.
+=== parser in primer: errors are reported the same way (52)
+--- file main.primer
+module m
+function f()
+ together at most
+ end
+end
+--- check
+--- problems
+main.primer:3:18 `at most` is followed by how many tasks may run at once, as in `together at most 8`.
+=== parser in primer: errors are reported the same way (53)
+--- file main.primer
+module m
+function f()
+ together within
+ end
+end
+--- check
+--- problems
+main.primer:3:17 `within` is followed by a number of seconds, as in `together within 5.0`.
+=== parser in primer: errors are reported the same way (54)
+--- file main.primer
+module m
+function f()
+ try together
+ end else return
+end
+--- check
+--- problems
+main.primer:4:6 `try together` already passes a failure on to the caller, so it takes no `else`.
+=== parser in primer: errors are reported the same way (55)
+--- file main.primer
+module m
+function f()
+ together
+ end timeout return
+end
+--- check
+--- problems
+main.primer:4:6 `timeout` says what happens when a `together within` block runs out of time, but this block has no time limit. Give it one, as in `together within 5.0`.
+=== parser in primer: errors are reported the same way (56)
+--- file main.primer
+module m
+function f()
+ together within 1.0
+ end
+end
+--- check
+--- problems
+main.primer:4:5 A `together within` block says what happens when the time is up. After its `end`, write `timeout return`, `timeout fail ...`, or `timeout` with a block on the following lines.
+=== parser in primer: errors are reported the same way (57)
+--- file main.primer
+module m
+function f()
+ together within 1.0
+ end else return
+end
+--- check
+--- problems
+main.primer:4:17 A `together within` block says what happens when the time is up. After its `end`, write `timeout return`, `timeout fail ...`, or `timeout` with a block on the following lines.
+=== parser in primer: errors are reported the same way (58)
+--- file main.primer
+module m
+function f()
+ together
+ end else 5
+end
+--- check
+--- problems
+main.primer:4:11 After a `together` block, `else` is followed by `return`, by `fail`, or by a block on the following lines.
+=== parser in primer: errors are reported the same way (59)
+--- file main.primer
+module m
+function f()
+ together within 1.0
+ end timeout 5
+end
+--- check
+--- problems
+main.primer:4:14 After a `together` block, `timeout` is followed by `return`, by `fail`, or by a block on the following lines.
+=== parser in primer: errors are reported the same way (60)
+--- file main.primer
+module m
+function f()
+ together
+ end into if
+end
+--- check
+--- problems
+main.primer:4:11 Expected the name of the list that collects the results, but found `if` (that word is reserved by the language).
+=== parser in primer: errors are reported the same way (61)
+--- file main.primer
+module m
+function f()
+ together at most 2 loudly
+ end
+end
+--- check
+--- problems
+main.primer:3:21 Expected the end of the line, but found `loudly`.
+=== parser in primer: errors are reported the same way (62)
+--- file main.primer
+module m
+function f()
+ together
+ end else
+  return
+--- check
+--- problems
+main.primer:4:6 This `else` is missing its `end`.
+=== parser in primer: errors are reported the same way (63)
+--- file main.primer
+module m
+function f()
+ select
+  case a from b
+   return
+  else
+   return
+--- check
+--- problems
+main.primer:3:2 This `select` is missing its `end`.
+=== parser in primer: errors are reported the same way (64)
+--- file main.primer
+module m
+function f()
+ select
+  else
+   return
+ end
+end
+--- check
+--- problems
+main.primer:3:2 A `select` waits for a channel, so it needs at least one `case name from channel`.
+=== parser in primer: errors are reported the same way (65)
+--- file main.primer
+module m
+function f()
+ select
+  case a from b
+   return
+ end
+end
+--- check
+--- problems
+main.primer:6:2 A `select` ends with an `else` branch, which runs when every channel is closed and nothing more can come. Add one before this `end`, as in:\n    else\n        return
+=== parser in primer: errors are reported the same way (66)
+--- file main.primer
+module m
+function f()
+ select
+  case a in b
+   return
+  else
+   return
+ end
+end
+--- check
+--- problems
+main.primer:4:10 In a `select`, a case is written `case name from channel`, `case send value to channel`, or `case timeout after seconds`.
+=== parser in primer: errors are reported the same way (67)
+--- file main.primer
+module m
+function f()
+ select
+  case timeout after 1.0
+   return
+  case a from b
+   return
+  else
+   return
+ end
+end
+--- check
+--- problems
+main.primer:6:3 `case timeout after` is the last case of a `select`: it is what happens when none of the cases before it has a value in time.
+=== parser in primer: errors are reported the same way (68)
+--- file main.primer
+module m
+function f()
+ select
+  case a from b
+   return
+  else
+   return
+  case
+ end
+end
+--- check
+--- problems
+main.primer:8:3 Expected a value, but found `case`.
+=== parser in primer: errors are reported the same way (69)
+--- file main.primer
+module m
+function f()
+ select
+  const x = 1
+ end
+end
+--- check
+--- problems
+main.primer:4:3 Inside `select`, expected `case`, `else` or `end`, but found `const`.
+=== parser in primer: errors are reported the same way (70)
+--- file main.primer
+module m
+function f()
+ atomically
+  g()
+--- check
+--- problems
+main.primer:3:2 This `atomically` is missing its `end`.
+=== parser in primer: errors are reported the same way (71)
+--- file main.primer
+module m
+function f()
+ try atomically
+ end else return
+end
+--- check
+--- problems
+main.primer:4:6 `try atomically` already passes a failure on to the caller, so it takes no `else`.
+=== parser in primer: errors are reported the same way (72)
+--- file main.primer
+module m
+function f()
+ atomically
+ end else 5
+end
+--- check
+--- problems
+main.primer:4:11 After an `atomically` block, `else` is followed by `return`, by `fail`, or by a block on the following lines.
+=== parser in primer: errors are reported the same way (73)
+--- file main.primer
+
+--- check
+--- problems
+main.primer:2:1 Expected `module` at the top of the file, but found the end of the file.
+=== parser in primer: errors are reported the same way (74)
+--- file main.primer
+// nothing here
+--- check
+--- problems
+main.primer:2:1 Expected `module` at the top of the file, but found the end of the file.
+=== parser in primer: errors are reported the same way (75)
+--- file main.primer
+1 22 3.5 1_000 4.x 7.to_text() 1..2 0.0
+--- check
+--- problems
+main.primer:1:1 Expected `module` at the top of the file, but found `1`.
+=== parser in primer: errors are reported the same way (76)
+--- file main.primer
+0xFF 0xff 0x0 0x7FFF_FFFF 0b1010 0b0 0b1111_0000 0xFFFFFFFFFFFFFFFFFFFF 0x1.5 0b1.x 0b12 0xg 0 0.5 0x_F
+--- check
+--- problems
+main.primer:1:90 A number that starts with `0x` needs digits after it, as in `0xFF`.
+=== parser in primer: errors are reported the same way (77)
+--- file main.primer
+a==b!=c<=d>=e<f>g=h+i-j*k/l%m(n)[o],p:q.r?s
+--- check
+--- problems
+main.primer:1:1 Expected `module` at the top of the file, but found `a`.
+=== parser in primer: errors are reported the same way (78)
+--- file main.primer
+f(a,
+  b, [1,
+ 2])
+next
+--- check
+--- problems
+main.primer:1:1 Expected `module` at the top of the file, but found `f`.
+=== parser in primer: errors are reported the same way (79)
+--- file main.primer
+) ]
+word
+--- check
+--- problems
+main.primer:1:1 Expected `module` at the top of the file, but found `)`.
+=== parser in primer: errors are reported the same way (80)
+--- file main.primer
+x = "plain" "" "a{b}c" "{a}{b}" "tab\there \"quoted\" \\ \{braces\} \r\n"
+--- check
+--- problems
+main.primer:1:1 Expected `module` at the top of the file, but found `x`.
+=== parser in primer: errors are reported the same way (81)
+--- file main.primer
+x = "outer {f("inner {g("deep")} more", [1, 2])} end {  spaced  }"
+--- check
+--- problems
+main.primer:1:1 Expected `module` at the top of the file, but found `x`.
+=== parser in primer: errors are reported the same way (82)
+--- file main.primer
+ключ = "héllo ✓ {naïve}" // комментарий
+--- check
+--- problems
+main.primer:1:1 Expected `module` at the top of the file, but found `ключ`.
+=== parser in primer: errors are reported the same way (83)
+--- file main.primer
+x = 1 $ 2
+--- check
+--- problems
+main.primer:1:7 Unexpected character `$`.
+=== parser in primer: errors are reported the same way (84)
+--- file main.primer
+x = "a\qb"
+--- check
+--- problems
+main.primer:1:7 Unknown escape `\\q` in text.
+=== parser in primer: errors are reported the same way (85)
+--- file main.primer
+x = "abc
+y = 2
+--- check
+--- problems
+main.primer:1:5 This text is missing its closing `"`.
+=== parser in primer: errors are reported the same way (86)
+--- file main.primer
+x = "abc {def"
+--- check
+--- problems
+main.primer:1:14 This text is missing its closing `"`.
+=== parser in primer: errors are reported the same way (87)
+--- file main.primer
+x = "abc } def"
+--- check
+--- problems
+main.primer:1:10 A `}` in text must be written `\\}`.
+=== parser in primer: errors are reported the same way (88)
+--- file main.primer
+x = 'as \d{3} "is"' '' 'it''s' '''' 'é ✓' + 'a' // 'not text'
+--- check
+--- problems
+main.primer:1:1 Expected `module` at the top of the file, but found `x`.
+=== parser in primer: errors are reported the same way (89)
+--- file main.primer
+x = "a {f('}', '"')} b {'it''s'}"
+--- check
+--- problems
+main.primer:1:1 Expected `module` at the top of the file, but found `x`.
+=== parser in primer: errors are reported the same way (90)
+--- file main.primer
+x = 'abc
+y = 2
+--- check
+--- problems
+main.primer:1:5 This text is missing its closing `'`.
+=== parser in primer: errors are reported the same way (91)
+--- file main.primer
+x = "a {f('b)} c"
+--- check
+--- problems
+main.primer:1:11 This text is missing its closing `'`.
+=== parser in primer: every kind of syntax
+--- file main.primer
+module m
+import other
+record Pair<A, B> implements Showable, other.Shape
+ where A is Comparable and Showable
+
+ where B is other.Shape
+ first: A
+ second: List<B>
+end
+variant Tree<T> implements Showable
+ where T is Comparable
+ leaf
+ node(left: Tree<T>, value: T)
+end
+record implements
+ where: Integer
+ is: Integer
+end
+interface Shape
+ function area(self) returns Integer
+ function grow(change self, by: Integer, move with: List<Text>) returns Shape fails other.E
+  uses console, files
+  uses files under "a/"
+
+ function drop(move self)
+end
+interface Empty
+end
+function first<A, B>(pair: Pair<A, B>, interface: Integer) returns A fails E
+ where A is Comparable
+ where B is Showable and other.Shape
+ uses console
+ example first<Integer, Text>(p) == 1
+ const where = empty<Integer>()
+ const is = Tree<Text>.leaf
+ const t = other.Tree<Map<Text, Integer?>>.node(left: is, value: 1)
+ const p = Pair<Integer, List<Text>>(first: 1, second: [])
+ const q = a < b
+ const r = a < b and c > d
+ const u = f(a < b, c > (d))
+ const v = [make<Integer>, x.y<Text>(1)]
+ const w = a<b>.c
+ const x = a<b> + 1
+ const y = a < b > c
+ const z = wrap<
+  Integer,
+  Text
+ >(1)
+ interface = interface + 1
+ return pair.first
+end
+--- check
+--- problems
+main.primer:43:15 Comparisons cannot be chained. Join two comparisons with `and`.
+=== parser in primer: interpreted parser agrees too
+--- primer run $PRIMER/compiler/show_syntax.primer $PRIMER/examples/ownership.primer
+--- prints
+module ownership @2:1
+import primer.console @4:1
+record Item @6:8 (field@7:5 name (type@7:11 Text -)) (field@8:5 quantity (type@8:15 Integer -))
+function describe @12:10 (param@12:19 self - (type@12:25 Item -)) returns (type@12:39 Text -) fails - uses
+  (return@13:5 (text@13:12 (field@13:19 (name@13:14 self) quantity) [" x "] (field@13:37 (name@13:32 self) name)))
+function restock @17:10 (param@17:25 item change (type@17:31 Item -)) (param@17:37 amount - (type@17:45 Integer -)) returns - fails - uses
+  (assign@18:5 (field@18:10 (name@18:5 item) quantity) (binary@18:35 + (field@18:26 (name@18:21 item) quantity) (name@18:37 amount)))
+function archive @22:10 (param@22:23 items move (type@22:30 List - (type@22:35 Item -))) returns (type@22:50 Integer -) fails - uses
+  (return@23:5 (call@23:18 (field@23:18 (name@23:12 items) length)))
+function main @26:10 returns - fails - uses console@27:10
+  (var@29:9 widget - (call@29:18 (name@29:18 Item) (arg@29:23 name - (text@29:29 ["widget"])) (arg@29:39 quantity - (integer@29:49 2))))
+  (expr@30:5 (call@30:5 (name@30:5 restock) (arg@30:13 - change (name@30:20 widget)) (arg@30:28 amount - (integer@30:36 5))))
+  (expr@31:5 (call@31:13 (field@31:13 (name@31:5 console) print) (arg@31:19 - - (call@31:26 (field@31:26 (name@31:19 widget) describe)))))
+  (const@33:11 spare - (call@33:26 (field@33:26 (name@33:19 widget) copy)))
+  (var@34:9 shelf (type@34:16 List - (type@34:21 Item -)) (list@34:29))
+  (expr@35:5 (call@35:11 (field@35:11 (name@35:5 shelf) add) (arg@35:15 - - (move@35:15 (name@35:20 widget)))))
+  (expr@36:5 (call@36:11 (field@36:11 (name@36:5 shelf) add) (arg@36:15 - - (move@36:15 (name@36:20 spare)))))
+  (for@38:9 item (name@38:17 shelf) (expr@39:9 (call@39:17 (field@39:17 (name@39:9 console) print) (arg@39:23 - - (text@39:23 ["On the shelf: "] (call@39:44 (field@39:44 (name@39:39 item) describe)))))))
+  (const@42:11 count - (call@42:19 (name@42:19 archive) (arg@42:27 - - (move@42:27 (name@42:32 shelf)))))
+  (expr@43:5 (call@43:13 (field@43:13 (name@43:5 console) print) (arg@43:19 - - (text@43:19 ["Archived "] (name@43:30 count) [" items"]))))
+=== the compiler compiles itself
+--- slow
+--- needs programs made without the memory checker
+--- file generations.sh
+# The compiler that bootstrap/build.sh built makes itself, and the compiler it made makes itself again: the
+# two must be the same, to the byte. And the compiler made so works: it builds a program that runs.
+primer=$1
+case "$(uname -s)-$(uname -m)" in
+    Darwin-arm64) target=macos-arm64 ;;
+    Darwin-x86_64) target=macos-x86_64 ;;
+    Linux-aarch64 | Linux-arm64) target=linux-arm64 ;;
+    *) target=linux-x86_64 ;;
+esac
+make() {        # make COMPILER FOLDER: the compiler is FOLDER/primerc, by the same name each time, which a Mach-O file holds
+    mkdir -p "$2" "work-$2"
+    PRIMER_HOST=$target PRIMER_RUNTIME_CACHE=0 "$1" command "$primer" "$PWD/work-$2" "" build "$primer/compiler/primerc.primer" --target "$target" -o "$2/primerc" > /dev/null || exit 1
+}
+make "$primer/primerc" generation1
+make ./generation1/primerc generation2
+cmp generation1/primerc generation2/primerc && echo "The second generation is the same as the first, to the byte."
+mkdir work-calculator
+PRIMER_HOST=$target ./generation2/primerc command "$primer" "$PWD/work-calculator" "" build "$primer/examples/calculator/calculator.primer" -o calculator > /dev/null || exit 1
+./calculator "2 * (3 + 4)"
+--- start /bin/sh generations.sh $PRIMER
+--- prints
+The second generation is the same as the first, to the byte.
+2 * (3 + 4) = 14
+=== every file of the repository is checked
+--- slow
+--- file every.sh
+# Every Primer file there is, but for the library of the tests (tests/library), which is not the library
+# that comes with Primer: library.cases checks and runs that one; and but for the release that builds
+# Primer (bootstrap/stage0), which is not part of the repository. A file has no problems: `primer check`
+# also lowers a program that has `main`, as the native backend makes it. The files are looked at two at a
+# time (one.sh), so that this ends in time also when the other cases run beside it.
+primer=$1
+here=$(pwd)
+found=$(cd "$primer" && find -L . -name '*.primer' | grep -v '^\./tests/library/' | grep -v '^\./bootstrap/stage0/' | sort)
+count=$(printf '%s\n' "$found" | grep -c .)
+printf '%s\n' "$found" | xargs -n 1 -P 2 sh "$here/one.sh" "$primer"
+if [ "$count" -gt 15 ]; then
+    echo "Every file was looked at."
+else
+    echo "Only $count files were found."
+fi
+--- file one.sh
+# One file: nothing is said when it has no problems.
+primer=$1
+file=$2
+if ! said=$("$primer/primer" check "$primer/$file" 2>&1); then
+    echo "$file has problems:
+$said"
+fi
+--- start /bin/sh every.sh $PRIMER
+--- prints
+Every file was looked at.

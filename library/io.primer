@@ -1,0 +1,530 @@
+// Streaming I/O: Reader and Writer interfaces, in-memory streams, buffered line reading and writing,
+// and chunked streaming across open files (`files.File`), connections (`network.Connection`), and closures.
+module io
+
+import primer.files
+import primer.network
+import primer.paths
+
+// A source of bytes that can be read a piece at a time. `read` gives `nothing` at the end.
+public interface Reader
+    function read(change self, count: Integer) returns Bytes? fails Failure
+end
+
+// A sink of bytes that can be written to a piece at a time.
+public interface Writer
+    function write(change self, data: Bytes) fails Failure
+end
+
+// Reads bytes from an in-memory `Bytes` buffer a chunk at a time.
+public record ByteReader implements Reader
+    data: Bytes
+    offset: Integer
+end
+
+public function byte_reader(move data: Bytes) returns ByteReader
+    return ByteReader(data: move data, offset: 0)
+end
+
+public function text_reader(text: Text) returns ByteReader
+    return ByteReader(data: text.to_bytes(), offset: 0)
+end
+
+public function remaining(self: ByteReader) returns Integer
+    return self.data.length() - self.offset
+end
+
+public function is_at_end(self: ByteReader) returns Boolean
+    return self.offset >= self.data.length()
+end
+
+public function read(change self: ByteReader, count: Integer) returns Bytes? fails Failure
+    if count <= 0
+        fail Failure(message: "`read` needs a positive count, and this is {count}.")
+    end
+    const left = self.data.length() - self.offset
+    if left <= 0
+        return nothing
+    end
+    var take = count
+    if take > left
+        take = left
+    end
+    const chunk = self.data.slice(self.offset, length: take)
+    self.offset = self.offset + take
+    return chunk
+end
+
+// Writes bytes into an in-memory `Bytes` buffer.
+public record ByteWriter implements Writer
+    data: Bytes
+end
+
+public function byte_writer() returns ByteWriter
+    return ByteWriter(data: "".to_bytes())
+end
+
+public function write(change self: ByteWriter, data: Bytes) fails Failure
+    self.data.add_all(data)
+end
+
+public function write_text(change self: ByteWriter, text: Text)
+    self.data.add_text(text)
+end
+
+public function to_bytes(self: ByteWriter) returns Bytes
+    return self.data.copy()
+end
+
+public function to_text(self: ByteWriter) returns Text fails ConversionError
+    return try self.data.to_text()
+end
+
+public function length(self: ByteWriter) returns Integer
+    return self.data.length()
+end
+
+public function clear(change self: ByteWriter)
+    self.data.clear()
+end
+
+// Copies all remaining bytes from `from` to `to` in chunks of `chunk_size` bytes.
+// Returns the total number of bytes copied.
+public function copy_chunked<R, W>(change from: R, change to: W, chunk_size: Integer) returns Integer fails Failure
+    where R is Reader
+    where W is Writer
+    if chunk_size <= 0
+        fail Failure(message: "`chunk_size` must be positive, and this is {chunk_size}.")
+    end
+    var total = 0
+    while true
+        const next = try from.read(chunk_size)
+        if const chunk = next
+            if chunk.is_empty()
+                break
+            end
+            try to.write(chunk)
+            total = total + chunk.length()
+        else
+            break
+        end
+    end
+    return total
+end
+
+// Copies all remaining bytes from `from` to `to` in 64 KiB chunks.
+public function copy_stream<R, W>(change from: R, change to: W) returns Integer fails Failure
+    where R is Reader
+    where W is Writer
+    return try copy_chunked(change from, to: change to, chunk_size: 65536)
+end
+
+// Copies at most `limit` bytes from `from` to `to`.
+public function copy_limit<R, W>(change from: R, change to: W, limit: Integer) returns Integer fails Failure
+    where R is Reader
+    where W is Writer
+    var left = limit
+    var total = 0
+    while left > 0
+        var ask = 65536
+        if ask > left
+            ask = left
+        end
+        const next = try from.read(ask)
+        if const chunk = next
+            if chunk.is_empty()
+                break
+            end
+            try to.write(chunk)
+            total = total + chunk.length()
+            left = left - chunk.length()
+        else
+            break
+        end
+    end
+    return total
+end
+
+// Reads all remaining bytes from `from`.
+public function read_all<R>(change from: R) returns Bytes fails Failure
+    where R is Reader
+    var out = "".to_bytes()
+    while true
+        const next = try from.read(65536)
+        if const chunk = next
+            if chunk.is_empty()
+                break
+            end
+            out.add_all(chunk)
+        else
+            break
+        end
+    end
+    return out
+end
+
+// Reads exactly `count` bytes from `from`, or fails if EOF is reached early.
+public function read_exact<R>(change from: R, count: Integer) returns Bytes fails Failure
+    where R is Reader
+    var out = "".to_bytes()
+    while out.length() < count
+        const next = try from.read(count - out.length())
+        if const chunk = next
+            if chunk.is_empty()
+                fail Failure(message: "Unexpected end of stream after {out.length()} of {count} byte(s).")
+            end
+            out.add_all(chunk)
+        else
+            fail Failure(message: "Unexpected end of stream after {out.length()} of {count} byte(s).")
+        end
+    end
+    return out
+end
+
+// Universal closure-based streaming copy: pumps chunks from `source` into `sink` until `source` returns `nothing`.
+public function stream_copy(source: function(Integer) returns Bytes? fails Failure, sink: function(Bytes) fails Failure, chunk_size: Integer) returns Integer fails Failure
+    if chunk_size <= 0
+        fail Failure(message: "`chunk_size` must be positive, and this is {chunk_size}.")
+    end
+    var total = 0
+    while true
+        const next = try source(chunk_size)
+        if const chunk = next
+            if chunk.is_empty()
+                break
+            end
+            try sink(chunk)
+            total = total + chunk.length()
+        else
+            break
+        end
+    end
+    return total
+end
+
+// Streams an open `files.File` into another open `files.File` in 64 KiB chunks.
+public function copy_file(from: files.File, to: files.File) returns Integer fails FileError
+    var total = 0
+    while true
+        const next = try from.read(65536)
+        if const chunk = next
+            try to.write(chunk)
+            total = total + chunk.length()
+        else
+            break
+        end
+    end
+    return total
+end
+
+// Reads all remaining bytes from an open `files.File`.
+public function read_all_file(file: files.File) returns Bytes fails FileError
+    var out = "".to_bytes()
+    while true
+        const next = try file.read(65536)
+        if const chunk = next
+            out.add_all(chunk)
+        else
+            break
+        end
+    end
+    return out
+end
+
+// Streams an open `files.File` directly to a `network.Connection` in 64 KiB chunks.
+public function copy_file_to_connection(from: files.File, to: network.Connection) returns Integer fails Failure
+    var total = 0
+    while true
+        const next = try from.read(65536)
+        if const chunk = next
+            try to.write(chunk)
+            total = total + chunk.length()
+        else
+            break
+        end
+    end
+    return total
+end
+
+// Streams a `network.Connection` directly into an open `files.File` until the peer closes.
+public function copy_connection_to_file(from: network.Connection, to: files.File) returns Integer fails Failure
+    var total = 0
+    while true
+        const next = try from.read()
+        if const chunk = next
+            try to.write(chunk)
+            total = total + chunk.length()
+        else
+            break
+        end
+    end
+    return total
+end
+
+// Buffers small writes in memory and flushes in larger chunks to reduce syscalls.
+public record BufferedWriter
+    buffer: Bytes
+    capacity: Integer
+end
+
+public function buffered_writer(capacity: Integer) returns BufferedWriter
+    var size = capacity
+    if size <= 0
+        size = 8192
+    end
+    return BufferedWriter(buffer: "".to_bytes(), capacity: size)
+end
+
+public function write_to_file(change self: BufferedWriter, data: Bytes, to: files.File) fails FileError
+    if data.length() >= self.capacity
+        if not self.buffer.is_empty()
+            try to.write(self.buffer)
+            self.buffer.clear()
+        end
+        try to.write(data)
+        return
+    end
+    if self.buffer.length() + data.length() > self.capacity
+        try to.write(self.buffer)
+        self.buffer.clear()
+    end
+    self.buffer.add_all(data)
+end
+
+public function write_text_to_file(change self: BufferedWriter, text: Text, to: files.File) fails FileError
+    try self.write_to_file(text.to_bytes(), to: to)
+end
+
+public function flush_file(change self: BufferedWriter, to: files.File) fails FileError
+    if not self.buffer.is_empty()
+        try to.write(self.buffer)
+        self.buffer.clear()
+    end
+end
+
+public function write_to_connection(change self: BufferedWriter, data: Bytes, to: network.Connection) fails NetError
+    if data.length() >= self.capacity
+        if not self.buffer.is_empty()
+            try to.write(self.buffer)
+            self.buffer.clear()
+        end
+        try to.write(data)
+        return
+    end
+    if self.buffer.length() + data.length() > self.capacity
+        try to.write(self.buffer)
+        self.buffer.clear()
+    end
+    self.buffer.add_all(data)
+end
+
+public function flush_connection(change self: BufferedWriter, to: network.Connection) fails NetError
+    if not self.buffer.is_empty()
+        try to.write(self.buffer)
+        self.buffer.clear()
+    end
+end
+
+// Buffered line-by-line reader (strips trailing `\n` and `\r\n`, constant memory per line).
+public record LineReader
+    buffer: Bytes
+    offset: Integer
+    eof: Boolean
+    chunk_size: Integer
+end
+
+public function line_reader() returns LineReader
+    return LineReader(buffer: "".to_bytes(), offset: 0, eof: false, chunk_size: 8192)
+end
+
+public function line_reader_chunked(chunk_size: Integer) returns LineReader
+    var size = chunk_size
+    if size <= 0
+        size = 8192
+    end
+    return LineReader(buffer: "".to_bytes(), offset: 0, eof: false, chunk_size: size)
+end
+
+function find_newline(data: Bytes, from: Integer) returns Integer
+    var i = from
+    const n = data.length()
+    while i < n
+        if data[i] == 10
+            return i
+        end
+        i = i + 1
+    end
+    return -1
+end
+
+function strip_cr(line: Bytes) returns Text fails ConversionError
+    var end_pos = line.length()
+    if end_pos > 0 and line[end_pos - 1] == 13
+        end_pos = end_pos - 1
+    end
+    return try line.slice(0, length: end_pos).to_text()
+end
+
+function compact_line_buffer(change reader: LineReader)
+    if reader.offset == 0
+        return
+    end
+    if reader.offset >= reader.buffer.length()
+        reader.buffer.clear()
+        reader.offset = 0
+        return
+    end
+    if reader.offset >= 4096
+        reader.buffer = reader.buffer.slice(reader.offset, length: reader.buffer.length() - reader.offset)
+        reader.offset = 0
+    end
+end
+
+// Reads the next line from an open `files.File`, or `nothing` at EOF.
+public function next_line_from_file(change self: LineReader, from: files.File) returns Text? fails FileError
+    while true
+        const nl = find_newline(self.buffer, from: self.offset)
+        if nl >= 0
+            const raw = self.buffer.slice(self.offset, length: nl - self.offset)
+            self.offset = nl + 1
+            compact_line_buffer(change self)
+            return strip_cr(raw) else fail FileError(message: error.message.copy())
+        end
+        if self.eof
+            if self.offset < self.buffer.length()
+                const raw = self.buffer.slice(self.offset, length: self.buffer.length() - self.offset)
+                self.buffer.clear()
+                self.offset = 0
+                return strip_cr(raw) else fail FileError(message: error.message.copy())
+            end
+            return nothing
+        end
+        compact_line_buffer(change self)
+        const next = try from.read(self.chunk_size)
+        if const chunk = next
+            self.buffer.add_all(chunk)
+        else
+            self.eof = true
+        end
+    end
+    return nothing
+end
+
+// Reads the next line from any `Reader`, or `nothing` at EOF.
+public function next_line<R>(change self: LineReader, change from: R) returns Text? fails Failure
+    where R is Reader
+    while true
+        const nl = find_newline(self.buffer, from: self.offset)
+        if nl >= 0
+            const raw = self.buffer.slice(self.offset, length: nl - self.offset)
+            self.offset = nl + 1
+            compact_line_buffer(change self)
+            return try strip_cr(raw)
+        end
+        if self.eof
+            if self.offset < self.buffer.length()
+                const raw = self.buffer.slice(self.offset, length: self.buffer.length() - self.offset)
+                self.buffer.clear()
+                self.offset = 0
+                return try strip_cr(raw)
+            end
+            return nothing
+        end
+        compact_line_buffer(change self)
+        const next = try from.read(self.chunk_size)
+        if const chunk = next
+            if chunk.is_empty()
+                self.eof = true
+            else
+                self.buffer.add_all(chunk)
+            end
+        else
+            self.eof = true
+        end
+    end
+    return nothing
+end
+
+// Streams every line of an open `files.File` to `on_line` without loading the whole file into memory.
+public function read_lines(file: files.File, on_line: function(Text)) fails FileError
+    uses what on_line uses
+    var reader = line_reader()
+    while true
+        const next = try reader.next_line_from_file(file)
+        if const line = next
+            on_line(line)
+        else
+            break
+        end
+    end
+end
+
+// Recursively visits every file under `folder` in sorted order, calling `on_file` with each file's
+// path. Symbolic links to folders are not followed so cycles cannot occur.
+public function walk_each(folder: Text, on_file: function(Text)) fails FileError
+    uses files
+    uses what on_file uses
+    var stack: List<Text> = [folder.copy()]
+    while not stack.is_empty()
+        const current = stack.pop() else
+            break
+        end
+        var entries = try files.list(current)
+        entries.sort_in_place()
+        var subdirs: List<Text> = []
+        for entry in entries
+            const full = paths.join(current, with: entry)
+            if files.is_folder(full) and not files.is_link(full)
+                subdirs.add(move full)
+            else
+                on_file(full)
+            end
+        end
+        // Push subdirs in reverse so popping visits them in sorted order.
+        var i = subdirs.length() - 1
+        while i >= 0
+            stack.add(subdirs[i].copy())
+            i = i - 1
+        end
+    end
+end
+
+// Returns the sorted paths of all files recursively under `folder`. Symbolic links to folders are
+// not followed.
+public function walk(folder: Text) returns List<Text> fails FileError
+    uses files
+    var found: List<Text> = []
+    var stack: List<Text> = [folder.copy()]
+    while not stack.is_empty()
+        const current = stack.pop() else
+            break
+        end
+        var entries = try files.list(current)
+        entries.sort_in_place()
+        for entry in entries
+            const full = paths.join(current, with: entry)
+            if files.is_folder(full) and not files.is_link(full)
+                stack.add(move full)
+            else
+                found.add(move full)
+            end
+        end
+    end
+    found.sort_in_place()
+    return found
+end
+
+// Recursively finds all files under `folder` whose path relative to `folder` matches `pattern`
+// (see `paths.matches` for `*`, `?`, `**`, and `[abc]` glob syntax), in sorted order.
+public function glob(folder: Text, pattern: Text) returns List<Text> fails FileError
+    uses files
+    const all = try walk(folder)
+    var matched: List<Text> = []
+    for full in all
+        const rel = paths.relative(full, from: folder)
+        if paths.matches(rel, pattern: pattern)
+            matched.add(full.copy())
+        end
+    end
+    return matched
+end

@@ -1,0 +1,892 @@
+=== anonymous checker: a body of several lines needs end
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const out = [1].map(function(n)
+   return n
+  )
+ console.print("{out}")
+end
+--- check
+--- problems
+main.primer:6:22 This anonymous function is missing its `end`.
+=== anonymous checker: a function it was given can be called and passed on
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function twice(step: function(Integer) returns Integer, to: Integer) returns Integer
+ return step(step(to))
+end
+function four(step: function(Integer) returns Integer, to: Integer) returns Integer
+ return twice(step, to: twice(function(n) step(n), to: to)) + [to].map(step)[0]
+end
+function main()
+ uses console
+ console.print("{four(function(n) n + 1, to: 0)}")
+end
+--- check
+=== anonymous checker: a function it was given cannot be stored or returned
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Rule
+ apply: function(Integer) returns Integer
+end
+function keep(step: function(Integer) returns Integer) returns Rule
+ return Rule(apply: step)
+end
+function main()
+ uses console
+ const rule = keep(function(n) n)
+ console.print("kept")
+end
+--- check
+=== anonymous checker: a function it was given cannot be stored or returned (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function same(step: function(Integer) returns Integer) returns function(Integer) returns Integer
+ return step
+end
+function main()
+ uses console
+ console.print("{same(function(n) n)(1)}")
+end
+--- check
+=== anonymous checker: a function it was given cannot be stored or returned (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function twice(step: function(Integer) returns Integer, to: Integer) returns Integer
+ const again = step
+ return again(again(to))
+end
+function main()
+ uses console
+ console.print("{twice(function(n) n, to: 1)}")
+end
+--- check
+=== anonymous checker: a loop around it is not its loop
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ for n in [1]
+   const out = [1].map(function(m)
+    if m > n
+     break
+    end
+    return m
+   end)
+   console.print("{out}")
+ end
+end
+--- check
+--- problems
+main.primer:9:6 `break` can only be used inside a loop.
+=== anonymous checker: a stored function is still an ordinary value
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Rule
+ apply: function(Integer) returns Integer
+end
+function twice(step: function(Integer) returns Integer, to: Integer) returns Integer
+ return step(step(to))
+end
+function double(n: Integer) returns Integer
+ return n * 2
+end
+function main()
+ uses console
+ const rule = Rule(apply: double)
+ const apply = rule.apply
+ const steps = [double, apply]
+ console.print("{twice(apply, to: 1)} {twice(rule.apply, to: 1)} {steps.length()}")
+end
+--- check
+=== anonymous checker: a type parameter does not take one
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function keep<T>(item: T) returns T
+ return item.copy()
+end
+function main()
+ uses console
+ const kept = keep(function(n) n)
+ console.print("{kept(1)}")
+end
+--- check
+--- problems
+main.primer:9:20 Cannot tell the type of this anonymous function. Give the variable, field, or collection a function type, or pass it to a call that expects one.
+=== anonymous checker: cannot be stored or returned
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const double = function(n) n * 2
+ console.print("{double(2)}")
+end
+--- check
+--- problems
+main.primer:6:17 Cannot tell the type of this anonymous function. Give the variable, field, or collection a function type, or pass it to a call that expects one.
+=== anonymous checker: cannot be stored or returned (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function make() returns function(Integer) returns Integer
+ return function(n) n * 2
+end
+function main()
+ uses console
+ console.print("{make()(2)}")
+end
+--- check
+=== anonymous checker: cannot be stored or returned (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Rule
+ apply: function(Integer) returns Integer
+end
+function main()
+ uses console
+ const rule = Rule(apply: function(n) n + 1)
+ console.print("kept")
+end
+--- check
+=== anonymous checker: cannot be stored or returned (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const steps = [function(n) n + 1]
+ console.print("{steps.length()}")
+end
+--- check
+--- problems
+main.primer:6:17 Cannot tell the type of this anonymous function. Give the variable, field, or collection a function type, or pass it to a call that expects one.
+=== anonymous checker: every path must return
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const out = [1].map(function(n)
+   if n > 1
+    return n
+   end
+  end)
+ console.print("{out}")
+end
+--- check
+--- problems
+main.primer:6:22 This anonymous function must end with `return` on every path.
+=== anonymous checker: generic functions take their types from it
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function convert<A, B>(items: List<A>, with: function(A) returns B) returns List<B>
+ var result: List<B> = []
+ for item in items
+  result.add(with(item))
+ end
+ return result
+end
+function main()
+ uses console
+ const texts: List<Text> = convert([1, 2], with: function(n) "{n}")
+ console.print("{texts}")
+end
+--- check
+=== anonymous checker: generic functions take their types from it (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function convert<A, B>(items: List<A>, with: function(A) returns B) returns List<B>
+ var result: List<B> = []
+ for item in items
+  result.add(with(item))
+ end
+ return result
+end
+function main()
+ uses console
+ const texts: List<Text> = convert([1, 2], with: function(n) n + 1)
+ console.print("{texts}")
+end
+--- check
+--- problems
+main.primer:13:64 This anonymous function returns Text, but this value is Integer.
+=== anonymous checker: it cannot fail
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Bad
+ why: Text
+end
+function parse(text: Text) returns Integer fails Bad
+ if text.is_empty()
+  fail Bad(why: "empty")
+ end
+ return text.length()
+end
+function main()
+ uses console
+ console.print("{["a"].map(function(text) try parse(text))}")
+end
+--- check
+--- problems
+main.primer:15:43 An anonymous function cannot fail, so it cannot pass this failure on. Handle the failure here with `else`.
+=== anonymous checker: it cannot fail (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Bad
+ why: Text
+end
+function parse(text: Text) returns Integer fails Bad
+ if text.is_empty()
+  fail Bad(why: "empty")
+ end
+ return text.length()
+end
+function main()
+ uses console
+ console.print("{["a"].map(function(text) parse(text))}")
+end
+--- check
+--- problems
+main.primer:15:43 `parse` can fail with Bad. Handle it with `else`, or pass it on with `try`.
+=== anonymous checker: it cannot fail (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Bad
+ why: Text
+end
+function parse(text: Text) returns Integer fails Bad
+ if text.is_empty()
+  fail Bad(why: "empty")
+ end
+ return text.length()
+end
+function main()
+ uses console
+ const out = ["a"].map(function(text)
+   if text.is_empty()
+    fail Bad(why: "none")
+   end
+   return 1
+  end)
+ console.print("{out}")
+end
+--- check
+--- problems
+main.primer:17:5 An anonymous function cannot fail. Write a named function with `fails`, or deal with the problem here.
+=== anonymous checker: it cannot fail (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Bad
+ why: Text
+end
+function parse(text: Text) returns Integer fails Bad
+ if text.is_empty()
+  fail Bad(why: "empty")
+ end
+ return text.length()
+end
+function main()
+ uses console
+ console.print("{["a"].map(function(text) parse(text) else 0)}")
+end
+--- check
+=== anonymous checker: it does not say returns or fails
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ console.print("{[1].map(function(n) returns Integer n)}")
+end
+--- check
+--- problems
+main.primer:6:38 An anonymous function does not say `returns`. What it gives back is worked out from its body, and it cannot fail.
+=== anonymous checker: it does not take what it reads
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const names = ["a"]
+ const out = [1].map(function(n)
+   const taken = move names
+   return taken.length() + n
+  end)
+ console.print("{out}")
+end
+--- check
+--- problems
+main.primer:8:18 `names` is only being read here and still belongs to its owner, so it cannot be given away. Write `.copy()` instead.
+=== anonymous checker: it does not take what it reads (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const names = ["a"]
+ console.print("{[1].map(function(n) names)}")
+end
+--- check
+--- problems
+main.primer:7:38 `names` is only being read here and still belongs to its owner. Write `names.copy()` to make a copy of your own.
+=== anonymous checker: it may change what it makes itself
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const rows = [[1, 2], [3]]
+ const sums = rows.map(function(row)
+   var sum = 0
+   for item in row
+    sum = sum + item
+   end
+   return sum
+  end)
+ console.print("{sums}")
+end
+--- check
+=== anonymous checker: it reads but does not change
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ var total = 0
+ const same = [1].map(function(n)
+   total = total + n
+   return n
+  end)
+ console.print("{same} {total}")
+end
+--- check
+--- problems
+main.primer:8:4 `total` belongs to the code around this anonymous function, which can read it but not change it.
+=== anonymous checker: it reads but does not change (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ var seen: List<Integer> = []
+ const same = [1].map(function(n)
+   seen.add(n)
+   return n
+  end)
+ console.print("{same} {seen}")
+end
+--- check
+--- problems
+main.primer:8:9 `seen` belongs to the code around this anonymous function, which can read it but not change it.
+=== anonymous checker: it uses the effects of the function around it
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function each(items: List<Integer>, do: function(Integer))
+ for item in items
+  do(item)
+ end
+end
+function main()
+ uses console
+ each([1, 2], do: function(n) console.print("{n}"))
+end
+--- check
+=== anonymous checker: it uses the effects of the function around it (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function each(items: List<Integer>, do: function(Integer))
+ for item in items
+  do(item)
+ end
+end
+function quiet(items: List<Integer>)
+ each(items, do: function(n) console.print("{n}"))
+end
+function main()
+ uses console
+ quiet([1])
+ console.print("done")
+end
+--- check
+--- problems
+main.primer:10:38 `console.print` uses `console`, but function `quiet` does not declare it. Add `uses console` under its signature.
+=== anonymous checker: not while the call changes or takes the value
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function apply(change total: Integer, step: function(Integer) returns Integer)
+ total = step(total)
+end
+function main()
+ uses console
+ var total = 1
+ apply(change total, step: function(n) n + total)
+ console.print("{total}")
+end
+--- check
+--- problems
+main.primer:10:28 `total` is being changed by this call, so the anonymous function passed to it cannot read it.
+=== anonymous checker: not while the call changes or takes the value (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function take(move names: List<Text>, step: function(Integer) returns Integer) returns Integer
+ return step(names.length())
+end
+function main()
+ uses console
+ const names = ["a"]
+ console.print("{take(move names, step: function(n) n + names.length())}")
+end
+--- check
+--- problems
+main.primer:10:57 `names` was given away on line 10, so it can no longer be used here.
+=== anonymous checker: one line and several lines
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const limit = 2
+ console.print("{[1, 2, 3].filter(function(n) n > limit)}")
+ const names = [1, 2].map(function(n)
+   if n > limit
+    return "big"
+   end
+   return "small {n}"
+  end)
+ console.print("{names}")
+end
+--- check
+=== anonymous checker: parameters are written without types
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ console.print("{[1].map(function(n: Integer) n)}")
+end
+--- check
+--- problems
+main.primer:6:36 The parameters of an anonymous function are written without types. They get their types from the function it is passed to.
+=== anonymous checker: the number of parameters must match
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ console.print("{[1].map(function(a, b) a)}")
+end
+--- check
+--- problems
+main.primer:6:26 This anonymous function is called with 1 value(s), so it needs 1 parameter(s), but it has 2.
+=== anonymous checker: the number of parameters must match (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function twice(step: function(Integer) returns Integer, to: Integer) returns Integer
+ return step(step(to))
+end
+function main()
+ uses console
+ console.print("{twice(function() 1, to: 2)}")
+end
+--- check
+--- problems
+main.primer:9:24 This anonymous function is called with 1 value(s), so it needs 1 parameter(s), but it has 0.
+=== anonymous checker: what it gives back must fit
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ console.print("{[1].filter(function(n) n * 2)}")
+end
+--- check
+--- problems
+main.primer:6:43 This anonymous function returns Boolean, but this value is Integer.
+=== anonymous checker: what it gives back must fit (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function twice(step: function(Integer) returns Integer, to: Integer) returns Integer
+ return step(step(to))
+end
+function main()
+ uses console
+ console.print("{twice(function(n) "{n}", to: 2)}")
+end
+--- check
+--- problems
+main.primer:9:36 This anonymous function returns Integer, but this value is Text.
+=== anonymous interpreter: a body of several lines
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const limit = 2
+ const sizes = [1, 2, 3].map(function(n)
+   if n > limit
+    return "big"
+   end
+   var text = ""
+   for step in [1, 2]
+    text = text + "{n * step}"
+   end
+   return text
+  end)
+ console.print("{sizes}")
+end
+--- run
+--- prints
+["12", "24", "big"]
+=== anonymous interpreter: a failure handled inside
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Bad
+ why: Text
+end
+function parse(text: Text) returns Integer fails Bad
+ if text.is_empty()
+  fail Bad(why: "empty")
+ end
+ return text.length()
+end
+function main()
+ uses console
+ console.print("{["ab", ""].map(function(text) parse(text) else -1)}")
+ const reasons = ["ab", ""].map(function(text)
+   const size = parse(text) else
+    return error.why.copy()
+   end
+   return "{size}"
+  end)
+ console.print("{reasons}")
+end
+--- run
+--- prints
+[2, -1]
+["2", "empty"]
+=== anonymous interpreter: generic functions
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function convert<A, B>(items: List<A>, with: function(A) returns B) returns List<B>
+ var result: List<B> = []
+ for item in items
+  result.add(with(item))
+ end
+ return result
+end
+function main()
+ uses console
+ console.print("{convert([1, 2], with: function(n) "<{n}>")} {convert(["a"], with: function(t) t.length())}")
+end
+--- run
+--- prints
+["<1>", "<2>"] [1]
+=== anonymous interpreter: given to a function of the program
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function twice(step: function(Integer) returns Integer, to: Integer) returns Integer
+ return step(step(to))
+end
+function each(items: List<Integer>, do: function(Integer))
+ for item in items
+  do(item)
+ end
+end
+function main()
+ uses console
+ const add = 10
+ console.print("{twice(function(n) n + add, to: 1)}")
+ each([1, 2], do: function(n) console.print("{n * add}"))
+ each([3], do: function(n)
+   const more = twice(function(m) m + n, to: add)
+   console.print("{more}")
+  end)
+end
+--- run
+--- prints
+21
+10
+20
+16
+=== anonymous interpreter: one inside another
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const add = 100
+ console.print("{[1, 2].map(function(row) [10, 20].map(function(column) row * column + add))}")
+end
+--- run
+--- prints
+[[110, 120], [120, 140]]
+=== anonymous interpreter: with the list functions
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function main()
+ uses console
+ const limit = 2
+ const words = ["pear", "fig", "apple"]
+ console.print("{[1, 2, 3].filter(function(n) n > limit)} {[1, 2].map(function(n) n * limit)}")
+ console.print("{words.sort_by(function(word) word.length())} {words.map(function(word) "{word}!")}")
+end
+--- run
+--- prints
+[3] [2, 4]
+["fig", "pear", "apple"] ["pear!", "fig!", "apple!"]
+=== anonymous: returning and storing closures with owned captures
+--- file main.primer
+module main
+
+import primer.console
+
+record Greeter
+    greet: function(Text) returns Text
+end
+
+function make_adder(base: Integer, tag: Text) returns function(Integer) returns Text
+    const items = [base, base + 1]
+    return function(x)
+        const total = x + items[0] + items[1]
+        return "{tag}:{total}"
+    end
+end
+
+function compose(f: function(Integer) returns Integer, g: function(Integer) returns Integer) returns function(Integer) returns Integer
+    return function(x) f(g(x))
+end
+
+function make_logger(prefix: Text) returns function(Text) uses console
+    return function(msg)
+        console.print("{prefix} {msg}")
+    end
+end
+
+function main()
+    uses console
+    const adder = make_adder(10, tag: "sum")
+    const copy_adder = adder
+    console.print(adder(5))
+    console.print(copy_adder(7))
+
+    const f: function(Integer) returns Integer = function(x) x * 2
+    const g: function(Integer) returns Integer = function(x) x + 3
+    const h = compose(f, g: g)
+    console.print("{h(4)}")
+
+    const greeter = Greeter(greet: function(who) "hi, {who}!")
+    const greet_fn = greeter.greet
+    console.print(greet_fn("primer"))
+
+    const steps: List<function(Integer) returns Integer> = [function(n) n + 1, function(n) n * 10]
+    console.print("{[1, 2, 3].map(steps[0])}")
+    console.print("{[1, 2, 3].map(steps[1])}")
+
+    const log = make_logger("[info]")
+    log("ready")
+end
+--- run
+--- prints
+sum:26
+sum:28
+14
+hi, primer!
+[2, 3, 4]
+[10, 20, 30]
+[info] ready
+=== anonymous: fallible function values and closures
+--- file main.primer
+module main
+
+import primer.console
+
+record Bad
+    why: Text
+end
+
+function parse_positive(text: Text) returns Integer fails Bad
+    const n = text.to_integer() else fail Bad(why: "not a number")
+    if n <= 0
+        fail Bad(why: "not positive")
+    end
+    return n
+end
+
+function run_parser(parser: function(Text) returns Integer fails Bad, input: Text) returns Integer fails Bad
+    return try parser(input)
+end
+
+function make_validator(limit: Integer) returns function(Integer) fails Bad
+    return function(n)
+        if n > limit
+            fail Bad(why: "over {limit}")
+        end
+    end
+end
+
+function main()
+    uses console
+    var parsers: Map<Text, function(Text) returns Integer fails Bad> = [:]
+    parsers.set("pos", value: parse_positive)
+    parsers.set("scaled", value: function(t)
+        const n = try parse_positive(t)
+        return n * 10
+    end)
+
+    const a = run_parser(parsers["pos"], input: "7") else -1
+    const b = run_parser(parsers["pos"], input: "-2") else -1
+    const c = parsers["scaled"]("4") else -1
+    const d = parsers["scaled"]("nope") else
+        console.print("err:{error.why}")
+        return
+    end
+    console.print("{a} {b} {c} {d}")
+
+    const check = make_validator(5)
+    check(3) else console.print("unexpected:{error.why}")
+    check(9) else console.print("caught:{error.why}")
+end
+--- run
+--- prints
+err:not a number
+=== anonymous: fallible closure success and void failure paths
+--- file main.primer
+module main
+
+import primer.console
+
+record Bad
+    why: Text
+end
+
+function parse_positive(text: Text) returns Integer fails Bad
+    const n = text.to_integer() else fail Bad(why: "not a number")
+    if n <= 0
+        fail Bad(why: "not positive")
+    end
+    return n
+end
+
+function make_validator(limit: Integer) returns function(Integer) fails Bad
+    return function(n)
+        if n > limit
+            fail Bad(why: "over {limit}")
+        end
+    end
+end
+
+function main()
+    uses console
+    var parsers: Map<Text, function(Text) returns Integer fails Bad> = [:]
+    parsers.set("pos", value: parse_positive)
+    parsers.set("scaled", value: function(t)
+        const n = try parse_positive(t)
+        return n * 10
+    end)
+
+    const a = parsers["pos"]("7") else -1
+    const b = parsers["pos"]("-2") else -1
+    const c = parsers["scaled"]("4") else -1
+    const d = parsers["scaled"]("nope") else -99
+    console.print("{a} {b} {c} {d}")
+
+    const check = make_validator(5)
+    check(3) else console.print("unexpected:{error.why}")
+    check(9) else console.print("caught:{error.why}")
+end
+--- run
+--- prints
+7 -1 40 -99
+caught:over 5
+=== anonymous: stored closure enforces effects and forbids capturing channels
+--- file main.primer
+module main
+
+import primer.console
+
+function sneaky() returns function(Text)
+    uses console
+    return function(msg) console.print(msg)
+end
+
+function bad_capture() returns function(Integer)
+    const ch = Channel<Integer>(capacity: 1)
+    return function(n) ch.send(n)
+end
+
+function main()
+end
+--- check
+--- problems
+main.primer:6:10 Function `sneaky` declares `uses console` but never needs it.
+main.primer:7:34 `console.print` uses `console`, but function `sneaky` does not declare it. Add `uses console` under its signature.
+main.primer:12:12 `ch` holds a channel, so an anonymous function cannot capture it.

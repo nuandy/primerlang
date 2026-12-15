@@ -1,0 +1,243 @@
+// The machine this kernel runs on, QEMU's ARM64 `virt` machine (`-M virt,gic-version=2`): its serial port,
+// its memory as the processor sees it, its interrupt controller and its timer. And what the kernel says
+// when it stops or faults, which the native backend calls by name: `print`, `stopped` and `faulted`.
+module board
+
+import primer.hardware
+
+// The serial port is a PL011, at 0x0900_0000. Its registers are a record with a layout where it is in
+// memory: each is read and written there, with one access of its width.
+record Pl011 layout little_endian
+    data: UInt32   // a byte written here is sent
+    status: UInt32
+    reserved: Bytes(16)
+    flags: UInt32  // 0x18: bit 5 is set while there is no room to send
+end
+
+function serial() returns hardware.Place<Pl011>
+    uses hardware
+    return hardware.at(Pl011, address: 0x0900_0000)
+end
+
+public function put(byte: Integer)
+    uses hardware
+    const uart = serial()
+    while uart.flags.bit_and(32) != 0
+        hardware.wait()
+    end
+    uart.data = byte.to_uint32() else 63
+end
+
+public function put_number(number: Integer)
+    uses hardware
+    if number < 0
+        put(45)
+        put_number(0 - number)
+        return
+    end
+    if number >= 10
+        put_number(number.divided_by(10))
+    end
+    put(48 + number % 10)
+end
+
+// The 64 bits of a number in base 16, as `0x0000000040080abc`.
+public function put_bits(number: Integer)
+    uses hardware
+    put(48)
+    put(120)
+    var shift = 60
+    while shift >= 0
+        const digit = number.shifted_right(shift).bit_and(15)
+        if digit < 10
+            put(48 + digit)
+        else
+            put(87 + digit)
+        end
+        shift = shift - 4
+    end
+end
+
+public function put_text(text: Text)
+    uses hardware
+    for byte in text.bytes()
+        put(byte)
+    end
+end
+
+// `console.print`: a line, which no other task's cuts, as interrupts wait until it is written.
+public function print(text: Text)
+    uses hardware
+    const saved = hardware.read_system("daif")
+    hardware.disable_interrupts()
+    put_text(text)
+    put(10)
+    hardware.write_system("daif", value: saved)
+end
+
+// The kernel stopped, as a program does: an overflow, an index outside a list. The machine then waits.
+public function stopped(line: Integer, message: Text)
+    uses hardware
+    put_text("\nThe kernel stopped at line ")
+    put_number(line)
+    put_text(": ")
+    put_text(message)
+    put(10)
+end
+
+// The processor took an exception that this kernel does not handle: `entry` is the place of the table of
+// exceptions it went to, `syndrome` says why (ESR_EL1), `address` is what was accessed (FAR_EL1), and `at`
+// is the instruction it happened at (ELR_EL1). The machine then waits.
+public function faulted(entry: Integer, syndrome: Integer, address: Integer, at: Integer)
+    uses hardware
+    const kind = entry % 4  // the entries go by four: what was taken, from where
+    put_text("\nThe kernel faulted: ")
+    if kind == 1
+        put_text("an interrupt came, and nothing handles interrupts")
+    else if kind == 2
+        put_text("a fast interrupt came, and nothing handles it")
+    else if kind == 3
+        put_text("the machine reported an error of its own (SError)")
+    else
+        explain(syndrome.shifted_right(26).bit_and(63))
+    end
+    put_text(".\n    at instruction ")
+    put_bits(at)
+    put_text(", address ")
+    put_bits(address)
+    put_text(", syndrome ")
+    put_bits(syndrome)
+    put(10)
+end
+
+// What an exception class of ARM64 is, in words.
+function explain(class: Integer)
+    uses hardware
+    if class == 37 or class == 36
+        put_text("it read or wrote memory at an address that it may not, or that is not there")
+    else if class == 33 or class == 32
+        put_text("it ran code at an address that it may not, or that is not there")
+    else if class == 0
+        put_text("an instruction that the processor does not know")
+    else if class == 34
+        put_text("an instruction at an address that is not a multiple of four")
+    else if class == 38
+        put_text("the stack pointer is not a multiple of sixteen")
+    else if class == 60
+        put_text("a breakpoint")
+    else if class == 21
+        put_text("a system call, and the kernel takes none")
+    else
+        put_text("an exception of class ")
+        put_number(class)
+    end
+end
+
+// ----- memory as the processor sees it -----
+//
+// Page tables, and the MMU and the caches on. Each address stays the address it was: the tables say what
+// kind of memory is where. The first gigabyte, where the devices are, is Device memory, read and written
+// as it is, in order, and never run. The second is the RAM, by blocks of 2 MB: Normal memory, which the
+// caches keep. The first block holds the kernel, which the native backend keeps under 1.5 MB; the
+// others, the heap and the stacks, cannot be run, so data never becomes code. Above two gigabytes nothing
+// is mapped, and an access there is a fault. The tables are at 0x40F0_0000 and 0x40F0_1000.
+public function start_memory()
+    uses hardware
+    const first = 0x40F0_0000
+    const second = 0x40F0_1000
+    var at = 0
+    while at < 4096
+        hardware.write_word(first + at, value: 0)
+        at = at + 8
+    end
+    // the devices: Device memory (kind 0 of MAIR), used (the access flag), never run
+    hardware.write_word(first, value: 1 + 1024 + 1.shifted_left(53) + 1.shifted_left(54))
+    hardware.write_word(first + 8, value: second + 3)  // the RAM: the second level, by 2 MB
+    var block = 0
+    while block < 512
+        // Normal memory (kind 1), shared by the processors, used; not run but for the kernel's own block
+        var entry = 0x4000_0000 + block * 0x20_0000 + 1 + 4 + 768 + 1024
+        if block > 0
+            entry = entry + 1.shifted_left(53)
+        end
+        hardware.write_word(second + block * 8, value: entry)
+        block = block + 1
+    end
+    hardware.write_system("mair_el1", value: 0xFF00)  // kind 0: Device-nGnRnE; kind 1: Normal, cached, written back
+    // 39 bits of address, the tables read through the caches, pages of 4 KB, no second table, 40 bits of RAM
+    hardware.write_system("tcr_el1", value: 8598336793)
+    hardware.write_system("ttbr0_el1", value: first)
+    hardware.barrier()
+    hardware.instruction_barrier()
+    hardware.forget_translations()
+    hardware.barrier()
+    hardware.instruction_barrier()
+    // the MMU (bit 0), the caches of data (2) and of instructions (12) on, and no check of alignment (1)
+    const control = hardware.read_system("sctlr_el1")
+    hardware.write_system("sctlr_el1", value: control.bit_or(4103).bit_xor(2))
+    hardware.instruction_barrier()
+end
+
+// ----- the interrupt controller and the timer -----
+//
+// The interrupt controller is a GICv2: its distributor at 0x0800_0000, the interface of the processor at
+// 0x0801_0000. The timer is the processor's virtual timer, which comes as interrupt 27.
+
+record Distributor layout little_endian
+    control: UInt32
+    reserved: Bytes(252)
+    enable: UInt32  // 0x100: interrupts 0 to 31, a bit each
+end
+
+record CpuInterface layout little_endian
+    control: UInt32
+    priority_mask: UInt32
+    binary_point: UInt32
+    acknowledge: UInt32  // 0x0C: reading it takes the interrupt that came
+    finished: UInt32     // 0x10: the interrupt that was handled
+end
+
+function distributor() returns hardware.Place<Distributor>
+    uses hardware
+    return hardware.at(Distributor, address: 0x0800_0000)
+end
+
+function cpu_interface() returns hardware.Place<CpuInterface>
+    uses hardware
+    return hardware.at(CpuInterface, address: 0x0801_0000)
+end
+
+public function start_timer(per_second: Integer)
+    uses hardware
+    const gic = distributor()
+    const cpu = cpu_interface()
+    gic.control = 1           // the distributor passes interrupts on
+    gic.enable = 0x0800_0000  // the virtual timer's (27) among them
+    cpu.priority_mask = 255   // the processor takes interrupts of every priority
+    cpu.control = 1           // and its interface passes them
+    hardware.write_system("cntv_tval_el0", value: tick_length(per_second))
+    hardware.write_system("cntv_ctl_el0", value: 1)
+    hardware.enable_interrupts()
+end
+
+// How far the timer's counter goes between two ticks.
+public function tick_length(per_second: Integer) returns Integer
+    uses hardware
+    return hardware.read_system("cntfrq_el0").divided_by(per_second)
+end
+
+// Which interrupt came, which is now being handled; 1023 or more if none did after all.
+public function interrupt_taken() returns Integer
+    uses hardware
+    return cpu_interface().acknowledge.to_integer().bit_and(1023)
+end
+
+public function interrupt_handled(number: Integer)
+    uses hardware
+    cpu_interface().finished = number.to_uint32() else 1023
+end
+
+public function timer_again(per_second: Integer)
+    uses hardware
+    hardware.write_system("cntv_tval_el0", value: tick_length(per_second))
+end

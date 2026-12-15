@@ -1,0 +1,238 @@
+// Low-level types: Float, Byte and Bytes.
+module low_level
+
+import primer.console
+import primer.files
+
+record Point
+    x: Float
+    y: Float
+end
+
+function distance(self: Point, to: Point) returns Float
+    const dx = to.x - self.x
+    const dy = to.y - self.y
+    return (dx * dx + dy * dy).square_root()
+end
+
+function mean(values: List<Float>) returns Float
+    var sum: Float = 0.0
+    for value in values
+        sum = sum + value
+    end
+    return sum / values.length().to_float()
+end
+
+function checksum(data: Bytes) returns Integer
+    var sum = 0
+    for byte in data
+        sum = (sum + byte.to_integer()) % 256
+    end
+    return sum
+end
+
+function hex(byte: Byte) returns Text
+    const digits = "0123456789abcdef"
+    const value = byte.to_integer()
+    return digits.slice(value.divided_by(16), length: 1) + digits.slice(value % 16, length: 1)
+end
+
+function basics()
+    uses console, files
+    // Float
+    const origin = Point(x: 0.0, y: 0.0)
+    const corner = Point(x: 3.0, y: 4.0)
+    console.print("{origin.distance(corner)} {corner} {mean([1.5, 2.5, 4.0])}")
+    const third: Float = 1.0 / 3.0
+    console.print("{third} {third * 3.0} {third.round(3)} {2.0 * third - 1.0}")
+    const tenth: Float = 0.1
+    const sum = tenth + 0.2
+    console.print("{sum} {sum == 0.3} {sum.round(2) == 0.3} {-tenth} {-2.5 * tenth}")
+    const almost: Float = 3.99
+    const middle: Float = 2.5
+    console.print("{7.to_float() / 2.0} {almost.to_integer()} {(-almost).to_integer()} {(0.0 - almost).to_integer()}")
+    const big: Float = 123456789012345678.0
+    const small: Float = 0.000001234
+    console.print("{big} {big * big} {small} {small * small} {small / big}")
+    console.print("{middle.floor()} {middle.ceiling()} {(-middle).round(0)} {middle.round(0)} {(middle - 0.5).square_root()} {(-middle).floor()}")
+    console.print("{"3.25".to_float() else 0.0} {"1e3".to_float() else 0.0} {"abc".to_float() else -1.0} {" -0.5 ".to_float() else 0.0}")
+    const readings: List<Float> = [3.5, -1.0, 2.25]
+    console.print("{readings.sort()} {tenth < 0.2} {tenth >= 0.2} {readings.contains(2.25)} {readings.contains(tenth)}")
+    console.print("{[corner.copy(), origin.copy()].sort_by(function(p) p.x).map(function(p) p.y)}")
+    var total: Float = 0.0
+    for step in range(1, to: 10)
+        total = total + 0.1
+    end
+    console.print("{total} {total.to_text().length()} {total.absolute()} {(0.0 - total).absolute()}")
+    const maybe: Float? = 2.5
+    console.print("{maybe else 0.0}")
+
+    // Byte and Bytes
+    const a: Byte = 65
+    const z = 90.to_byte() else 0
+    console.print("{a} {z} {a < z} {a == 65} {hex(a)} {hex(255)} {300.to_byte() else 0} {a.to_integer() + 1}")
+    var data: Bytes = [72, 105]
+    data.add(33)
+    data.add(a)
+    data.add_all("é!".to_bytes())
+    console.print("{data} {data.length()} {data[0]} {data.first() else 0} {data.last() else 0} {checksum(data)}")
+    data[1] = 111
+    console.print("{data.to_text() else "?"} {data.slice(0, length: 2)} {data.contains(33)} {data.contains(7)}")
+    const bad: Bytes = [255, 254]
+    const none: Bytes = []
+    console.print("{bad.to_text() else "not text"} {none} {none.is_empty()} {none.first() else 7} {bad == [255, 254]} {bad == none}")
+    var hexes: List<Text> = []
+    for byte in "Primer".to_bytes()
+        hexes.add(hex(byte))
+    end
+    console.print(hexes.join(" "))
+    const same = data.copy()
+    var counts: Map<Byte, Integer> = [:]
+    for byte in "banana".to_bytes()
+        counts.set(byte, value: (counts.get(byte) else 0) + 1)
+    end
+    console.print("{counts} {same == data} {[3, 1, 2].map(function(n) n.to_byte() else 0).sort()}")
+
+    // Files of bytes
+    files.write_bytes("primer_test_bytes.bin", contents: data) else
+        console.print("cannot write: {error.message}")
+        return
+    end
+    const back = files.read_bytes("primer_test_bytes.bin") else []
+    console.print("{back == data} {back.length()} {(files.read_bytes("no_such_folder/x.bin") else []).length()}")
+end
+
+record Sample
+    label: Text
+    value: Float
+    spare: Float?
+    raw: Bytes
+end
+
+variant Reading
+    none
+    one(value: Float)
+    pair(low: Float, high: Float, tag: Byte)
+end
+
+record Pair<A, B>
+    first: A
+    second: B
+end
+
+interface Measured
+    function size(self) returns Float
+end
+
+record Box implements Measured
+    side: Float
+end
+
+function size(self: Box) returns Float
+    return self.side * self.side * self.side
+end
+
+function half(x: Float) returns Float
+    return x / 2.0
+end
+
+function width(self: Reading) returns Float
+    match self
+        case none
+            return 0.0
+        case one(value)
+            return value
+        case pair(low, high, tag)
+            return high - low + tag.to_integer().to_float()
+    end
+end
+
+function biggest<T>(items: List<T>) returns T?
+    where T is Comparable
+    if items.is_empty()
+        return nothing
+    end
+    var best = items[0].copy()
+    for item in items
+        if item > best
+            best = item.copy()
+        end
+    end
+    return best
+end
+
+function is_valid(data: Bytes) returns Boolean
+    const text = data.to_text() else return false
+    return text.length() >= 0
+end
+
+function more()
+    uses console
+    // Many Floats of very different sizes, shown as text
+    var x: Float = 0.001
+    var y: Float = 1.0
+    var line = ""
+    for step in range(1, to: 400)
+        x = x * 1.37 + 0.0001
+        y = y / 1.91 - 0.000003
+        line = line + "{x} {y} {x * y} {x / 3.0} {(x * 1000.0).round(2)} {y.round(7)} {x.floor()} {y.ceiling()} "
+        if step % 8 == 0
+            console.print(line)
+            line = ""
+        end
+    end
+    var tiny: Float = 1.0
+    for step in range(1, to: 60)
+        tiny = tiny / 1000.0
+        if step % 6 == 0
+            console.print("{tiny} {-tiny} {tiny * 3.0} {tiny.square_root()} {(tiny * 7.0).to_text().length()}")
+        end
+    end
+    const whole: List<Float> = [1.0, 10.0, 100.0, 1000000.0, 123456789.0, 0.5, 0.25, 1234.5678, 9007199254740993.0]
+    console.print("{whole} {whole.map(function(n) n * n)} {whole.map(function(n) n.to_integer())}")
+    console.print("{whole.map(function(n) (n / 7.0).round(3))} {whole.sort_by(half)} {biggest(whole) else 0.0}")
+    console.print("{whole.sort_by(function(n) 0.0 - n)} {whole.filter(function(n) n < 50.0)}")
+    const zero: Float = 0.0
+    const minus: Float = zero * -1.0
+    console.print("{zero} {minus} {zero == minus} {zero < minus} {[zero] == [minus]} {minus.absolute()}")
+
+    // In records, variants, generic types, maps and interfaces
+    const sample = Sample(label: "a", value: 2.5, spare: nothing, raw: [1, 2, 255])
+    const other = Sample(label: "a", value: 2.5, spare: 0.5, raw: [1, 2, 255])
+    console.print("{sample} {other} {sample == other} {sample.spare == nothing} {other.spare == 0.5}")
+    if const spare = other.spare
+        console.print("spare {spare + 1.0} {sample.spare else -1.0}")
+    end
+    const readings = [Reading.none, Reading.one(value: 1.5), Reading.pair(low: 1.0, high: 4.5, tag: 7)]
+    console.print("{readings} {readings.map(function(r) r.width())}")
+    const pair = Pair(first: half(3.0), second: 9.to_byte() else 0)
+    console.print("{pair} {pair.first * 2.0} {pair.second}")
+    var prices: Map<Text, Float> = [:]
+    prices.set("tea", value: 2.75)
+    prices.set("jam", value: half(7.0))
+    console.print("{prices} {prices.get("tea") else 0.0} {prices.get("x") else -1.0} {prices["jam"] * 2.0}")
+    const shapes: List<Measured> = [Box(side: 2.0), Box(side: 0.5)]
+    console.print("{shapes.map(function(s) s.size())} {biggest([3, 9, 4]) else 0} {biggest(["b", "c", "a"]) else "?"}")
+    const bytes: List<Byte> = [7, 200, 13]
+    console.print("{biggest(bytes) else 0} {bytes.sort()} {bytes.contains(13)} {bytes.map(function(b) b.to_integer() * 2)}")
+
+    // Bytes that are and are not UTF-8 text
+    const cases: List<Bytes> = [[104, 105], [195, 169], [195], [192, 128], [224, 160, 128], [224, 128, 128],
+        [237, 160, 128], [237, 159, 191], [240, 144, 128, 128], [240, 128, 128, 128],
+        [244, 143, 191, 191], [244, 144, 128, 128], [248, 136, 128, 128, 128], [128],
+        [226, 130, 172], [226, 130], [65, 255, 66], []]
+    console.print("{cases.map(is_valid)}")
+    var grown: Bytes = []
+    for n in range(0, to: 299)
+        grown.add((n % 256).to_byte() else 0)
+    end
+    grown.add_all(grown.slice(250, length: 50))
+    grown[0] = 99
+    console.print("{grown.length()} {grown[0]} {grown[299]} {grown[349]} {grown.slice(254, length: 4)} {grown.last() else 0}")
+end
+
+function main()
+    uses console, files
+    basics()
+    more()
+end

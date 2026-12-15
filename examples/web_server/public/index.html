@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Notes</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <h1>Notes</h1>
+  <p>This page is served by a program written in Primer.</p>
+  <form id="new">
+    <input name="text" placeholder="A note" autofocus>
+    <button>Add</button>
+  </form>
+  <ul id="notes"></ul>
+  <script>
+    async function show() {
+      const notes = await (await fetch("/api/notes")).json();
+      document.getElementById("notes").replaceChildren(...notes.map(function (note) {
+        const item = document.createElement("li");
+        item.textContent = note;
+        return item;
+      }));
+    }
+    document.getElementById("new").addEventListener("submit", async function (event) {
+      event.preventDefault();
+      const field = event.target.elements.text;
+      await fetch("/api/notes", {method: "POST", body: JSON.stringify({text: field.value})});
+      field.value = "";
+      show();
+    });
+    show();
+  </script>
+</body>
+</html>

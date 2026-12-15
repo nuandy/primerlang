@@ -1,0 +1,761 @@
+=== checker: a function that does not exist
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.delete("a")
+ files.sync("a") else return
+end
+--- check
+--- problems
+main.primer:9:8 Module `files` has no function `delete`. It has: absolute, append, append_bytes, copy, create, exists, is_file, is_folder, is_link, list, lock, lock_shared, make_folder, make_folder_all, modified_time, open, open_append, open_read_write, permissions, read, read_bytes, read_part, remove, remove_all, remove_folder, rename, replace, set_permissions, shorten, size, sync, temporary_file, temporary_folder, unlock, write, write_bytes, write_part.
+=== checker: a program that is right
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.append("a", contents: "text") else return
+ files.append_bytes("a", contents: [1, 2]) else return
+ const size = files.size("a") else return
+ const part = files.read_part("a", from: size - 2, length: 2) else return
+ files.write_part("a", at: 0, contents: part) else return
+ files.shorten("a", to: 1) else return
+ files.sync("a") else return
+ files.rename("a", to: "b") else return
+ files.remove("b") else return
+end
+--- check
+=== checker: each of them can fail
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ const got = files.size("a")
+end
+--- check
+--- problems
+main.primer:9:20 `files.size` can fail with FileError. Handle it with `else`, or pass it on with `try`.
+=== checker: each of them can fail (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ const got = files.read_part("a", from: 0, length: 1)
+end
+--- check
+--- problems
+main.primer:9:20 `files.read_part` can fail with FileError. Handle it with `else`, or pass it on with `try`.
+=== checker: each of them can fail (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.write_part("a", at: 0, contents: [1])
+end
+--- check
+--- problems
+main.primer:9:8 `files.write_part` can fail with FileError. Handle it with `else`, or pass it on with `try`.
+=== checker: each of them can fail (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.append("a", contents: "b")
+end
+--- check
+--- problems
+main.primer:9:8 `files.append` can fail with FileError. Handle it with `else`, or pass it on with `try`.
+=== checker: each of them can fail (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.append_bytes("a", contents: [1])
+end
+--- check
+--- problems
+main.primer:9:8 `files.append_bytes` can fail with FileError. Handle it with `else`, or pass it on with `try`.
+=== checker: each of them can fail (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.shorten("a", to: 0)
+end
+--- check
+--- problems
+main.primer:9:8 `files.shorten` can fail with FileError. Handle it with `else`, or pass it on with `try`.
+=== checker: each of them can fail (7)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.sync("a")
+end
+--- check
+--- problems
+main.primer:9:8 `files.sync` can fail with FileError. Handle it with `else`, or pass it on with `try`.
+=== checker: each of them can fail (8)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.remove("a")
+end
+--- check
+--- problems
+main.primer:9:8 `files.remove` can fail with FileError. Handle it with `else`, or pass it on with `try`.
+=== checker: each of them can fail (9)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.rename("a", to: "b")
+end
+--- check
+--- problems
+main.primer:9:8 `files.rename` can fail with FileError. Handle it with `else`, or pass it on with `try`.
+=== checker: they need the effect
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ files.sync("a") else return
+end
+--- check
+--- problems
+main.primer:8:8 `files.sync` uses `files`, but function `main` does not declare it. Add `uses files` under its signature.
+=== checker: what a block cannot hold back
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ atomically
+  files.sync("a") else return
+ end
+end
+--- check
+--- problems
+main.primer:10:9 `files.sync` cannot be used inside `atomically`: a block holds back what is written to a file, and not this. Do it before the block.
+=== checker: what a block cannot hold back (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function tidy() fails FileError
+ uses files
+ try files.sync("a")
+end
+function main()
+ uses files
+ atomically
+  tidy() else return
+ end
+end
+--- check
+--- problems
+main.primer:14:3 Function `tidy` cannot be called inside `atomically`: it uses `files.sync` (line 9), and a block holds back what is written to a file, and not this.
+=== checker: what a block cannot hold back (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ atomically
+  files.remove("a") else return
+ end
+end
+--- check
+--- problems
+main.primer:10:9 `files.remove` cannot be used inside `atomically`: a block holds back what is written to a file, and not this. Do it before the block.
+=== checker: what a block cannot hold back (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function tidy() fails FileError
+ uses files
+ try files.remove("a")
+end
+function main()
+ uses files
+ atomically
+  tidy() else return
+ end
+end
+--- check
+--- problems
+main.primer:14:3 Function `tidy` cannot be called inside `atomically`: it uses `files.remove` (line 9), and a block holds back what is written to a file, and not this.
+=== checker: what a block cannot hold back (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ atomically
+  files.rename("a", to: "b") else return
+ end
+end
+--- check
+--- problems
+main.primer:10:9 `files.rename` cannot be used inside `atomically`: a block holds back what is written to a file, and not this. Do it before the block.
+=== checker: what a block cannot hold back (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function tidy() fails FileError
+ uses files
+ try files.rename("a", to: "b")
+end
+function main()
+ uses files
+ atomically
+  tidy() else return
+ end
+end
+--- check
+--- problems
+main.primer:14:3 Function `tidy` cannot be called inside `atomically`: it uses `files.rename` (line 9), and a block holds back what is written to a file, and not this.
+=== checker: what a block holds back
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ atomically
+  files.append("a", contents: "text") else return
+  files.append_bytes("a", contents: [1]) else return
+  files.write_part("a", at: 0, contents: [1]) else return
+  files.shorten("a", to: 1) else return
+  const size = files.size("a") else return
+  const part = files.read_part("a", from: 0, length: size) else return
+  files.write_bytes("b", contents: part) else return
+ end
+end
+--- check
+=== checker: what they take
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.append("a", contents: [1]) else return
+end
+--- check
+--- problems
+main.primer:9:30 `files.append` expects Text for `contents`, but this is List<Integer>.
+=== checker: what they take (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.append_bytes("a", contents: "b") else return
+end
+--- check
+--- problems
+main.primer:9:36 `files.append_bytes` expects Bytes for `contents`, but this is Text.
+=== checker: what they take (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.write_part("a", at: "0", contents: [1]) else return
+end
+--- check
+--- problems
+main.primer:9:28 `files.write_part` expects Integer for `at`, but this is Text.
+=== checker: what they take (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.shorten("a", to: 1.5) else return
+end
+--- check
+--- problems
+main.primer:9:25 `files.shorten` expects Integer for `to`, but this is Decimal.
+=== checker: what they take (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.rename("a", to: 7) else return
+end
+--- check
+--- problems
+main.primer:9:24 `files.rename` expects Text for `to`, but this is Integer.
+=== checker: what they take (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ files.rename("a") else return
+end
+--- check
+--- problems
+main.primer:9:8 `files.rename` takes 2 argument(s), but 1 given.
+=== checker: what they take (7)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses files
+ const part = files.read_part("a", from: 0) else return
+end
+--- check
+--- problems
+main.primer:9:21 `files.read_part` takes 3 argument(s), but 2 given.
+=== program: a place below zero is a mistake in the program
+--- folder inside
+--- primer run $PRIMER/tests/programs/file_parts.primer from
+--- stops 202
+files.read_part needs `from` (-1) to be 0 or more.
+--- leaves-bytes there.data
+7468657265
+=== program: a place below zero is a mistake in the program (2)
+--- folder inside
+--- primer run $PRIMER/tests/programs/file_parts.primer length
+--- stops 204
+files.read_part needs `length` (-2) to be 0 or more.
+--- leaves-bytes there.data
+7468657265
+=== program: a place below zero is a mistake in the program (3)
+--- folder inside
+--- primer run $PRIMER/tests/programs/file_parts.primer at
+--- stops 206
+files.write_part needs `at` (-3) to be 0 or more.
+--- leaves-bytes there.data
+7468657265
+=== program: a place below zero is a mistake in the program (4)
+--- folder inside
+--- primer run $PRIMER/tests/programs/file_parts.primer to
+--- stops 208
+files.shorten needs `to` (-4) to be 0 or more.
+--- leaves-bytes there.data
+7468657265
+=== program: a place below zero is a mistake in the program (5)
+--- folder inside
+--- primer run $PRIMER/tests/programs/file_parts.primer
+--- arguments
+at in a block
+--- stops 211
+files.write_part needs `at` (-5) to be 0 or more.
+--- leaves-bytes there.data
+7468657265
+=== program: every function everywhere
+--- folder inside
+--- primer run $PRIMER/tests/programs/file_parts.primer
+--- prints
+plain.data has 11: [104, 101, 108, 108, 111, 32, 119, 111, 114, 108, 100]
+plain.data has 15: [72, 101, 108, 108, 111, 32, 119, 111, 114, 108, 100, 0, 0, 33, 33]
+[119, 111, 114, 108, 100]
+[33, 33]
+[]
+[]
+[]
+plain.data has 5: [72, 101, 108, 108, 111]
+plain.data: Cannot read plain.data: No such file or directory
+other.data has 11: [72, 101, 108, 108, 111, 32, 97, 103, 97, 105, 110]
+taken.data has 11: [72, 101, 108, 108, 111, 32, 97, 103, 97, 105, 110]
+false false
+10000 4500 231 212 true
+Cannot read no.such: No such file or directory
+Cannot read no.such: No such file or directory
+Cannot write no.such: No such file or directory
+Cannot write no.such: No such file or directory
+Cannot sync no.such: No such file or directory
+Cannot remove no.such: No such file or directory
+Cannot rename no.such: No such file or directory
+Cannot read inside: Is a directory
+Cannot read inside: Is a directory
+Cannot write inside: Is a directory
+Cannot write inside: Is a directory
+Cannot remove inside: Is a directory
+Cannot rename inside: No such file or directory
+Cannot write inside: Is a directory
+Cannot write inside: Is a directory
+scoped inside/a inside/b
+size 1
+part [65]
+scoped outside inside/b
+Cannot write outside: it is outside `files under "inside/"`, which is all this function may use
+Cannot write outside: it is outside `files under "inside/"`, which is all this function may use
+Cannot write outside: it is outside `files under "inside/"`, which is all this function may use
+Cannot write outside: it is outside `files under "inside/"`, which is all this function may use
+Cannot sync outside: it is outside `files under "inside/"`, which is all this function may use
+size -1
+part Cannot read outside: it is outside `files under "inside/"`, which is all that `scoped` and the functions it calls may use
+Cannot rename outside: it is outside `files under "inside/"`, which is all this function may use
+Cannot write outside: it is outside `files under "inside/"`, which is all this function may use
+Cannot remove outside: it is outside `files under "inside/"`, which is all this function may use
+scoped inside/a outside
+size 1
+part [65]
+Cannot write outside: it is outside `files under "inside/"`, which is all this function may use
+Cannot rename outside: it is outside `files under "inside/"`, which is all this function may use
+scoped inside/../outside inside/b
+Cannot write inside/../outside: it is outside `files under "inside/"`, which is all this function may use
+Cannot write inside/../outside: it is outside `files under "inside/"`, which is all this function may use
+Cannot write inside/../outside: it is outside `files under "inside/"`, which is all this function may use
+Cannot write inside/../outside: it is outside `files under "inside/"`, which is all this function may use
+Cannot sync inside/../outside: it is outside `files under "inside/"`, which is all this function may use
+size -1
+part Cannot read inside/../outside: it is outside `files under "inside/"`, which is all that `scoped` and the functions it calls may use
+Cannot rename inside/../outside: it is outside `files under "inside/"`, which is all this function may use
+Cannot write inside/../outside: it is outside `files under "inside/"`, which is all this function may use
+Cannot remove inside/../outside: it is outside `files under "inside/"`, which is all this function may use
+carries inside/a inside/b
+size 1
+carries outside inside/b
+Cannot write outside: it is outside `files under "inside/"`, which is all that `carries` and the functions it calls may use
+Cannot sync outside: it is outside `files under "inside/"`, which is all that `carries` and the functions it calls may use
+Cannot rename outside: it is outside `files under "inside/"`, which is all that `carries` and the functions it calls may use
+Cannot write outside: it is outside `files under "inside/"`, which is all that `carries` and the functions it calls may use
+size -1
+Cannot write outside: it is outside `files under "inside/"`, which is all that `carries` and the functions it calls may use
+Cannot remove outside: it is outside `files under "inside/"`, which is all that `carries` and the functions it calls may use
+carries inside/a outside
+Cannot write outside: it is outside `files under "inside/"`, which is all that `carries` and the functions it calls may use
+Cannot rename outside: it is outside `files under "inside/"`, which is all that `carries` and the functions it calls may use
+size 1
+failed: stopped
+held.data has 2: [97, 98]
+held.new: Cannot read held.new: No such file or directory
+inside: 8 [111, 110, 101]
+new inside: 3 true
+held.data has 7: [97, 98, 111, 110, 101, 33, 1]
+held.new has 3: [110, 101, 119]
+failed: Cannot write missing/x: No such file or directory
+failed: Cannot write inside: Is a directory
+failed: Cannot write never.made: No such file or directory
+--- leaves-bytes held.data
+61626f6e652101
+--- leaves-bytes held.new
+6e6577
+=== program: what a block cannot hold back stops a function that was passed in
+--- folder inside
+--- primer run $PRIMER/tests/programs/file_parts.primer sync
+--- stops 185
+`files.sync` cannot be used inside `atomically`: it cannot be held back until the block ends.
+--- leaves-bytes there.data
+7468657265
+=== program: what a block cannot hold back stops a function that was passed in (2)
+--- folder inside
+--- primer run $PRIMER/tests/programs/file_parts.primer remove
+--- stops 191
+`files.remove` cannot be used inside `atomically`: it cannot be held back until the block ends.
+--- leaves-bytes there.data
+7468657265
+=== program: what a block cannot hold back stops a function that was passed in (3)
+--- folder inside
+--- primer run $PRIMER/tests/programs/file_parts.primer rename
+--- stops 197
+`files.rename` cannot be used inside `atomically`: it cannot be held back until the block ends.
+--- leaves-bytes there.data
+7468657265
+=== recording: a replay touches no file
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ files.append("log.txt", contents: "one\n") else return
+ files.append_bytes("log.txt", contents: [116, 119, 111, 10]) else return
+ files.write_part("log.txt", at: 0, contents: [79]) else return
+ const size = files.size("log.txt") else return
+ const part = files.read_part("log.txt", from: 4, length: 3) else return
+ console.print("{size} {part}")
+ files.shorten("log.txt", to: 4) else return
+ files.sync("log.txt") else return
+ files.rename("log.txt", to: "old.txt") else return
+ const gone = files.size("log.txt") else -1
+ console.print("{gone} {files.exists("old.txt")}")
+ files.remove("old.txt") else return
+ files.remove("old.txt") else console.print(error.message)
+end
+--- check
+=== recording: every call is in the recording, and a replay touches no file
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.clock
+import primer.random
+import primer.environment
+function main()
+ uses console, files
+ files.append("log.txt", contents: "one\n") else return
+ files.append_bytes("log.txt", contents: [116, 119, 111, 10]) else return
+ files.write_part("log.txt", at: 0, contents: [79]) else return
+ const size = files.size("log.txt") else return
+ const part = files.read_part("log.txt", from: 4, length: 3) else return
+ console.print("{size} {part}")
+ files.shorten("log.txt", to: 4) else return
+ files.sync("log.txt") else return
+ files.rename("log.txt", to: "old.txt") else return
+ const gone = files.size("log.txt") else -1
+ console.print("{gone} {files.exists("old.txt")}")
+ files.remove("old.txt") else return
+ files.remove("old.txt") else console.print(error.message)
+end
+--- primer run --record run.trace main.primer
+--- prints
+8 [116, 119, 111]
+-1 true
+Cannot remove old.txt: No such file or directory
+--- says
+Recording to run.trace. It will hold everything the program reads, which may include secrets.
+--- has run.trace
+{"call": "files.append", "module": "test", ${rest0}
+{"call": "files.append_bytes", "module": "test", ${rest1}
+{"call": "files.write_part", "module": "test", ${rest2}
+{"call": "files.size", "module": "test", ${rest3}
+{"call": "files.read_part", "module": "test", ${rest4}
+{"call": "console.print", "module": "test", ${rest5}
+{"call": "files.shorten", "module": "test", ${rest6}
+{"call": "files.sync", "module": "test", ${rest7}
+{"call": "files.rename", "module": "test", ${rest8}
+{"call": "files.size", "module": "test", ${rest9}
+{"call": "files.exists", "module": "test", ${rest10}
+{"call": "console.print", "module": "test", ${rest11}
+{"call": "files.remove", "module": "test", ${rest12}
+{"call": "files.remove", "module": "test", ${rest13}
+{"call": "console.print", "module": "test", ${rest14}
+{"end": "returned"}
+--- gone log.txt
+--- gone old.txt
+--- file log.txt
+in the way
+--- primer replay run.trace
+--- prints
+8 [116, 119, 111]
+-1 true
+Cannot remove old.txt: No such file or directory
+--- says
+The replay did what was recorded.
+--- leaves log.txt
+in the way
+--- gone old.txt
+=== files: a file for this program alone, a file put in the place of another, and what is a link
+# `lock` takes a file for this program until `unlock` or the end of the program, and taking it again is
+# no failure. `replace` writes the new contents beside the file and puts them in its place in one step.
+# A named pipe is there, and is neither a file nor a folder.
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function tried(path: Text) returns Text
+    uses files
+    files.lock(path) else return error.message.copy()
+    return "locked"
+end
+
+function main()
+    uses console, files
+    console.print(tried("notes.lock"))
+    console.print(tried("notes.lock"))
+    console.print(tried("."))
+    files.write("notes.txt", contents: "one") else return
+    files.replace("notes.txt", contents: "two".to_bytes()) else return
+    const now = files.read("notes.txt") else return
+    console.print(now)
+    console.print("{files.is_link("link")} {files.is_link("notes.txt")} {files.is_link("nothing")}")
+    console.print("{files.is_file("link")} {files.is_file("pipe")} {files.is_folder("pipe")} {files.exists("pipe")}")
+    files.unlock("notes.lock") else return
+    files.unlock("notes.lock") else
+        console.print(error.message)
+        return
+    end
+    console.print("unlocked twice")
+end
+--- file try.sh
+ln -s notes.txt link
+mkfifo pipe
+"$1/primer" run main.primer
+ls -a | grep -c primer-
+exit 0
+--- start /bin/sh try.sh $PRIMER
+--- prints
+locked
+locked
+Cannot lock .: Is a directory
+two
+true false false
+true false false true
+unlocked twice
+0
+=== files: temporary folders and files are private, inside every scope, and removed at the end
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.process
+
+// A function that may only touch `data/` can still use the program's own temporary folder.
+function save(folder: Text) fails FileError
+    uses files under "data/"
+    try files.make_folder("{folder}/inner")
+    try files.write("{folder}/inner/note.txt", contents: "kept until the end")
+    try files.write("{folder}/../elsewhere.txt", contents: "no")
+end
+
+function mode(path: Text) returns Text
+    uses process
+    const done = process.run("ls", arguments: ["-ld", path.copy()]) else return "?"
+    return (done.output.to_text() else "").split(" ")[0]
+end
+
+function main() fails FileError
+    uses console, files, process
+    const folder = try files.temporary_folder()
+    const file = try files.temporary_file()
+    const other = try files.temporary_folder()
+    console.print("two folders and a file, all different: {folder != other and folder != file}")
+    console.print("{mode(folder)} {mode(file)}")
+    console.print("the file is empty: {(try files.read(file)).is_empty()}")
+    save(folder) else console.print(error.message.replace(folder, with: "FOLDER").replace(files.absolute("data") else "", with: "DATA"))
+    console.print(try files.read("{folder}/inner/note.txt"))
+    try files.write("made.txt", contents: "{folder}\n{file}\n{other}\n")
+end
+--- file check.sh
+while read path; do
+    if [ -e "$path" ]; then echo "still there: $path"; else echo "removed"; fi
+done < made.txt
+--- run
+--- prints
+two folders and a file, all different: true
+drwx------ -rw-------
+the file is empty: true
+Cannot write FOLDER/../elsewhere.txt: it is outside `files under "data/"`, which is all this function may use
+kept until the end
+--- start /bin/sh check.sh
+--- prints
+removed
+removed
+removed

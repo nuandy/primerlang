@@ -1,0 +1,50 @@
+// Colors: by name, mixed, darkened, and kept in a file.
+module palette
+
+import primer.files
+import shades.mix
+import names
+
+public record Color
+    red: Integer
+    green: Integer
+    blue: Integer
+end
+
+// The color with this name, or nothing: red, green, blue, white and black have one.
+public function named(name: Text) returns Color?
+    example (named("red") else Color(red: 0, green: 0, blue: 0)) == Color(red: 255, green: 0, blue: 0)
+
+    const parts = names.parts_of(name) else return nothing
+    return Color(red: parts[0], green: parts[1], blue: parts[2])
+end
+
+// The color halfway between two colors.
+public function mixed(self: Color, with: Color) returns Color
+    example Color(red: 255, green: 0, blue: 0).mixed(Color(red: 0, green: 0, blue: 255)) == Color(red: 127, green: 0, blue: 127)
+
+    return Color(red: mix.between(self.red, other: with.red), green: mix.between(self.green, other: with.green), blue: mix.between(self.blue, other: with.blue))
+end
+
+// The color made darker: `by` is how much, from 0 to 100.
+public function darker(self: Color, by: Integer) returns Color
+    return Color(red: mix.darker(self.red, by: by), green: mix.darker(self.green, by: by), blue: mix.darker(self.blue, by: by))
+end
+
+// The color as a web page writes it: `#7f007f`.
+public function written(self: Color) returns Text
+    example Color(red: 127, green: 0, blue: 127).written() == "#7f007f"
+
+    var out = "#"
+    for part in [self.red, self.green, self.blue]
+        const digits = "0123456789abcdef"
+        out = out + digits.slice(part.divided_by(16), length: 1) + digits.slice(part % 16, length: 1)
+    end
+    return out
+end
+
+// Keeps a color in a file of the folder `palettes`, under a name.
+public function keep(self: Color, as: Text) fails FileError
+    uses files under "palettes/"
+    try files.write("palettes/{as}.txt", contents: "{self.written()}\n")
+end

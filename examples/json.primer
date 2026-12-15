@@ -1,0 +1,83 @@
+// JSON: reading a text of JSON, taking it apart, and writing a new one.
+//
+// `primer.json` is written in Primer. A text of JSON is read into a `json.Value`, which is one of seven
+// kinds: null, a boolean, an integer, a float, a text, a list of values, or an object with named fields.
+// Reading and writing touch nothing outside the program, so no function here but `main` has a `uses` line.
+//
+// Run with:  ./primer run examples/json.primer
+module json_example
+
+import primer.console
+import primer.json
+
+// What a shop answers to an order. The answer is built as a value and written as JSON by `main`.
+// Taking a value apart never stops the program: what is not there is absent, and `else` says what to
+// use in its place.
+function answer_to(order: json.Value) returns json.Value
+    example json.write(answer_to(json.Value.null)) == '{"order":0,"accepted":false,"total":0,"lines":[]}'
+
+    var total = 0
+    var lines: List<json.Value> = []
+    for line in order.get("items").items()
+        const count = line.get("count").as_integer() else 1
+        const what = line.get("what").as_text() else "something"
+        total = total + count
+        lines.add(json.Value.text(value: "{count} of {what}"))
+    end
+    return json.Value.object(fields: [
+        "order": json.Value.integer(value: order.get("id").as_integer() else 0),
+        "accepted": json.Value.boolean(value: total > 0),
+        "total": json.Value.integer(value: total),
+        "lines": json.Value.list(items: move lines),
+    ])
+end
+
+// The kind of a value, found with `match`, which looks inside the value without copying it.
+function kind_of(value: json.Value) returns Text
+    example kind_of(json.Value.integer(value: 7)) == "a whole number"
+
+    match value
+        case null
+            return "nothing"
+        case boolean(truth)
+            return "yes or no"
+        case integer(number)
+            return "a whole number"
+        case float(number)
+            return "a number"
+        case text(written)
+            return "a text of {written.length()} characters"
+        case list(items)
+            return "a list of {items.length()}"
+        case object(fields)
+            return "an object with {fields.length()} fields"
+    end
+end
+
+function main()
+    uses console
+    const text = '{"id": 7, "buyer": {"name": "Ada", "since": 1843}, "items": [{"what": "tea", "count": 2}, {"what": "milk", "count": 1}], "note": null}'
+    const order = json.parse(text) else
+        console.print(error.message)
+        return
+    end
+
+    // one field inside another, with no checks in between
+    const name = order.get("buyer").get("name").as_text() else "Somebody"
+    const reply = answer_to(order)
+    console.print("{name} ordered {reply.get("total").as_integer() else 0} things.")
+    for field in order.fields().keys()
+        console.print("  {field}: {kind_of(order.get(field) else json.Value.null)}")
+    end
+
+    // written on one line, and for a person to read
+    console.print(json.write(reply))
+    console.print(json.write_lines(reply))
+
+    // a text that is not JSON: the failure says where
+    const broken = json.parse('{"id": 7, "buyer": "Ada" "items": []}') else
+        console.print(error.message)
+        return
+    end
+    console.print(json.write(broken))
+end

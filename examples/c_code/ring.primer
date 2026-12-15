@@ -1,0 +1,79 @@
+// A ring of bytes: it holds up to a number of bytes, and gives them back oldest first. The bytes are
+// kept by the C code in ring.c, the file beside this one.
+//
+// The foreign functions below are the C functions as they are. The functions after them are what a
+// program should call: they turn the numbers that C answers with into failures.
+module ring
+
+public record RingError
+    message: Text
+end
+
+// A ring, as the C code knows it: by a number.
+public record Ring
+    number: Integer
+end
+
+foreign function ring_new(size: Integer) returns Integer
+    uses foreign "c"
+
+foreign function ring_put(number: Integer, data: Bytes) returns Integer
+    uses foreign "c"
+
+foreign function ring_take(number: Integer, count: Integer) returns Bytes
+    uses foreign "c"
+
+foreign function ring_count(number: Integer) returns Integer
+    uses foreign "c"
+
+foreign function ring_room(number: Integer) returns Integer
+    uses foreign "c"
+
+foreign function ring_free(number: Integer)
+    uses foreign "c"
+
+// A new ring that holds up to `size` bytes.
+public function open(size: Integer) returns Ring fails RingError
+    uses foreign "c"
+    const number = ring_new(size)
+    if number == 0
+        fail RingError(message: "There cannot be a ring of {size} bytes.")
+    end
+    return Ring(number: number)
+end
+
+// Adds the bytes. Fails, and adds none of them, if there is not room for all.
+public function put(self: Ring, data: Bytes) fails RingError
+    uses foreign "c"
+    const room = ring_room(self.number)
+    if room < 0
+        fail RingError(message: "This ring is closed.")
+    else if data.length() > room
+        fail RingError(message: "The ring has room for {room} more byte(s), not {data.length()}.")
+    end
+    if ring_put(self.number, data: data) != data.length()
+        fail RingError(message: "The ring did not take all {data.length()} byte(s).")
+    end
+end
+
+// Takes out up to `count` bytes, the oldest first.
+public function take(self: Ring, count: Integer) returns Bytes
+    uses foreign "c"
+    return ring_take(self.number, count: count)
+end
+
+// How many bytes are in the ring. A closed ring has none.
+public function length(self: Ring) returns Integer
+    uses foreign "c"
+    const held = ring_count(self.number)
+    if held < 0
+        return 0
+    end
+    return held
+end
+
+// Gives the ring's memory back. A ring that is closed holds nothing and takes nothing.
+public function close(self: Ring)
+    uses foreign "c"
+    ring_free(self.number)
+end

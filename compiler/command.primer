@@ -1,0 +1,2657 @@
+// The `primer` command: checks, runs, tests and builds a program.
+//
+// The script `primer` builds this compiler if it has to, and then starts it as
+//
+//     primerc command HOME WORK CC ARGUMENTS...
+//
+// HOME is the folder Primer is in. WORK is an empty folder for this run, which the script removes
+// afterwards. CC is the C compiler, which builds the C code that a program calls, or empty text where there
+// is none. ARGUMENTS are what was written after `primer`. PRIMER_HOST says what the machine is: `linux-arm64`,
+// `linux-x86_64`, `macos-arm64` or `macos-x86_64`, which the native backend makes programs for, or empty.
+//
+// Everything is decided here, and this says what went wrong on the error output and ends with the
+// status of the command. The script only does what a Primer program cannot do yet: start a program
+// that has the keyboard and the screen. For that this leaves a file in WORK:
+//
+//     next        `run`, `test`, `record` or `replay`: what to start WORK/program as, which is the
+//                 program compiled. Not there when nothing is to be started.
+module command
+
+import primer.clock
+import primer.console
+import primer.crypto
+import primer.encoding
+import primer.environment
+import primer.files
+import primer.json
+import primer.mldsa
+import primer.options
+import primer.paths
+import primer.process
+import primer.random
+import checker
+import document
+import dwarf
+import editor
+import fix
+import format
+import packages
+import arm64
+import x64
+import elf
+import macho
+import ir
+import lower
+import permissions
+import project
+import scoped
+import tree
+
+// What one run of the command has to work with.
+record Setting
+    home: Text
+    work: Text
+    compiler: Text
+    shelf: Text              // where packages come from if nothing else says so, or empty
+    signing_key: Text        // the file of the key that `primer publish` signs with, or empty if there is no place for it
+    own_key_folder: Boolean  // it is in Primer's own folder, ~/.primer, and not where PRIMER_SIGNING_KEY says
+    host: Text               // `linux-arm64` where the native backend makes programs for this machine, or empty
+    checked: Boolean         // `--check-memory`: programs are made with the checked allocator (the platform's `checked_allocate`)
+    debug: Boolean           // `primer build --debug`: where each statement is, for a debugger (compiler/dwarf.primer)
+end
+
+// A program that has been read and checked, and has no problems.
+record Loaded
+    sources: List<project.Source>
+    programs: List<tree.Program>  // the main file's first
+    checked: checker.Checked
+end
+
+// A text as it can be shown to someone: what the command says often has in it a name or a line from a
+// file that someone else wrote, and a control character there could move the cursor of a terminal and
+// write over what was said before. Such a character is shown as its number, `\x1B`. Line ends and tabs
+// stay.
+function plainly(text: Text) returns Text
+    example plainly("two\nlines\tand a żółw") == "two\nlines\tand a żółw"
+    example plainly("") == ""
+
+    if not scoped.has_control(text.replace("\n", with: "").replace("\t", with: ""))
+        return text.copy()
+    end
+    const digits = "0123456789ABCDEF".characters()
+    var visible: Bytes = []
+    const all = text.to_bytes()
+    var index = 0
+    while index < all.length()
+        var number = all[index].to_integer()
+        var hidden = (number < 32 and number != 10 and number != 9) or number == 127
+        if number == 194 and index + 1 < all.length() and all[index + 1].to_integer() >= 128 and all[index + 1].to_integer() <= 159
+            index = index + 1
+            number = all[index].to_integer()
+            hidden = true
+        end
+        if hidden
+            visible.add_all("\\x{digits[number.shifted_right(4)]}{digits[number.bit_and(15)]}".to_bytes())
+        else
+            visible.add(all[index])
+        end
+        index = index + 1
+    end
+    return visible.to_text() else text.copy()
+end
+
+function usage() returns Text
+    return [
+        "Usage:",
+        "  primer run FILE [ARGUMENTS...]   check the program, then run its `main` function",
+        "  primer run --record TRACE FILE [ARGUMENTS...]",
+        "                                   also write down everything the program reads and does, in TRACE",
+        "  primer replay TRACE [FILE]       run the program again exactly as recorded, touching nothing outside",
+        "  primer check FILE                check the program without running it",
+        "  primer check --effects FILE      also print what the program can touch: its files, hosts and so on",
+        "  primer fix FILE                  add the `fails` and `uses` lines that the checker asks for, and",
+        "                                   take out the effects a function never needs",
+        "  primer test FILE                 check the program, then run every `example`",
+        "  primer build FILE [-o OUTPUT]    check the program, then compile it to a native executable",
+        "  primer run --check-memory FILE   run it with its memory checked: a block used after it was given",
+        "                                   back or past its end, or never given back, stops it (test and build too)",
+        "  primer build --debug FILE        also write what a debugger reads: the line of each statement, the",
+        "                                   functions and their frames (OUTPUT.dSYM beside it on macOS)",
+        "  primer format FILE...            write each file again in the layout of Primer",
+        "  primer format --check FILE...    change nothing: name the files that are not in the layout",
+        "  primer doc FILE...               print what each module offers: its comments, signatures and examples",
+        "  primer doc -o FOLDER FILE...     write that as a page for each module in FOLDER, with an index",
+        "                                   for format and doc, a folder in place of a FILE stands for every",
+        "                                   Primer file in it",
+        "  primer add PACKAGE [VERSION]     add a package to the program in this folder, after showing what",
+        "                                   its code can use",
+        "  primer get                       fetch the packages that primer.toml names",
+        "  primer remove PACKAGE            take a package out again",
+        "  primer publish --to SHELF        put the package in this folder on a shelf, signed",
+        "  primer key                       make the key that publish signs with, or show the one there is",
+        "  primer language-server           answer an editor about the programs that are open in it: their",
+        "                                   problems, where a name is declared and what can be written next",
+        "  primer version                   print the version of Primer",
+        "",
+        "FILE is the program's main file. Modules it imports are read from the same folder, standard",
+        "modules that are written in Primer (`import primer.encoding`) from the `library` folder, and",
+        "modules of packages (`import colors.palette`) from the folder `packages` beside the main file.",
+        "",
+        ""
+    ].join("\n")
+end
+
+// ----- problems -----
+
+function line_of(problem: project.FileProblem) returns Integer
+    return problem.line
+end
+
+function column_of(problem: project.FileProblem) returns Integer
+    return problem.column
+end
+
+// A path as it is shown: the way it was given, without a `./` in front.
+function shown_path(path: Text) returns Text
+    if path.starts_with("./")
+        return path.slice(2, length: path.length() - 2)
+    end
+    return path.copy()
+end
+
+// The files are in the order of their paths as they are shown: `main.primer` comes before `zebra.primer`,
+// though the second is found as `./zebra.primer`.
+function path_of(problem: project.FileProblem) returns Text
+    return shown_path(problem.path)
+end
+
+function spaces(count: Integer) returns Text
+    var text = ""
+    for one in range(1, to: count)
+        text = text + " "
+    end
+    return text
+end
+
+// A line of the program with a mark under the place of a problem. Of a line of more than 200
+// characters only the part around the place is shown, with `...` where the line goes on.
+function marked(line: Text, column: Integer) returns Text
+    const length = line.length()
+    if length <= 200
+        return "    {line}\n    {spaces(column - 1)}^\n"
+    end
+    var from = column - 81
+    if from > length - 160
+        from = length - 160
+    end
+    if from < 0
+        from = 0
+    end
+    var lead = ""
+    if from > 0
+        lead = "..."
+    end
+    var trail = ""
+    if from + 160 < length
+        trail = "..."
+    end
+    var before = lead.length() + column - 1 - from
+    if before > 170
+        before = 170
+    end
+    return "    {lead}{line.slice(from, length: 160)}{trail}\n    {spaces(before)}^\n"
+end
+
+// The problems as they are shown, in the order of their files and lines. Each says where it is and
+// what it is, and has its line of the program under it with a mark at the place.
+function shown(problems: List<project.FileProblem>, kind: Text) returns Text
+    uses files
+    return shown_in(problems, kind: kind, texts: [:])
+end
+
+// The same, with the lines of the files in `texts` (a path -> its text) taken from there and not from
+// the disk: for problems found in text that has not been written.
+function shown_in(problems: List<project.FileProblem>, kind: Text, texts: Map<Text, Text>) returns Text
+    uses files
+
+    var lines_of: Map<Text, List<Text>> = [:]
+    var pieces: List<Text> = []
+    for problem in problems.sort_by(column_of).sort_by(line_of).sort_by(path_of)
+        if not lines_of.has(problem.path)
+            var source = files.read(problem.path) else ""
+            if const held = texts.get(problem.path)
+                source = held.copy()
+            end
+            lines_of.set(problem.path.copy(), value: source.split("\n"))
+        end
+        const lines = lines_of.get(problem.path) else []
+        pieces.add("{shown_path(problem.path)}:{problem.line}:{problem.column}: {kind}: {problem.message}\n")
+        if problem.line >= 1 and problem.line <= lines.length()
+            pieces.add(marked(lines[problem.line - 1], column: problem.column))
+        end
+    end
+    return pieces.join("")
+end
+
+// Reads the program and checks it. Nothing if it has problems, which are then added to `said`.
+// With `warn`, what a reader should notice even though the program is allowed is added too.
+function load(path: Text, library_folder: Text, warn: Boolean, change said: Text) returns Loaded?
+    uses files
+
+    return load_for(path, library_folder: library_folder, warn: warn, kernel: false, kernel_if_hardware: false, system: "", said: change said)
+end
+
+// The same, for a kernel too: then `primer.kernel` (compiler/kernel.primer) is loaded with the program, as
+// the runtime is with every program: what a kernel does when it stops or faults.
+function load_for(path: Text, library_folder: Text, warn: Boolean, kernel: Boolean, kernel_if_hardware: Boolean, system: Text, change said: Text) returns Loaded?
+    uses files
+
+    var sources: List<project.Source> = []
+    var problems: List<project.FileProblem> = []
+    var read = project.load(change sources, problems: change problems, folder: project.program_folder(path), library_folder: library_folder, path: path, expected: "", standard: false, owner: project.package_of(path))
+    // `kernel_if_hardware`: a kernel too when it imports `primer.hardware`, which the files read so far say,
+    // so that a program is read and checked once, as what it is
+    const as_kernel = kernel or (kernel_if_hardware and imports_hardware(sources))
+    if read and as_kernel and not project.is_loaded(sources, name: "primer.kernel")  // unless the kernel imports it
+        const kernel_path = project.compiler_file(library_folder, name: "kernel.primer")
+        read = project.load(change sources, problems: change problems, folder: project.program_folder(kernel_path), library_folder: library_folder, path: kernel_path, expected: "kernel", standard: true, owner: "")
+    end
+    if read and not system.is_empty()  // and a program built for a system what it has beneath it: compiler/linux.primer or compiler/macos.primer
+        const system_path = project.compiler_file(library_folder, name: "{system}.primer")
+        read = project.load(change sources, problems: change problems, folder: project.program_folder(system_path), library_folder: library_folder, path: system_path, expected: system.copy(), standard: true, owner: "")
+    end
+    if read and problems.is_empty()  // otherwise a file could not be read, and later problems would mislead
+        var programs: List<tree.Program> = []
+        for source in sources
+            programs.add(source.program.copy())
+        end
+        var lazily: List<Text> = []  // beneath a program for a system: their functions are checked as the native backend reaches them
+        if not system.is_empty() and as_kernel and programs[0].name != "primer.kernel" and programs[0].name != "primer.{system}"
+            lazily = ["primer.kernel", "primer.{system}"]
+        end
+        const checked = checker.check_with(programs, lazily: lazily)
+        var warnings: List<project.FileProblem> = []
+        var index = 0
+        for source in sources
+            for problem in checked.problems[index]
+                problems.add(project.FileProblem(path: source.path.copy(), message: problem.message.copy(), line: problem.line, column: problem.column))
+            end
+            for warning in checked.warnings[index]
+                warnings.add(project.FileProblem(path: source.path.copy(), message: warning.message.copy(), line: warning.line, column: warning.column))
+            end
+            index = index + 1
+        end
+        if problems.is_empty()
+            if warn
+                said = said + shown(warnings, kind: "warning")
+            end
+            return Loaded(sources: move sources, programs: move programs, checked: move checked)
+        end
+    end
+    said = said + shown(problems, kind: "error") + "\n{problems.length()} error(s). The program was not run.\n"
+    return nothing
+end
+
+function has_main(loaded: Loaded) returns Boolean
+    for one in loaded.programs[0].functions
+        if one.name == "main"
+            return true
+        end
+    end
+    return false
+end
+
+// ----- compiling -----
+
+// True for a kernel: a program one of whose modules uses the machine itself (`primer.hardware`).
+function imports_hardware(sources: List<project.Source>) returns Boolean
+    for source in sources
+        for one in source.program.imports
+            if one.path == ["primer", "hardware"]
+                return true
+            end
+        end
+    end
+    return false
+end
+
+function is_kernel(loaded: Loaded) returns Boolean
+    for program in loaded.programs
+        for one in program.imports
+            if one.path == ["primer", "hardware"]
+                return true
+            end
+        end
+    end
+    return false
+end
+
+// A kernel, for QEMU's ARM64 `virt` machine: `primer build kernel.primer --kernel`. The native backend makes
+// its machine code (`lower`, `arm64`), and `elf` the image the machine boots, which it loads at 0x40080000
+// and starts at its beginning. No other tool takes part. With `--check-encoding`, the code is also written
+// as assembly and given to the C compiler's assembler, and the two must be the same, byte for byte.
+// What follows `--target`, or empty text.
+function target_of(given: List<Text>) returns Text
+    for position, one in given
+        if one == "--target" and position + 1 < given.length()
+            return given[position + 1].copy()
+        end
+    end
+    return ""
+end
+
+// A program for a system: `primer build program.primer --target linux-arm64` or `--target macos-arm64`.
+// The native backend makes it, as it makes a kernel, with compiler/linux.primer or compiler/macos.primer
+// beneath it in place of what a kernel gives itself: for Linux an executable ELF file of one segment, for
+// macOS a Mach-O file, signed (compiler/macho.primer). Either calls the system directly. No C compiler,
+// linker or libc.
+function native_build(setting: Setting, move loaded: Loaded, system: Text, output: Text, check: Boolean, change said: Text) returns Boolean
+    uses console, environment, files, process, random
+    return made_natively(setting, loaded: move loaded, path: "", system: system, processor: "arm64", output: output, check: check, traced: false, replaying: false, examples: false, built: true, said: change said)
+end
+
+// A program for macOS on x86-64 (compiler/x64.primer), which a Mac with Apple's processors runs by way of
+// Rosetta: `primer build program.primer --target macos-x86_64`. It calls no C yet.
+function x64_build(setting: Setting, move loaded: Loaded, system: Text, output: Text, check: Boolean, change said: Text) returns Boolean
+    uses console, environment, files, process, random
+    return made_natively(setting, loaded: move loaded, path: "", system: system, processor: "x86_64", output: output, check: check, traced: false, replaying: false, examples: false, built: true, said: change said)
+end
+
+// The file of a program for x86-64, made runnable: for macOS a Mach-O file, for Linux an ELF file.
+function x64_written(setting: Setting, unit: ir.Unit, system: Text, foreign: Foreign, output: Text, check: Boolean, runtime: Runtime, sources: Map<Text, Text>, change said: Text) returns Boolean
+    uses console, files, process
+
+    if not unit.foreign.is_empty() or not foreign.sources.is_empty()
+        return x64_linked(setting, unit: unit, system: system, foreign: foreign, output: output, said: change said)
+    end
+    var prebuilt = x64.no_prebuilt()
+    if not runtime.compiled.is_empty()  // what the program reaches of the runtime kept
+        var reached = x64_reached(runtime, wanted: runtime_wanted(unit)) else
+            said = said + "The kept code of the runtime in {setting.home}/cache could not be read: remove the folder, and it is made again.\n"
+            return false
+        end
+        prebuilt = x64.Prebuilt(compiled: move reached, texts: unit.texts.length() - runtime.cached.texts.length(), tables: unit.tables.length() - runtime.cached.tables.length())
+    end
+    var ops: List<x64.Op> = []
+    if system == "macos"
+        ops = x64.macos_program_with(unit, prebuilt: prebuilt, linked: false)
+    else
+        ops = x64.linux_program_with(unit, prebuilt: prebuilt, linked: false)
+    end
+    const code = x64.code(ops) else
+        said = said + "{error.message}\n"
+        return false
+    end
+    if check
+        const assembly = "{setting.work}/program.s"
+        files.write(assembly, contents: x64.listing(ops)) else
+            said = said + "{error.message}.\n"
+            return false
+        end
+        const object = "{setting.work}/program.o"
+        const made = process.run(setting.compiler, arguments: ["--target=x86_64-none-elf", "-c", assembly.copy(), "-o", object.copy()]) else
+            said = said + "{error.message}.\n"
+            return false
+        end
+        if made.exit_code != 0
+            said = said + "The assembler rejected the listing ({assembly}):\n{made.errors.to_text() else ""}\n"
+            return false
+        end
+        const assembled = elf.only_section(files.read_bytes(object) else []) else
+            said = said + "{error.message}\n"
+            return false
+        end
+        if assembled != code
+            var at = 0
+            while at < code.length() and at < assembled.length() and code.at(at) == assembled.at(at)
+                at = at + 1
+            end
+            files.write_bytes("{setting.work}/program.bin", contents: code) else return false  // to compare the two
+            said = said + "The encoder and the assembler differ at byte {at} of the code ({code.length()} and {assembled.length()} bytes), in `{x64.text_at(ops, offset: at)}`; the encoder's bytes are in {setting.work}/program.bin.\n"
+            return false
+        end
+        console.print("The encoder and the assembler made the same {code.length()} bytes.")
+    end
+    var image: Bytes = []
+    if system == "macos"
+        const writable = x64.label_at(ops, name: "primer_writable")
+        image = macho.executable_x86_64(code, writable: writable, name: paths.name(output), imports: x64.macos_imports(), slots: x64.label_at(ops, name: "primer_imports") - writable)
+    else
+        image = elf.x86_64_image(code, base: 4194304)  // 0x40_0000
+        if not sources.is_empty()                      // `--debug`: what a debugger reads, in the file
+            image = with_debug_sections(image, unit: unit, places: x64.label_places(ops), code: code, sources: sources, output: output, processor: "x86_64")
+        end
+    end
+    if files.exists(output)
+        files.remove(output) else return false
+    end
+    files.write_bytes(output, contents: image) else return false
+    files.set_permissions(output, to: "755") else return false
+    if not sources.is_empty() and system == "macos"  // `--debug`: what a debugger reads, beside it
+        return debug_symbols_written(unit, places: x64.label_places(ops), code: code, sources: sources, output: output, processor: "x86_64", said: change said)
+    end
+    return true
+end
+
+// A program for x86-64 that calls C: its listing (`x64.linked_listing`), assembled and linked with its C
+// code by the C compiler of the system, as `linked_native` does for ARM64. On a Mac with Apple's processors
+// the C compiler is told to make x86-64's code, which Rosetta runs.
+function x64_linked(setting: Setting, unit: ir.Unit, system: Text, foreign: Foreign, output: Text, change said: Text) returns Boolean
+    uses files, process
+
+    if setting.compiler.is_empty()
+        said = said + "This program calls C, which is built by a C compiler, and none was found: install `cc`, `gcc` or `clang`.\n"
+        return false
+    end
+    if system != system_of(setting.host)  // the C compiler here links for this system
+        var named = "Linux"
+        if system == "macos"
+            named = "macOS"
+        end
+        said = said + "This program calls C, so it is linked with its C code by a C compiler for {named}: build it on {named}.\n"
+        return false
+    end
+    const too_many = x64.foreign_fits(unit)
+    if not too_many.is_empty()
+        said = said + "The C function `{too_many}` takes more than six arguments, or more than eight Floats, which a program for x86-64 cannot pass yet.\n"
+        return false
+    end
+    const listing = "{setting.work}/program.s"
+    var written = ""
+    var arguments = ["-w", "-I{setting.home}/compiler"]  // where `primer.h` is
+    if system == "linux"
+        written = x64.linked_listing(x64.linux_program(unit, linked: true), main_name: "main", linux: true)
+        arguments.add("-pthread")
+    else
+        written = x64.linked_listing(x64.macos_program(unit, linked: true), main_name: "_main", linux: false)
+        arguments.add("-arch")
+        arguments.add("x86_64")
+    end
+    files.write(listing, contents: written) else
+        said = said + "{error.message}.\n"
+        return false
+    end
+    for word in foreign.before
+        arguments.add(word.copy())
+    end
+    arguments.add("-o")
+    arguments.add(output.copy())
+    arguments.add(listing.copy())
+    for one in foreign.sources
+        arguments.add(one.copy())
+    end
+    for word in foreign.after
+        arguments.add(word.copy())
+    end
+    arguments.add("-lm")
+    if files.exists(output)  // a new file: macOS keeps the signature of one it has run
+        files.remove(output) else
+            said = said + "{error.message}.\n"
+            return false
+        end
+    end
+    const done = process.run(setting.compiler, arguments: arguments) else
+        said = said + "{error.message}.\n"
+        return false
+    end
+    if done.exit_code != 0
+        said = said + (done.errors.to_text() else "") + (done.output.to_text() else "")
+        return false
+    end
+    return true
+end
+
+// The program's file, made runnable, with no program of the system's to do it; with the code of its
+// system's runtime made before (`runtime`), of which it has what its own code reaches, or with none.
+function written_with(setting: Setting, unit: ir.Unit, system: Text, foreign: Foreign, output: Text, check: Boolean, runtime: Runtime, sources: Map<Text, Text>, change said: Text) returns Boolean
+    uses console, environment, files, process
+
+    if not unit.foreign.is_empty() or not foreign.sources.is_empty()
+        return linked_native(setting, unit: unit, system: system, foreign: foreign, output: output, said: change said)
+    end
+    var prebuilt = arm64.no_prebuilt()
+    if not runtime.compiled.is_empty()
+        var reached = runtime_reached(runtime, wanted: runtime_wanted(unit)) else
+            said = said + "The kept code of the runtime in {setting.home}/cache could not be read: remove the folder, and it is made again.\n"
+            return false
+        end
+        prebuilt = arm64.Prebuilt(compiled: move reached, texts: unit.texts.length() - runtime.cached.texts.length(), tables: unit.tables.length() - runtime.cached.tables.length())
+    end
+    var ops: List<arm64.Op> = []
+    if system == "macos"
+        ops = arm64.macos_program_with(unit, linked: false, prebuilt: prebuilt)
+    else
+        ops = arm64.linux_program_with(unit, linked: false, prebuilt: prebuilt)
+    end
+    const code = encoded(setting, ops: ops, check: check, said: change said) else return false
+    var image = elf.kernel_image(code, base: 4194304)  // 0x40_0000
+    if not sources.is_empty() and system == "linux"    // `--debug`: what a debugger reads, in the file
+        image = with_debug_sections(image, unit: unit, places: arm64.label_places(ops), code: code, sources: sources, output: output, processor: "arm64")
+    end
+    if system == "macos"
+        const writable = arm64.label_at(ops, name: "primer_writable")
+        image = macho.executable(code, writable: writable, name: paths.name(output), imports: arm64.macos_imports(), slots: arm64.label_at(ops, name: "primer_imports") - writable)
+        if files.exists(output)  // a new file: macOS keeps the signature of one it has run, and kills a program whose file then changes
+            files.remove(output) else
+                said = said + "{error.message}.\n"
+                return false
+            end
+        end
+    end
+    files.write_bytes(output, contents: image) else
+        said = said + "{error.message}.\n"
+        return false
+    end
+    files.set_permissions(output, to: "755") else
+        said = said + "{error.message}.\n"
+        return false
+    end
+    if not sources.is_empty() and system == "macos"  // `--debug`: what a debugger reads, beside it
+        return debug_symbols_written(unit, places: arm64.label_places(ops), code: code, sources: sources, output: output, processor: "arm64", said: change said)
+    end
+    return true
+end
+
+// `primer build --debug` on macOS: OUTPUT.dSYM beside the program, as a debugger looks for it, with what
+// compiler/dwarf.primer makes of where the backend's labels are: each statement's line, each function and
+// its frame. `sources` has each module's file.
+function debug_symbols_written(unit: ir.Unit, places: Map<Text, Integer>, code: Bytes, sources: Map<Text, Text>, output: Text, processor: Text, change said: Text) returns Boolean
+    uses files
+
+    const writable = places.get("primer_writable") else code.length()
+    const name = paths.name(output)
+    const made = debug_sections(unit, places: places, sources: sources, processor: processor, base: 4294967296 + 16384, size: writable, name: name)
+    const bundle = "{output}.dSYM"
+    if files.exists(bundle)
+        files.remove_all(bundle) else
+            said = said + "{error.message}.\n"
+            return false
+        end
+    end
+    files.make_folder_all("{bundle}/Contents/Resources/DWARF") else
+        said = said + "{error.message}.\n"
+        return false
+    end
+    files.write("{bundle}/Contents/Info.plist", contents: debug_plist(name)) else
+        said = said + "{error.message}.\n"
+        return false
+    end
+    const symbols = macho.debug_symbols(code, writable: writable, arm: processor == "arm64", names: ["__debug_line", "__debug_info", "__debug_abbrev", "__debug_frame", "__debug_aranges"], sections: [move made.line, move made.info, move made.abbrev, move made.frame, move made.aranges])
+    files.write_bytes("{bundle}/Contents/Resources/DWARF/{name}", contents: symbols) else
+        said = said + "{error.message}.\n"
+        return false
+    end
+    return true
+end
+
+// `primer build --debug` on Linux: the image, with what a debugger reads in sections after it. The code is
+// at 0x40_0000, from 4,096 bytes into the file.
+function with_debug_sections(image: Bytes, unit: ir.Unit, places: Map<Text, Integer>, code: Bytes, sources: Map<Text, Text>, output: Text, processor: Text) returns Bytes
+    const size = places.get("primer_writable") else code.length()
+    const made = debug_sections(unit, places: places, sources: sources, processor: processor, base: 4194304, size: size, name: paths.name(output))
+    return elf.with_debug(image, code_at: 4096, base: 4194304, text_size: size, names: [".debug_line", ".debug_info", ".debug_abbrev", ".debug_frame", ".debug_aranges"], sections: [move made.line, move made.info, move made.abbrev, move made.frame, move made.aranges])
+end
+
+// What compiler/dwarf.primer makes of where the backend's labels are (`places`, from the start of the
+// code, which is at `base` and `size` bytes): each statement's line, each function and its frame.
+// `sources` has each module's file.
+function debug_sections(unit: ir.Unit, places: Map<Text, Integer>, sources: Map<Text, Text>, processor: Text, base: Integer, size: Integer, name: Text) returns dwarf.Sections
+    var paths_of: List<Text> = []
+    var numbers: Map<Text, Integer> = [:]  // a module's file, from 1
+    var rows: List<dwarf.Row> = []
+    for label in places.keys()
+        if const place = ir.source_place(label)
+            var file = numbers.get(place.module_name) else 0
+            if file == 0
+                paths_of.add(sources.get(place.module_name) else "{place.module_name}.primer")
+                file = paths_of.length()
+                numbers.set(place.module_name.copy(), value: file)
+            end
+            rows.add(dwarf.Row(at: places.get(label) else 0, file: file, line: place.line))
+        end
+    end
+    rows = rows.sort_by(row_place)
+    var functions: List<dwarf.Function> = []
+    for routine in unit.functions
+        const finish = places.get(ir.frame_label("end", routine: routine.name)) else -1
+        if ir.made_for_debugger(routine) and finish >= 0 and places.has(routine.name)
+            functions.add(dwarf.Function(name: unit.named.get(routine.name) else routine.name.copy(), start: places.get(routine.name) else 0, kept: places.get(ir.frame_label("a", routine: routine.name)) else 0, made: places.get(ir.frame_label("b", routine: routine.name)) else 0, finish: finish))
+        end
+    end
+    return dwarf.sections(paths_of, rows: rows, functions: functions, base: base, size: size, processor: processor, name: name, folder: "")
+end
+
+function row_place(row: dwarf.Row) returns Integer
+    return row.at
+end
+
+// What a .dSYM bundle says of itself.
+function debug_plist(name: Text) returns Text
+    return [
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>",
+        "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">",
+        "<plist version=\"1.0\">",
+        "<dict>",
+        "  <key>CFBundleDevelopmentRegion</key><string>English</string>",
+        "  <key>CFBundleIdentifier</key><string>com.apple.xcode.dsym.{name}</string>",
+        "  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>",
+        "  <key>CFBundlePackageType</key><string>dSYM</string>",
+        "  <key>CFBundleSignature</key><string>????</string>",
+        "  <key>CFBundleShortVersionString</key><string>1.0</string>",
+        "  <key>CFBundleVersion</key><string>1</string>",
+        "</dict>",
+        "</plist>",
+        ""
+    ].join("\n")
+end
+
+// A program that calls C: its code as the system's assembler reads it, assembled with its C files and
+// linked with their libraries by the C compiler: on macOS with libSystem, which it signs; on Linux with the
+// C library, whose threads its tasks are then.
+function linked_native(setting: Setting, unit: ir.Unit, system: Text, foreign: Foreign, output: Text, change said: Text) returns Boolean
+    uses files, process
+
+    if setting.compiler.is_empty()
+        said = said + "This program calls C, which is built by a C compiler, and none was found: install `cc`, `gcc` or `clang`.\n"
+        return false
+    end
+    if system != system_of(setting.host)  // the C compiler here links for this system
+        var named = "Linux"
+        if system == "macos"
+            named = "macOS"
+        end
+        said = said + "This program calls C, so it is linked with its C code by a C compiler for {named}: build it on {named}.\n"
+        return false
+    end
+    const listing = "{setting.work}/program.s"
+    var written = ""
+    var arguments = ["-w", "-I{setting.home}/compiler"]  // where `primer.h` is
+    if system == "linux"
+        written = arm64.linked_listing(arm64.linux_program(unit, linked: true), main_name: "main")
+        arguments.add("-pthread")
+    else
+        written = arm64.linked_listing(arm64.macos_program(unit, linked: true), main_name: "_main")
+    end
+    files.write(listing, contents: written) else
+        said = said + "{error.message}.\n"
+        return false
+    end
+    for word in foreign.before
+        arguments.add(word.copy())
+    end
+    arguments.add("-o")
+    arguments.add(output.copy())
+    arguments.add(listing.copy())
+    for one in foreign.sources
+        arguments.add(one.copy())
+    end
+    for word in foreign.after
+        arguments.add(word.copy())
+    end
+    arguments.add("-lm")
+    if files.exists(output)  // a new file: macOS keeps the signature of one it has run
+        files.remove(output) else
+            said = said + "{error.message}.\n"
+            return false
+        end
+    end
+    const done = process.run(setting.compiler, arguments: arguments) else
+        said = said + "{error.message}.\n"
+        return false
+    end
+    if done.exit_code != 0
+        said = said + (done.errors.to_text() else "") + (done.output.to_text() else "")
+        return false
+    end
+    return true
+end
+
+// The system of a target, as compiler/SYSTEM.primer names it, or empty text.
+function system_of(target: Text) returns Text
+    if target == "linux-arm64" or target == "linux-x86_64"
+        return "linux"
+    else if target == "macos-arm64" or target == "macos-x86_64"
+        return "macos"
+    end
+    return ""
+end
+
+// What is said of a program the native backend refuses: where, and what it does not have yet.
+function refusal(sources: List<project.Source>, problem: lower.Unsupported, path: Text) returns Text
+    var where = path.copy()
+    for source in sources
+        if source.program.name == problem.module
+            where = source.path.copy()
+        end
+    end
+    return plainly("{shown_path(where)}:{problem.line}: error: {problem.message}") + "\n\n1 error(s). The program was not run.\n"
+end
+
+// What is said on a machine the native backend makes no programs for.
+function no_native(setting: Setting) returns Text
+    return "Primer makes programs for Linux and macOS, on ARM64 and on x86-64, and this machine is neither.\n"
+end
+
+// `primer run`, `primer test`, a recording and a replay: the program made by the native backend for this
+// machine, as `primer build` makes it, with the code of the runtime kept from before (`runtime_of`). "run"
+// when it is made; "failed" when it cannot be, which `said` says. With no `output`, it is only lowered.
+function native_run(setting: Setting, path: Text, output: Text, traced: Boolean, replaying: Boolean, examples: Boolean, change said: Text) returns Text
+    uses console, environment, files, process, random
+
+    const system = system_of(setting.host)
+    const loaded = load_for(path, library_folder: "{setting.home}/library", warn: false, kernel: true, kernel_if_hardware: false, system: system, said: change said) else return "failed"
+    if not has_main(loaded) and not examples
+        said = said + "{path}: there is no `main` function to run.\n"
+        return "failed"
+    end
+    var processor = "arm64"
+    if setting.host.ends_with("-x86_64")
+        processor = "x86_64"
+    end
+    if made_natively(setting, loaded: move loaded, path: path, system: system, processor: processor, output: output, check: false, traced: traced, replaying: replaying, examples: examples, built: false, said: change said)
+        return "run"
+    end
+    return "failed"
+end
+
+// A program that is loaded, with its kernel and its platform, made for `system` on `processor` into
+// `output`, or only lowered when `output` is empty: with the code of the runtime kept from before
+// (`runtime_of`; one of its own for `--check-memory`), but for a program that calls C, one made for a
+// debugger, and one whose encoding is checked (`--check-encoding`: the assembler is given all of it),
+// which are made whole.
+// `built`: `primer build`, which says what the native backend refuses as its module and line. False after
+// adding to `said` why it cannot be made.
+function made_natively(setting: Setting, move loaded: Loaded, path: Text, system: Text, processor: Text, output: Text, check: Boolean, traced: Boolean, replaying: Boolean, examples: Boolean, built: Boolean, change said: Text) returns Boolean
+    uses console, environment, files, process, random
+
+    const foreign = foreign_of(loaded, examples: replaying or examples)  // a replay is built without C code, as a test is
+    const context = lower.Context(world: move loaded.checked.world, facts: move loaded.checked.facts, answered: replaying, later: move loaded.checked.later, checked: setting.checked, debug: setting.debug)
+    var runtime = no_runtime()
+    if foreign.sources.is_empty() and not setting.debug and not check    // made whole: a program linked with C code, one for a debugger, one whose encoding is checked
+        runtime = runtime_of(setting, sources: loaded.sources, programs: loaded.programs, context: context, system: system, processor: processor)
+    end
+    var unit = lower.with_runtime(loaded.programs, context: context, platform: "primer.{system}", traced: traced, examples: examples, cached: runtime.cached) else
+        said = said + refused_as(loaded.sources, problem: error, path: path, built: built)
+        return false
+    end
+    if not unit.foreign.is_empty() and not runtime.compiled.is_empty()  // it calls C: made whole, as it is linked
+        runtime = no_runtime()
+        unit = lower.kernel(loaded.programs, context: context, platform: "primer.{system}", traced: traced, examples: examples) else
+            said = said + refused_as(loaded.sources, problem: error, path: path, built: built)
+            return false
+        end
+    end
+    if output.is_empty()  // `primer check`: lowered as it would be made, and not written
+        return true
+    end
+    var sources: Map<Text, Text> = [:]  // `--debug`: each module's file, as a debugger shows it
+    if setting.debug
+        for source in loaded.sources
+            sources.set(source.program.name.copy(), value: files.absolute(source.path) else source.path.copy())
+        end
+    end
+    if processor == "x86_64"  // compiler/x64.primer
+        return x64_written(setting, unit: unit, system: system, foreign: foreign, output: output, check: check, runtime: runtime, sources: sources, said: change said)
+    end
+    return written_with(setting, unit: unit, system: system, foreign: foreign, output: output, check: check, runtime: runtime, sources: sources, said: change said)
+end
+
+// What the native backend refuses, as `primer build` says it (its module and line), or as `primer run` does.
+function refused_as(sources: List<project.Source>, problem: lower.Unsupported, path: Text, built: Boolean) returns Text
+    if built
+        return "{problem.module}, line {problem.line}: {problem.message}\n"
+    end
+    return refusal(sources, problem: problem, path: path)
+end
+
+// ----- the runtime of a system, kept -----
+//
+// The functions of `primer.kernel` and of a platform are the same for every program built for a system,
+// so they are made once (`lower.runtime`, `arm64.runtime_code`) and kept in a file of the cache folder of
+// the compiler's home, named by the compiler (`primerc.id`, which bootstrap/build.sh writes beside it),
+// the system, and the source of the kernel and of the platform. A program is then made of its own
+// functions, with the small functions of the runtime in them, and the code of those it reaches.
+// PRIMER_RUNTIME_CACHE=0 leaves the cache alone.
+
+record Runtime
+    compiled: List<arm64.Compiled>  // each function's name, line and calls; its code too when just made
+    starts: List<Integer>           // or else where its code is in `code`, which is read from the cache
+    lengths: List<Integer>
+    code: Bytes
+    cached: lower.Cached
+end
+
+function no_runtime() returns Runtime
+    return Runtime(compiled: [], starts: [], lengths: [], code: [], cached: lower.no_cache())
+end
+
+// What a program's own code names of the runtime, and what the backend's own code calls.
+function runtime_wanted(unit: ir.Unit) returns List<Text>
+    var wanted = [lower.symbol("primer.kernel", name: "stop"), lower.symbol("primer.kernel", name: "stop_overflow_of")]
+    for role in unit.hooks.keys()
+        wanted.add(unit.hooks.get(role) else "")
+    end
+    for routine in unit.functions
+        for one in routine.steps
+            match one
+                case call(into, name, arguments)
+                    wanted.add(name.copy())
+                case function_address(into, name)
+                    wanted.add(name.copy())
+                case symbol(into, name)
+                    wanted.add(name.copy())
+                else
+                    continue
+            end
+        end
+    end
+    return wanted
+end
+
+// The runtime's functions that the names in `wanted` reach, with their code: read from the cache now, for
+// those whose code was kept there.
+function runtime_reached(runtime: Runtime, wanted: List<Text>) returns List<arm64.Compiled>?
+    const taken = reached_positions(runtime, wanted: wanted)
+    var made: List<arm64.Compiled> = []
+    for position, one in runtime.compiled
+        if taken.contains(position)
+            var compiled = one.copy()
+            if not runtime.starts.is_empty()
+                const written = runtime.code.slice(runtime.starts[position], length: runtime.lengths[position]).to_text() else return nothing
+                compiled.ops = arm64.ops_from(written) else return nothing
+            end
+            made.add(move compiled)
+        end
+    end
+    return made
+end
+
+// The same for x86-64, whose code is always read from the cache's text.
+function x64_reached(runtime: Runtime, wanted: List<Text>) returns List<x64.Compiled>?
+    const taken = reached_positions(runtime, wanted: wanted)
+    var made: List<x64.Compiled> = []
+    for position, one in runtime.compiled
+        if taken.contains(position)
+            const written = runtime.code.slice(runtime.starts[position], length: runtime.lengths[position]).to_text() else return nothing
+            made.add(x64.Compiled(name: one.name.copy(), line: one.line, ops: x64.ops_from(written) else return nothing, calls: one.calls.copy()))
+        end
+    end
+    return made
+end
+
+// Which of the runtime's functions the names in `wanted` reach, and those reach, and so on.
+function reached_positions(runtime: Runtime, wanted: List<Text>) returns Set<Integer>
+    var by_name: Map<Text, Integer> = [:]
+    for position, one in runtime.compiled
+        by_name.set(one.name.copy(), value: position)
+    end
+    var none: List<Integer> = []
+    var taken = none.to_set()
+    var waiting = wanted.copy()
+    while not waiting.is_empty()
+        const name = waiting.take_at(waiting.length() - 1)
+        if const at = by_name.get(name)
+            if not taken.contains(at)
+                taken.add(at)
+                for one in runtime.compiled[at].calls
+                    waiting.add(one.copy())
+                end
+            end
+        end
+    end
+    return taken
+end
+
+function runtime_of(setting: Setting, sources: List<project.Source>, programs: List<tree.Program>, context: lower.Context, system: Text, processor: Text) returns Runtime
+    uses environment, files, random
+    if (environment.variable("PRIMER_RUNTIME_CACHE") else "") == "0"
+        return no_runtime()
+    end
+    const id = files.read("{setting.home}/primerc.id") else return no_runtime()
+    var source = id.trim()
+    for one in sources
+        if one.program.name == "primer.kernel" or one.program.name == "primer.{system}"
+            source = source + "\n" + one.text
+        end
+    end
+    const key = encoding.to_hex(crypto.sha256(source.to_bytes())).slice(0, length: 32)
+    const folder = "{setting.home}/cache"
+    var kind = "runtime-{system}-"  // and for x86-64 `runtime-x86_64-SYSTEM-`
+    if processor == "x86_64"
+        kind = "runtime-x86_64-{system}-"
+    end
+    if context.checked  // made with the checked allocator: `runtime-checked-SYSTEM-`, and so on
+        kind = "runtime-checked-{kind.slice(8, length: kind.length() - 8)}"
+    end
+    const path = "{folder}/{kind}{key}"  // `.index` and `.code`
+    if files.exists("{path}.index") and files.exists("{path}.code")
+        const kept = files.read("{path}.index") else return no_runtime()
+        if const read = runtime_from(kept)
+            var runtime = read.copy()
+            runtime.code = files.read_bytes("{path}.code") else return no_runtime()
+            return runtime
+        end
+    end
+    const platform = "primer.{system}"
+    const made = lower.runtime(programs, context: context, platform: platform) else return no_runtime()
+    var compiled: List<arm64.Compiled> = []
+    var x64_compiled: List<x64.Compiled> = []
+    if processor == "x86_64"
+        x64_compiled = x64.runtime_code(made.unit, platform: platform, macos: system == "macos")
+    else
+        compiled = arm64.runtime_code(made.unit, platform: platform, macos: system == "macos")
+    end
+    var names: List<Text> = []
+    for routine in made.unit.functions
+        names.add(routine.name.copy())
+    end
+    const every = names.to_set()
+    var renames: Map<Text, Text> = [:]
+    for name in names
+        const other = arm64.runtime_renamed(name, platform: platform, made: every)
+        if other != name
+            renames.set(name.copy(), value: move other)
+        end
+    end
+    var cached = lower.Cached(names: [], small: [], endless: [], stopping: [], texts: made.unit.texts.copy(), tables: made.unit.tables.copy())
+    for one in compiled
+        cached.names.add(one.name.copy())
+    end
+    for one in x64_compiled
+        cached.names.add(one.name.copy())
+    end
+    for one in made.small
+        cached.small.add(ir.renamed(one, names: renames))
+    end
+    for name in made.unit.endless
+        cached.endless.add(renames.get(name) else name.copy())
+    end
+    for name in made.unit.stopping
+        cached.stopping.add(renames.get(name) else name.copy())
+    end
+    var runtime = Runtime(compiled: compiled.copy(), starts: [], lengths: [], code: [], cached: move cached)
+    var written = arm64.compiled_text(compiled)
+    if processor == "x86_64"  // its code is read from the text it is kept as, from now on too
+        var as_text = x64.compiled_text(x64_compiled)
+        written = arm64.CompiledText(index: move as_text.index, code: move as_text.code)
+        runtime = runtime_from(runtime_text(runtime, index: written.index)) else return no_runtime()
+        runtime.code = written.code.to_bytes()
+    end
+    files.make_folder(folder) else return runtime
+    const partial = "{path}.{random.integer(0, to: 1000000000)}"  // each written whole, then put in place in one step: the code first
+    files.write("{partial}.code", contents: written.code) else return runtime
+    files.rename("{partial}.code", to: "{path}.code") else return runtime
+    files.write("{partial}.index", contents: runtime_text(runtime, index: written.index)) else return runtime
+    files.rename("{partial}.index", to: "{path}.index") else return runtime
+    const kept = files.list(folder) else return runtime           // those of compilers and runtimes before this one go
+    for name in kept
+        if name.starts_with(kind) and not name.starts_with("{kind}{key}")
+            files.remove("{folder}/{name}") else
+                continue
+            end
+        end
+    end
+    return runtime
+end
+
+// The runtime as the cache keeps it: its texts, its tables, the functions that never come back, its
+// small functions (`ir.function_text`), and its code (`arm64.compiled_text`).
+function runtime_text(runtime: Runtime, index: Text) returns Text
+    var lines = ["primer runtime 3"]
+    for one in runtime.cached.texts
+        lines.add("text " + one.replace("\\", with: "\\\\").replace("\n", with: "\\n"))
+    end
+    for one in runtime.cached.tables
+        var numbers: List<Text> = []
+        for value in one
+            numbers.add("{value}")
+        end
+        lines.add("table {numbers.join(",")}")
+    end
+    lines.add("endless {runtime.cached.endless.join(",")}")
+    lines.add("stopping {runtime.cached.stopping.join(",")}")
+    for one in runtime.cached.small
+        lines.add(ir.function_text(one))
+    end
+    lines.add("index")
+    lines.add(index.copy())
+    return lines.join("\n")
+end
+
+function runtime_from(text: Text) returns Runtime?
+    const lines = text.split("\n")
+    if lines.is_empty() or lines[0] != "primer runtime 3"
+        return nothing
+    end
+    var cached = lower.no_cache()
+    var at = 1
+    while at < lines.length() and lines[at].starts_with("text ")
+        cached.texts.add(unescaped(lines[at].slice(5, length: lines[at].length() - 5)))
+        at = at + 1
+    end
+    while at < lines.length() and lines[at].starts_with("table ")
+        var values: List<Integer> = []
+        const numbers = lines[at].slice(6, length: lines[at].length() - 6)
+        if not numbers.is_empty()
+            for one in numbers.split(",")
+                values.add(one.to_integer() else 0)
+            end
+        end
+        cached.tables.add(move values)
+        at = at + 1
+    end
+    if at >= lines.length() or not lines[at].starts_with("endless ")
+        return nothing
+    end
+    const endless = lines[at].slice(8, length: lines[at].length() - 8)
+    if not endless.is_empty()
+        cached.endless = endless.split(",")
+    end
+    at = at + 1
+    if at >= lines.length() or not lines[at].starts_with("stopping ")
+        return nothing
+    end
+    const stopping = lines[at].slice(9, length: lines[at].length() - 9)
+    if not stopping.is_empty()
+        cached.stopping = stopping.split(",")
+    end
+    at = at + 1
+    cached.small = ir.functions_from(lines, at: change at) else return nothing
+    if at >= lines.length() or lines[at] != "index"
+        return nothing
+    end
+    var starts: List<Integer> = []
+    var lengths: List<Integer> = []
+    var compiled = arm64.index_from(lines.slice(at + 1, length: lines.length() - at - 1).join("\n"), starts: change starts, lengths: change lengths) else return nothing
+    for one in compiled
+        cached.names.add(one.name.copy())
+    end
+    return Runtime(compiled: move compiled, starts: move starts, lengths: move lengths, code: [], cached: move cached)
+end
+
+// A text of the cache back as it was: `\\` is `\`, and `\n` a line end.
+function unescaped(text: Text) returns Text
+    var made = ""
+    var escaped = false
+    for one in text.characters()
+        if escaped
+            if one == "n"
+                made = made + "\n"
+            else
+                made = made + one
+            end
+            escaped = false
+        else if one == "\\"
+            escaped = true
+        else
+            made = made + one
+        end
+    end
+    return made
+end
+
+// The bytes of the code, and with `check` the same bytes from an assembler given its listing: the encoder is
+// trusted only as far as they agree.
+function encoded(setting: Setting, ops: List<arm64.Op>, check: Boolean, change said: Text) returns Bytes?
+    uses console, files, process
+
+    const code = arm64.code(ops) else
+        said = said + "{error.message}\n"
+        return nothing
+    end
+    if check
+        const assembly = "{setting.work}/program.s"
+        files.write(assembly, contents: arm64.listing(ops)) else
+            said = said + "{error.message}.\n"
+            return nothing
+        end
+        const object = "{setting.work}/program.o"
+        const made = process.run(setting.compiler, arguments: ["--target=aarch64-none-elf", "-c", assembly.copy(), "-o", object.copy()]) else
+            said = said + "{error.message}.\n"
+            return nothing
+        end
+        if made.exit_code != 0
+            said = said + "The assembler rejected the listing ({assembly}):\n{made.errors.to_text() else ""}\n"
+            return nothing
+        end
+        const assembled = elf.only_section(files.read_bytes(object) else []) else
+            said = said + "{error.message}\n"
+            return nothing
+        end
+        if assembled != code
+            var at = 0
+            while at < code.length() and at < assembled.length() and code.at(at) == assembled.at(at)
+                at = at + 1
+            end
+            const word_at = at.divided_by(4) * 4
+            said = said + "The encoder and the assembler differ at byte {at} of the code ({code.length()} and {assembled.length()} bytes), in `{arm64.text_at(ops, offset: at)}`: {code.slice(word_at, length: 4)} and {assembled.slice(word_at, length: 4)}.\n"
+            return nothing
+        end
+        console.print("The encoder and the assembler made the same {code.length()} bytes.")
+    end
+    return code
+end
+
+function kernel_build(setting: Setting, move loaded: Loaded, output: Text, check: Boolean, change said: Text) returns Boolean
+    uses console, files, process
+
+    const context = lower.Context(world: move loaded.checked.world, facts: move loaded.checked.facts, answered: false, later: move loaded.checked.later, checked: setting.checked, debug: setting.debug)
+    const unit = lower.kernel(loaded.programs, context: context, platform: "", traced: false, examples: false) else
+        said = said + "{error.module}, line {error.line}: {error.message}\n"
+        return false
+    end
+    const ops = arm64.kernel(unit)
+    const code = arm64.code(ops) else
+        said = said + "{error.message}\n"
+        return false
+    end
+    if check
+        const assembly = "{setting.work}/kernel.s"
+        files.write(assembly, contents: arm64.listing(ops)) else
+            said = said + "{error.message}.\n"
+            return false
+        end
+        const object = "{setting.work}/kernel.o"
+        const made = process.run(setting.compiler, arguments: ["--target=aarch64-none-elf", "-c", assembly.copy(), "-o", object.copy()]) else
+            said = said + "{error.message}.\n"
+            return false
+        end
+        if made.exit_code != 0
+            said = said + "The assembler rejected the listing ({assembly}):\n{made.errors.to_text() else ""}\n"
+            return false
+        end
+        const assembled = elf.only_section(files.read_bytes(object) else []) else
+            said = said + "{error.message}\n"
+            return false
+        end
+        if assembled != code
+            var at = 0
+            while at < code.length() and at < assembled.length() and code.at(at) == assembled.at(at)
+                at = at + 1
+            end
+            const word_at = at.divided_by(4) * 4
+            said = said + "The encoder and the assembler differ at byte {at} of the code ({code.length()} and {assembled.length()} bytes), in `{arm64.text_at(ops, offset: at)}`: {code.slice(word_at, length: 4)} and {assembled.slice(word_at, length: 4)}.\n"
+            return false
+        end
+        console.print("The encoder and the assembler made the same {code.length()} bytes.")
+    end
+    if code.length() > 1572864  // the kernel, its stacks and its texts must be in the first 2 MB of the RAM, which may be run
+        said = said + "The kernel is {code.length()} bytes, and it must be less than 1.5 MB: the block of memory it runs from holds 2 MB, from where it is loaded.\n"
+        return false
+    end
+    files.write_bytes(output, contents: elf.kernel_image(code, base: 1074266112)) else
+        said = said + "{error.message}.\n"
+        return false
+    end
+    return true
+end
+
+// What the C code that a program calls adds to its build.
+record Foreign
+    sources: List<Text>  // the C files that are beside modules with foreign functions
+    before: List<Text>   // what the C compiler is told ahead of the files: where the libraries' headers are
+    after: List<Text>    // and after them: the libraries to link
+end
+
+// What `pkg-config` says the C compiler needs for a library, word by word. Nothing if it does not know
+// the library, or is not there itself.
+function asked_of(library: Text) returns List<Text>?
+    uses process
+
+    const asked = process.run("pkg-config", arguments: ["--cflags", "--libs", library.copy()]) else return nothing
+    if asked.exit_code != 0
+        return nothing
+    end
+    var words: List<Text> = []
+    for line in (asked.output.to_text() else "").lines()
+        for word in line.split(" ")
+            if not word.trim().is_empty()
+                words.add(word.trim())
+            end
+        end
+    end
+    return words
+end
+
+// The C files that are part of the program: the one beside each module that declares one of the
+// `reached` functions of C.
+function c_files(loaded: Loaded, reached: List<Text>) returns List<Text>
+    uses files
+
+    var found: List<Text> = []
+    for source in loaded.sources
+        const beside = "{paths.without_extension(source.path)}.c"
+        var called = false
+        for one in source.program.functions
+            if one.foreign and reached.contains("f {source.program.name} {one.name}")
+                called = true
+            end
+        end
+        if called and files.is_file(beside)
+            found.add(beside.copy())
+        end
+    end
+    return found
+end
+
+// A module that declares foreign functions can have C code of its own: the file beside it with the same
+// name and `.c` at the end. Each library a foreign function names is looked up with `pkg-config`, which
+// knows where a library is installed. A library it does not know is linked by its name.
+//
+// Only the C code that the program reaches is part of it. A module's C file can do anything, and can do
+// it before `main` begins, so it is left out unless a function of C that the module declares is called
+// from somewhere `main` leads to: which is when `uses foreign` is written on every function on the way,
+// and when `primer check --effects` says so.
+function foreign_of(loaded: Loaded, examples: Boolean) returns Foreign
+    uses files, process
+
+    var found = Foreign(sources: [], before: [], after: [])
+    var libraries: List<Text> = []
+    const reached = permissions.foreign_reached(loaded.checked.reach, main: "f {loaded.programs[0].name} main", examples: examples)
+    for key in reached
+        const scopes = loaded.checked.reach.scopes.get(key) else [:]
+        for library in scopes.get("foreign") else []
+            if not libraries.contains(library)
+                libraries.add(library.copy())
+            end
+        end
+    end
+    found.sources = c_files(loaded, reached: reached)
+    for library in libraries.sort()
+        if const words = asked_of(library)
+            var headers = true  // what the headers need comes first, and then what is linked
+            for word in words
+                if word.starts_with("-l") or word.starts_with("-L")
+                    headers = false
+                end
+                if headers
+                    found.before.add(word.copy())
+                else
+                    found.after.add(word.copy())
+                end
+            end
+        else
+            found.after.add("-l{library}")
+        end
+    end
+    return found
+end
+
+// The name of a file without its folder and without what follows its last dot.
+function stem(path: Text) returns Text
+    const name = project.file_name(path)
+    const parts = name.split(".")
+    if parts.length() < 2 or (parts.length() == 2 and parts[0].is_empty())
+        return name
+    end
+    return parts.slice(0, length: parts.length() - 1).join(".")
+end
+
+// ----- recordings -----
+
+// For each source file of the program, by its name without the folder: the SHA-256 hash of its text.
+// A recording keeps them, so that a replay can say which files have changed since.
+function source_hashes(sources: List<project.Source>) returns Map<Text, Text>
+    var every: List<Text> = []
+    for source in sources
+        every.add(source.path.copy())
+    end
+    var hashes: Map<Text, Text> = [:]
+    for path in every.sort()
+        for source in sources
+            if source.path == path
+                hashes.set(project.file_name(path), value: encoding.to_hex(crypto.sha256(source.text.to_bytes())))
+            end
+        end
+    end
+    return hashes
+end
+
+// Text as it is written in JSON.
+function quoted(text: Text) returns Text
+    return json.write(json.Value.text(value: text.copy()))
+end
+
+// The first line of a recording: which program it is of, and how it was started. It is spaced like
+// the lines the running program adds after it.
+function header(path: Text, arguments: List<Text>, sources: List<project.Source>) returns Text
+    var given: List<Text> = []
+    for argument in arguments
+        given.add(quoted(argument))
+    end
+    const hashes = source_hashes(sources)
+    var hashed: List<Text> = []
+    for name in hashes.keys()
+        hashed.add("{quoted(name)}: {quoted(hashes.get(name) else "")}")
+    end
+    return "\{\"primer\": \"0.1\", \"trace\": 1, \"program\": {quoted(path)}, \"arguments\": [{given.join(", ")}], \"sources\": \{{hashed.join(", ")}\}\}"
+end
+
+// `primer replay --step TRACE`: steps through a recorded trace event by event (forwards and backwards)
+// with source context, reading commands (`n`/`next`/Enter, `b`/`back`, `g N`, `l`/`list`, `c`/`continue`, `q`/`quit`).
+function replay_step(trace_path: Text, named: Text, change said: Text) returns Text
+    uses console, files
+
+    const not_a_recording = "This file is not a recording made with `primer run --record`.\n"
+    const data = files.read_bytes(trace_path) else
+        said = said + "{error.message}.\n"
+        return "1"
+    end
+    const raw = data.to_text() else
+        said = said + not_a_recording
+        return "1"
+    end
+    const all_lines = raw.lines()
+    var first = ""
+    var body_start = 0
+    for idx, one in all_lines
+        const trimmed = one.trim()
+        if not trimmed.is_empty()
+            first = trimmed.copy()
+            body_start = idx + 1
+            break
+        end
+    end
+    const head = json.parse(first) else
+        said = said + not_a_recording
+        return "1"
+    end
+    if head.get("trace").is_absent()
+        said = said + not_a_recording
+        return "1"
+    end
+    if (head.get("trace").as_integer() else 0) != 1
+        said = said + "This recording was made by another version of Primer ({head.get("primer").as_text() else "None"}), and this one cannot read it.\n"
+        return "1"
+    end
+    var events: List<json.Value> = []
+    var pos = body_start
+    while pos < all_lines.length()
+        const line = all_lines[pos].trim()
+        if not line.is_empty()
+            const ev = json.parse(line) else json.Value.null
+            if not ev.is_absent()
+                events.add(move ev)
+            end
+        end
+        pos = pos + 1
+    end
+    var path = named.copy()
+    if path.is_empty()
+        path = head.get("program").as_text() else ""
+    end
+    var source_lines: List<Text> = []
+    if not path.is_empty() and files.is_file(path)
+        const src = files.read(path) else ""
+        source_lines = src.lines()
+    end
+    console.print("Replay trace: {path} ({events.length()} event(s))")
+    if events.is_empty()
+        console.print("(no recorded events)")
+        return "0"
+    end
+    var index = 0
+    show_trace_event(events[index], number: index + 1, total: events.length(), source_lines: source_lines)
+    while true
+        const input = console.read_line() else
+            break
+        end
+        const cmd = input.trim()
+        if cmd == "q" or cmd == "quit"
+            break
+        else if cmd.is_empty() or cmd == "n" or cmd == "next"
+            if index + 1 >= events.length()
+                console.print("(end of recording)")
+                break
+            end
+            index = index + 1
+            show_trace_event(events[index], number: index + 1, total: events.length(), source_lines: source_lines)
+        else if cmd == "b" or cmd == "back" or cmd == "p" or cmd == "prev"
+            if index > 0
+                index = index - 1
+            end
+            show_trace_event(events[index], number: index + 1, total: events.length(), source_lines: source_lines)
+        else if cmd == "l" or cmd == "list"
+            var start_at = index - 2
+            if start_at < 0
+                start_at = 0
+            end
+            var end_at = index + 4
+            if end_at >= events.length()
+                end_at = events.length() - 1
+            end
+            var i = start_at
+            while i <= end_at
+                var mark = "  "
+                if i == index
+                    mark = "> "
+                end
+                console.print("{mark}{format_trace_summary(events[i], number: i + 1, total: events.length())}")
+                i = i + 1
+            end
+        else if cmd == "c" or cmd == "continue" or cmd == "all"
+            while index + 1 < events.length()
+                index = index + 1
+                show_trace_event(events[index], number: index + 1, total: events.length(), source_lines: source_lines)
+            end
+            break
+        else if cmd.starts_with("g ") or cmd.starts_with("goto ")
+            const parts = cmd.split(" ")
+            const target = (parts.last() else "").to_integer() else 0
+            if target >= 1 and target <= events.length()
+                index = target - 1
+                show_trace_event(events[index], number: index + 1, total: events.length(), source_lines: source_lines)
+            else
+                console.print("Step must be between 1 and {events.length()}.")
+            end
+        else
+            console.print("Commands: n/next (or Enter), b/back, g N, l/list, c/continue, q/quit")
+        end
+    end
+    return "0"
+end
+
+function format_trace_summary(ev: json.Value, number: Integer, total: Integer) returns Text
+    var label = ev.get("call").as_text() else ""
+    if label.is_empty()
+        label = ev.get("at").as_text() else ""
+    end
+    if not label.is_empty()
+        const mod_name = ev.get("module").as_text() else ""
+        const line_no = ev.get("line").as_integer() else 0
+        var where = ""
+        if not mod_name.is_empty() and line_no > 0
+            where = " {mod_name}:{line_no}"
+        end
+        return "[{number}/{total}]{where} {label}"
+    end
+    if const ended = ev.get("end").as_text()
+        return "[{number}/{total}] end: {ended}"
+    end
+    return "[{number}/{total}] {json.write(ev)}"
+end
+
+function show_trace_event(ev: json.Value, number: Integer, total: Integer, source_lines: List<Text>)
+    uses console
+    console.print(format_trace_summary(ev, number: number, total: total))
+    const line_no = ev.get("line").as_integer() else 0
+    if line_no >= 1 and line_no <= source_lines.length()
+        console.print("  | {source_lines[line_no - 1].trim()}")
+    end
+    if const args = ev.get("args")
+        console.print("  args: {json.write(args)}")
+    end
+    if const result = ev.get("result")
+        console.print("  result: {json.write(result)}")
+    end
+    if const err = ev.get("error")
+        console.print("  error: {json.write(err)}")
+    end
+end
+
+// `primer replay`: compiles the program a recording is of, after saying what has changed since.
+function replay(setting: Setting, trace_path: Text, named: Text, change said: Text) returns Text
+    uses console, environment, files, process, random
+
+    const not_a_recording = "This file is not a recording made with `primer run --record`.\n"
+    const data = files.read_bytes(trace_path) else
+        said = said + "{error.message}.\n"
+        return "1"
+    end
+    var first = ""  // the first line that is not empty
+    var from = 0
+    while first.is_empty() and from < data.length()
+        var stop = from
+        while stop < data.length() and data[stop].to_integer() != 10
+            stop = stop + 1
+        end
+        const line = data.slice(from, length: stop - from).to_text() else
+            said = said + not_a_recording
+            return "1"
+        end
+        first = line.trim()
+        from = stop + 1
+    end
+    const head = json.parse(first) else
+        said = said + not_a_recording
+        return "1"
+    end
+    if head.get("trace").is_absent()
+        said = said + not_a_recording
+        return "1"
+    end
+    if (head.get("trace").as_integer() else 0) != 1
+        said = said + "This recording was made by another version of Primer ({head.get("primer").as_text() else "None"}), and this one cannot read it.\n"
+        return "1"
+    end
+    var path = named.copy()
+    if path.is_empty()
+        path = head.get("program").as_text() else ""
+    end
+    if not files.exists(path)
+        said = said + "The recording is of {path}, which is not here. Name the program's main file: primer replay {trace_path} FILE\n"
+        return "1"
+    end
+    if not files.is_file(path)
+        said = said + "The recording is of {path}, which is not a file. Name the program's main file: primer replay {trace_path} FILE\n"
+        return "1"
+    end
+    const loaded = load(path, library_folder: "{setting.home}/library", warn: false, said: change said) else return "1"
+    const now = source_hashes(loaded.sources)
+    const then = head.get("sources").fields()
+    var names = now.keys()
+    for name in then.keys()
+        if not names.contains(name)
+            names.add(name.copy())
+        end
+    end
+    var changed: List<Text> = []
+    for name in names.sort()
+        const before = then.get(name).as_text() else ""
+        const after = now.get(name) else ""
+        if before != after
+            changed.add(name.copy())
+        end
+    end
+    if not changed.is_empty()
+        said = said + "Changed since the recording: {changed.join(", ")}. The program may no longer do what was recorded.\n"
+    end
+    if not has_main(loaded)
+        said = said + "{path}: there is no `main` function to run.\n"
+        return "1"
+    end
+    if system_of(setting.host).is_empty()
+        said = said + no_native(setting)
+        return "1"
+    end
+    if native_run(setting, path: path, output: "{setting.work}/program", traced: true, replaying: true, examples: false, said: change said) == "failed"
+        return "1"
+    end
+    return "replay"
+end
+
+// ----- the layout -----
+
+// Adds the Primer files in a folder and in the folders inside it to `found`, in the order of their names.
+// What begins with a `.` is passed over, as `.git` is. False if a folder could not be listed, which is said.
+function primer_files_in(folder: Text, change found: List<Text>, change said: Text) returns Boolean
+    uses files
+
+    const names = files.list(folder) else
+        said = said + "{error.message}\n"
+        return false
+    end
+    var whole = true
+    for name in names
+        if name.starts_with(".")
+            continue
+        else if name == "packages" and files.exists(paths.join(folder, with: "primer.lock"))
+            continue  // what was fetched is someone else's code
+        end
+        const inside = paths.join(folder, with: name)
+        if files.is_link(inside)
+            continue  // what a link leads to is not in this folder: it may be another program's, or this folder again
+        else if files.is_folder(inside)
+            whole = primer_files_in(inside, found: change found, said: change said) and whole
+        else if name.ends_with(".primer")
+            found.add(move inside)
+        end
+    end
+    return whole
+end
+
+// `primer format`: writes each file again in the layout of Primer and names the ones it changed. With
+// `only_check` it changes nothing and names the ones it would change. A file that is not well formed has
+// no layout: what is wrong with it is said, and it is left as it is. A folder stands for the Primer
+// files in it.
+function lay_out(given: List<Text>, only_check: Boolean, width: Integer, change said: Text) returns Text
+    uses console, files
+
+    var status = "0"
+    var outside = 0
+    var named: List<Text> = []
+    for path in given
+        if not files.is_folder(path)
+            named.add(path.copy())
+        else if not primer_files_in(path, found: change named, said: change said)
+            status = "1"
+        end
+    end
+    for path in named
+        const source = files.read(path) else
+            said = said + "{error.message}\n"
+            status = "1"
+            continue
+        end
+        const laid = format.formatted_width(source, width: width) else
+            if error.line == 0
+                said = said + "{shown_path(path)}: {error.message}\n"
+            else
+                said = said + shown([project.FileProblem(path: path.copy(), message: error.message.copy(), line: error.line, column: error.column)], kind: "error")
+            end
+            status = "1"
+            continue
+        end
+        if laid == source
+            continue
+        end
+        if only_check
+            console.print(shown_path(path))
+            outside = outside + 1
+            status = "1"
+            continue
+        end
+        files.write(path, contents: laid) else
+            said = said + "{error.message}\n"
+            status = "1"
+            continue
+        end
+        console.print("Formatted {shown_path(path)}")
+    end
+    if outside > 0
+        said = said + "{outside} file(s) not in the layout. `primer format` puts them in it.\n"
+    end
+    return status
+end
+
+// `primer fix`: mends the first lines of the program's functions, writes the files that changed, and says
+// what changed. With `only_check` it writes nothing. The status is 1 when problems are left, or with
+// `only_check` when something would change.
+function fix_program(path: Text, library_folder: Text, only_check: Boolean, change said: Text) returns Text
+    uses console, files
+
+    const fixed = fix.fix(path, library_folder: library_folder)
+    for one in fixed.changes
+        console.print("{shown_path(one.path)}:{one.line}: {one.function}: {one.what}")
+    end
+    if not only_check
+        for file in fixed.texts.keys()
+            if not wrote(file, contents: fixed.texts.get(file) else "", said: change said)
+                return "1"
+            end
+        end
+    end
+    if not fixed.left.is_empty()
+        said = said + shown_in(fixed.left, kind: "error", texts: fixed.texts) + "\n{fixed.left.length()} problem(s) are left, which `primer fix` does not choose for you.\n"
+        return "1"
+    end
+    if fixed.changes.is_empty()
+        console.print("Nothing to fix.")
+    else if only_check
+        console.print("{fixed.changes.length()} change(s) to make. `primer fix {path}` makes them.")
+        return "1"
+    end
+    return "0"
+end
+
+// Writes a file. False if that cannot be done, which is said.
+function wrote(path: Text, contents: Text, change said: Text) returns Boolean
+    uses files
+
+    files.write(path, contents: contents) else
+        said = said + "{error.message}\n"
+        return false
+    end
+    return true
+end
+
+// `primer doc`: the page of each module, made by `document.page_of`. They are printed, or with a folder
+// written there as `NAME.md` beside an `index.md` that lists them (or `.html` with `--html`). A file that is not well formed has no
+// page: what is wrong with it is said.
+function describe(given: List<Text>, folder: Text, html: Boolean, change said: Text) returns Text
+    uses console, files
+
+    var status = "0"
+    var named: List<Text> = []
+    for path in given
+        if not files.is_folder(path)
+            named.add(path.copy())
+        else if not primer_files_in(path, found: change named, said: change said)
+            status = "1"
+        end
+    end
+    var pages: List<document.Page> = []
+    var from: List<Text> = []  // the file each page is made from
+    for path in named
+        const source = files.read(path) else
+            said = said + "{error.message}\n"
+            status = "1"
+            continue
+        end
+        const page = document.page_of(source) else
+            said = said + shown([project.FileProblem(path: path.copy(), message: error.message.copy(), line: error.line, column: error.column)], kind: "error")
+            status = "1"
+            continue
+        end
+        var twice = false
+        for position, other in pages
+            if other.name == page.name
+                said = said + "{shown_path(path)} and {shown_path(from[position])} are both the module `{page.name}`. Only the first has a page.\n"
+                twice = true
+            end
+        end
+        if twice
+            status = "1"
+            continue
+        end
+        pages.add(move page)
+        from.add(path.copy())
+    end
+    if folder.is_empty()
+        for position, page in pages
+            if position > 0
+                console.print("")
+            end
+            if html
+                const rendered = document.html_of(page, all_pages: pages)
+                console.print(rendered.slice(0, length: rendered.length() - 1))
+            else
+                console.print(page.text.slice(0, length: page.text.length() - 1))
+            end
+        end
+        return status
+    end
+    if pages.is_empty()
+        return status
+    end
+    files.make_folder(folder) else
+        said = said + "{error.message}\n"
+        return "1"
+    end
+    if html
+        for page in pages
+            if not wrote(paths.join(folder, with: "{page.name}.html"), contents: document.html_of(page, all_pages: pages), said: change said)
+                status = "1"
+            end
+        end
+        if not wrote(paths.join(folder, with: "index.html"), contents: document.html_index_of(pages), said: change said)
+            status = "1"
+        end
+        if status == "0"
+            console.print("Wrote {pages.length()} HTML page(s) and index.html to {shown_path(folder)}.")
+        end
+        return status
+    end
+    for page in pages
+        if not wrote(paths.join(folder, with: "{page.name}.md"), contents: page.text, said: change said)
+            status = "1"
+        end
+    end
+    if not wrote(paths.join(folder, with: "index.md"), contents: document.index_of(pages), said: change said)
+        status = "1"
+    end
+    if status == "0"
+        console.print("Wrote {pages.length()} page(s) and index.md to {shown_path(folder)}.")
+    end
+    return status
+end
+
+// ----- the command -----
+
+// Does what the arguments ask for. What is for the error output is added to `said`. Gives back what
+// the script does next: see the top of this file.
+// ----- packages -----
+
+// Where packages come from: what was written after `--shelf`, else the variable PRIMER_SHELF, else what
+// `primer.toml` says. For an `https://` address, the program that asks it is built first. Nothing after
+// adding to `said` why there is no shelf to ask.
+function shelf_of(setting: Setting, asked: Text, manifest: packages.Manifest, change said: Text) returns packages.Shelf?
+    uses console, environment, files, process, random
+
+    var place = place_of(setting, asked: asked, manifest: manifest)
+    if place.is_empty()
+        said = said + "No shelf is named, and there is no public shelf of Primer packages yet. Say where packages come from with `--shelf`, with the variable PRIMER_SHELF, or with a line `shelf = \"...\"` in primer.toml. A shelf is a folder, or an `https://` address.\n"
+        return nothing
+    else if place.starts_with("http://")
+        said = said + "A shelf on another machine is asked with `https://`, so that nobody on the way can change what comes from it. {place} is not such an address.\n"
+        return nothing
+    else if not place.starts_with("https://")
+        return packages.Shelf(place: move place, fetcher: "", work: setting.work.copy())
+    end
+    const fetcher = "{setting.work}/fetch"
+    var problems = ""
+    if system_of(setting.host).is_empty()
+        problems = no_native(setting)
+    else if native_run(setting, path: "{setting.home}/compiler/fetch.primer", output: fetcher, traced: false, replaying: false, examples: false, said: change problems) == "run"
+        return packages.Shelf(place: move place, fetcher: fetcher.copy(), work: setting.work.copy())
+    end
+    said = said + "The program that asks an `https://` shelf could not be built.\n{problems}"
+    return nothing
+end
+
+// The place of the shelf, or empty text if nothing names one.
+function place_of(setting: Setting, asked: Text, manifest: packages.Manifest) returns Text
+    var place = asked.copy()
+    if place.is_empty()
+        place = setting.shelf.copy()
+    end
+    if place.is_empty()
+        place = manifest.shelf.copy()
+    end
+    while place.length() > 1 and place.ends_with("/")
+        place = place.slice(0, length: place.length() - 1)
+    end
+    return place
+end
+
+// What `primer.toml` in this folder says, or what an empty one would say if there is none. Nothing
+// after adding to `said` what is wrong with the file.
+function manifest_here(change said: Text) returns packages.Manifest?
+    uses files
+    if not files.exists("primer.toml")
+        return packages.empty()
+    end
+    const text = files.read("primer.toml") else
+        said = said + "{error.message}.\n"
+        return nothing
+    end
+    const manifest = packages.read_manifest(text, file: "primer.toml") else
+        said = said + "{error.message}\n"
+        return nothing
+    end
+    return manifest
+end
+
+// What `primer.lock` in this folder says.
+function lock_here(change said: Text) returns Map<Text, packages.Locked>?
+    uses files
+    if not files.exists("primer.lock")
+        return [:]
+    end
+    const text = files.read("primer.lock") else
+        said = said + "{error.message}.\n"
+        return nothing
+    end
+    const lock = packages.read_lock(text, file: "primer.lock") else
+        said = said + "{error.message}\n"
+        return nothing
+    end
+    return lock
+end
+
+// True if a file of a package can be a module: its name is letters, digits and `_`. Anything else
+// cannot be imported, and is not shown: a name may hold what moves the cursor or begins a new line.
+function names_a_module(file: Text) returns Boolean
+    example names_a_module("palette.primer")
+    example not names_a_module("pal ette.primer")
+    example not names_a_module(".primer")
+
+    const name = paths.without_extension(file).to_bytes()
+    for byte in name
+        if not ((byte >= 97 and byte <= 122) or (byte >= 65 and byte <= 90) or (byte >= 48 and byte <= 57) or byte == 95)
+            return false
+        end
+    end
+    return not name.is_empty() and file.ends_with(".primer")
+end
+
+// The modules of a package that is in `packages`, as they are imported.
+function modules_of(name: Text) returns Text
+    uses files
+    var modules: List<Text> = []
+    for file in files.list("packages/{name}") else []
+        if names_a_module(file) and files.is_file("packages/{name}/{file}")
+            modules.add("`import {name}.{paths.without_extension(file)}`")
+        end
+    end
+    return modules.join(", ")
+end
+
+// What `add`, `get` and `remove` have in common. Chooses the versions of what `wanted` asks for, fetches
+// them, checks their code, and shows what each package that is new to the program can use. If the person
+// agrees, or was asked before (`agreed`), the packages are put into `packages` and `primer.lock` is
+// written. False after adding to `said` why nothing was changed.
+function settle(setting: Setting, shelf: packages.Shelf, wanted: Map<Text, Text>, lock: Map<Text, packages.Locked>, agreed: Boolean, change said: Text) returns Boolean
+    uses console, files, process
+
+    const chosen = packages.choose(shelf, wanted: wanted, lock: lock) else
+        said = said + "{error.message}\n"
+        return false
+    end
+    const stage = "{setting.work}/stage"
+    packages.gather(shelf, chosen: chosen, lock: lock, folder: stage) else
+        said = said + "{error.message}\n"
+        return false
+    end
+    var names: List<Text> = []
+    var needs: Map<Text, List<Text>> = [:]
+    for one in chosen
+        names.add(one.name.copy())
+        needs.set(one.name.copy(), value: one.release.dependencies.keys())
+    end
+    const reports = packages.looked_at(stage, names: names, needs: needs, library_folder: "{setting.home}/library") else
+        said = said + "{error.message}\n"
+        return false
+    end
+    var locked: List<packages.Locked> = []
+    var fresh = 0  // the packages whose code is new to this program
+    for one in chosen
+        const lines = reports.get(one.name) else []
+        const key = packages.fingerprint_of(one.release.key)
+        // What it needs is the package's own primer.toml: `gather` compared the two.
+        locked.add(packages.Locked(name: one.name.copy(), version: one.release.version.copy(), sha256: one.release.sha256.copy(), can_use: lines.copy(), key: key.copy(), needs: one.release.dependencies.copy(), says_needs: true))
+        var called = "{one.name} {one.release.version}"
+        var before: List<Text> = []
+        var known = false
+        var first_key = true  // primer.lock has no key for it yet: a new package, or a file from before packages were signed
+        var notes: List<Text> = []
+        if const was = lock.get(one.name)
+            first_key = was.key.is_empty()
+            if was.version == one.release.version and was.can_use == lines and not first_key
+                continue
+            else if was.version != one.release.version
+                notes.add("in place of {was.version}")
+            end
+            before = was.can_use.copy()
+            known = true
+        end
+        fresh = fresh + 1
+        if first_key  // the key is written into primer.lock, and a version signed with another is refused from then on
+            notes.add("signed with the key {key}")
+        end
+        if not notes.is_empty()
+            called = "{called}, {notes.join(", ")},"
+        end
+        if lines.is_empty()
+            console.print(plainly("{called} uses nothing outside the program: it only computes."))
+            continue
+        end
+        console.print(plainly("{called} can use:"))
+        for line in lines
+            if known and not before.contains(line)
+                console.print(plainly("    {line}    <- more than before"))
+            else
+                console.print(plainly("    {line}"))
+            end
+        end
+    end
+    for name in lock.keys().sort()
+        if not names.contains(name)
+            console.print(plainly("{name} {(lock.get(name) else packages.Locked(name: "", version: "", sha256: "", can_use: [], key: "", needs: [:], says_needs: false)).version} is not needed any more."))
+        end
+    end
+    if fresh > 0 and not agreed
+        console.print("Write `yes` to take this into the program:")
+        const answer = console.read_line() else ""
+        if answer.trim() != "yes"
+            said = said + "Nothing was changed.\n"
+            return false
+        end
+    end
+    packages.put_in_place(stage, folder: ".") else
+        said = said + "{error.message}\n"
+        return false
+    end
+    if chosen.is_empty()
+        packages.remove_all("packages") else
+            said = said + "{error.message}\n"
+            return false
+        end
+    end
+    files.write("primer.lock", contents: packages.write_lock(locked)) else
+        said = said + "{error.message}.\n"
+        return false
+    end
+    return true
+end
+
+// `primer add`, `primer get` and `primer remove`.
+function fetch_packages(setting: Setting, command: Text, given: List<Text>, change said: Text) returns Text
+    uses console, environment, files, process, random
+
+    var wanted = options.declare("primer {command}", about: "Fetches the packages that primer.toml names into the folder `packages`, after showing what the code of each can use.")
+    if command == "add"
+        wanted = options.declare("primer add", about: "Adds a package to the program in this folder: to primer.toml, and with what it needs to the folder `packages`, after showing what the code of each can use.")
+        wanted.takes("PACKAGE [VERSION]", about: "the package, and the lowest version of it that will do: the highest on the shelf if it is left out")
+    else if command == "remove"
+        wanted = options.declare("primer remove", about: "Takes a package out of primer.toml, and out of the folder `packages` with what only it needed.")
+        wanted.takes("PACKAGE", about: "the package")
+    end
+    wanted.add("--shelf WHERE", about: "where packages come from: a folder, or an https:// address")
+    wanted.add("--yes", about: "take the packages without asking")
+    const asked = wanted.read(given) else
+        said = said + "{error.message}\n{wanted.usage()}\n"
+        return "64"
+    end
+    if asked.has("help")
+        console.print(wanted.help())
+        return "0"
+    end
+    const link = packages.link_in_the_way(".")
+    if not link.is_empty()
+        said = said + "{link}\n"
+        return "1"
+    end
+    const manifest = manifest_here(change said) else return "1"
+    const lock = lock_here(change said) else return "1"
+    var needed = manifest.dependencies.copy()
+    var text = ""
+    if files.exists("primer.toml")
+        text = files.read("primer.toml") else ""
+    end
+    if command == "get" and not files.exists("primer.toml")
+        said = said + "There is no primer.toml in this folder. `primer add PACKAGE` writes one.\n"
+        return "1"
+    else if command == "remove" and not needed.has(asked.arguments[0])
+        said = said + "primer.toml does not name `{asked.arguments[0]}` under `[dependencies]`.\n"
+        return "1"
+    else if command == "add" and not packages.is_name(asked.arguments[0])
+        said = said + "`{asked.arguments[0]}` cannot be the name of a package. A name is small letters, digits and `_`, begins with a letter, and is not a word of the language.\n"
+        return "1"
+    else if command == "add" and asked.arguments[0] == manifest.name
+        said = said + "This is the package `{manifest.name}` itself.\n"
+        return "1"
+    else if command == "add" and asked.arguments.length() == 2 and not packages.is_version(asked.arguments[1])
+        said = said + "`{asked.arguments[1]}` is not a version. A version is three numbers, as in `1.2.0`.\n"
+        return "1"
+    end
+    if command == "remove"
+        needed.remove(asked.arguments[0])
+    end
+    if command != "add" and needed.is_empty()  // nothing is left to fetch, so no shelf is asked
+        const emptied = settle(setting, shelf: packages.Shelf(place: ".", fetcher: "", work: setting.work.copy()), wanted: needed, lock: lock, agreed: true, said: change said)
+        if not emptied
+            return "1"
+        end
+    else
+        const shelf = shelf_of(setting, asked: asked.value("shelf") else "", manifest: manifest, said: change said) else return "1"
+        if command == "add"
+            var version = ""
+            if asked.arguments.length() == 2
+                version = asked.arguments[1].copy()
+            else
+                version = packages.latest(shelf, name: asked.arguments[0]) else
+                    said = said + "{error.message}\n"
+                    return "1"
+                end
+                // A shelf that leaves the newer versions out does not take the program back to an older
+                // one, which may have a fault that was mended since: only a version that is named does.
+                var has = manifest.dependencies.get(asked.arguments[0]) else ""
+                if const one = lock.get(asked.arguments[0])
+                    if has.is_empty() or packages.is_newer(one.version, than: has)
+                        has = one.version.copy()
+                    end
+                end
+                if not has.is_empty() and packages.is_newer(has, than: version)
+                    said = said + plainly("The highest version of {asked.arguments[0]} on the shelf {shelf.place} is {version}, and this program has {has}. A shelf does not lose versions, so something is wrong with it. To go back to an older version all the same, name it: `primer add {asked.arguments[0]} {version}`. Nothing was changed.") + "\n"
+                    return "1"
+                end
+            end
+            needed.set(asked.arguments[0].copy(), value: version.copy())
+            text = packages.with_dependency(text, name: asked.arguments[0], version: version)
+        end
+        if not settle(setting, shelf: shelf, wanted: needed, lock: lock, agreed: asked.has("yes"), said: change said)
+            return "1"
+        end
+    end
+    if command == "remove"
+        text = packages.without_dependency(text, name: asked.arguments[0])
+    end
+    if command != "get"
+        files.write("primer.toml", contents: text) else
+            said = said + "{error.message}.\n"
+            return "1"
+        end
+    end
+    if command == "add"
+        const lowest = needed.get(asked.arguments[0]) else ""
+        var taken = lowest.copy()  // a package that is in the program may ask for a higher version
+        if const after = lock_here(change said)
+            if const one = after.get(asked.arguments[0])
+                taken = one.version.copy()
+            end
+        end
+        if taken == lowest
+            console.print(plainly("Added {asked.arguments[0]} {taken}. Its modules: {modules_of(asked.arguments[0])}."))
+        else
+            console.print(plainly("Added {asked.arguments[0]} {lowest}, and the program has {taken}, which another package asks for. Its modules: {modules_of(asked.arguments[0])}."))
+        end
+    else if command == "remove"
+        console.print("Removed {asked.arguments[0]}.")
+    else if needed.is_empty()
+        console.print("primer.toml names no packages.")
+    else
+        console.print("The packages are in the folder `packages`: {(files.list("packages") else []).join(", ")}.")
+    end
+    return "0"
+end
+
+// `primer publish`: puts the package in this folder on a shelf.
+// ----- the key that signs what is published -----
+
+// Where the signing key is kept: the file that PRIMER_SIGNING_KEY names, or `.primer/signing.key` in the
+// home folder.
+function signing_key_file() returns Text
+    uses environment
+    const named = environment.variable("PRIMER_SIGNING_KEY") else ""
+    if not named.is_empty()
+        return named.copy()
+    end
+    const home = environment.variable("HOME") else ""
+    if home.is_empty()  // and not the folder the command happens to be run in
+        return ""
+    end
+    return "{home}/.primer/signing.key"
+end
+
+// Why the signing key cannot be used now, or empty text: there is no place for it. (That the command
+// is never recorded, with the key in the recording, is seen to by the `primer` script: it takes
+// PRIMER_RECORD away from the command itself, and gives it only to the program that is run.)
+function no_signing(setting: Setting) returns Text
+    if setting.signing_key.is_empty()
+        return "There is no place for the signing key: HOME is not set. Name a file for it with PRIMER_SIGNING_KEY."
+    end
+    return ""
+end
+
+// The seed of the signing key, or nothing after saying in `said` how to make one.
+// What is wrong with the folder that a signing key is in, or "" when nothing is. Primer's own folder,
+// ~/.primer, is made private to its owner (700), also when it was there already. Another folder, which
+// PRIMER_SIGNING_KEY names, is not changed: it is refused if others than its owner may write to it,
+// since one of them could put a key of their own in place of the owner's.
+function key_folder_refused(path: Text, own: Boolean) returns Text
+    uses files, process
+    const folder = paths.folder(path)
+    if folder.is_empty()
+        return ""
+    end
+    if own
+        files.set_permissions(folder, to: "700") else return "Cannot make {folder} private: {error.message}."
+        return ""
+    end
+    const found = process.run("/usr/bin/find", arguments: [folder.copy(), "-prune", "(", "-perm", "-020", "-o", "-perm", "-002", ")"]) else return ""
+    if not (found.output.to_text() else "").trim().is_empty()
+        return "Others than you may write to {folder}, so one of them could put a key of their own in place of the signing key. Keep it in a folder that only you can write to (`chmod go-w {folder}`). Nothing was changed."
+    end
+    return ""
+end
+
+function signing_seed(setting: Setting, change said: Text) returns Bytes?
+    uses files, process
+    const refused = no_signing(setting)
+    if not refused.is_empty()
+        said = said + "{refused}\n"
+        return nothing
+    end
+    const unsafe = key_folder_refused(setting.signing_key, own: setting.own_key_folder)
+    if not unsafe.is_empty()
+        said = said + plainly(unsafe) + "\n"
+        return nothing
+    end
+    const text = files.read(setting.signing_key) else
+        said = said + "There is no key to sign the package with at {setting.signing_key}. `primer key` makes one: the package is signed with it, and everyone who takes the package trusts it from then on, so keep it, and keep it secret.\n"
+        return nothing
+    end
+    const seed = packages.seed_of(text) else
+        said = said + "{setting.signing_key}: {error.message}.\n"
+        return nothing
+    end
+    return seed
+end
+
+// `primer key`: makes the key that `primer publish` signs with, if there is none, and shows its
+// fingerprint. The file is for its owner alone from its first byte: `files.replace` makes it so and
+// puts it in place in one step. Its folder is seen to by `key_folder_refused`.
+function signing_key(setting: Setting, given: List<Text>, change said: Text) returns Text
+    uses console, files, process, random
+    var wanted = options.declare("primer key", about: "Makes the key that `primer publish` signs packages with, if there is none, and shows its fingerprint.")
+    const asked = wanted.read(given) else
+        said = said + "{error.message}\n{wanted.usage()}\n"
+        return "64"
+    end
+    if asked.has("help")
+        console.print(wanted.help())
+        return "0"
+    end
+    const path = setting.signing_key
+    const refused = no_signing(setting)
+    if not refused.is_empty()
+        said = said + "{refused}\n"
+        return "1"
+    end
+    if files.is_link(path)
+        said = said + "{path} is a link, and a signing key is a file of its own. Nothing was changed.\n"
+        return "1"
+    end
+    if files.exists(path)
+        const seed = signing_seed(setting, said: change said) else return "1"
+
+        const keys = mldsa.keys_from_seed(seed) else mldsa.KeyPair(public: [], private: [])
+        console.print(plainly("The signing key at {path} has the fingerprint {(packages.fingerprint_of(encoding.to_base64(keys.public)))}."))
+        return "0"
+    end
+    const folder = paths.folder(path)
+    if not folder.is_empty()
+        const made = process.run("mkdir", arguments: ["-p", "-m", "700", folder.copy()]) else
+            said = said + "Cannot make the folder {folder}: {error.message}.\n"
+            return "1"
+        end
+        if made.exit_code != 0
+            said = said + "Cannot make the folder {folder}: {(made.errors.to_text() else "").trim()}\n"
+            return "1"
+        end
+    end
+    const unsafe = key_folder_refused(path, own: setting.own_key_folder)
+    if not unsafe.is_empty()
+        said = said + plainly(unsafe) + "\n"
+        return "1"
+    end
+    const seed = random.secure_bytes(32)
+    files.replace(path, contents: packages.key_file_text(seed).to_bytes()) else
+        said = said + "Cannot write the key: {error.message}.\n"
+        return "1"
+    end
+    const keys = mldsa.keys_from_seed(seed) else mldsa.KeyPair(public: [], private: [])
+    console.print(plainly("Made a signing key at {path}, with the fingerprint {(packages.fingerprint_of(encoding.to_base64(keys.public)))}. `primer publish` signs with it. Keep it, and keep it secret: whoever has it can publish as you."))
+    return "0"
+end
+
+function publish(setting: Setting, given: List<Text>, change said: Text) returns Text
+    uses console, environment, files, process, random
+
+    var wanted = options.declare("primer publish", about: "Puts the package in this folder on a shelf, at the version that primer.toml says, after checking its code.")
+    wanted.add("--to SHELF", about: "the shelf, which is a folder")
+    const asked = wanted.read(given) else
+        said = said + "{error.message}\n{wanted.usage()}\n"
+        return "64"
+    end
+    if asked.has("help")
+        console.print(wanted.help())
+        return "0"
+    end
+    const link = packages.link_in_the_way(".")
+    if not link.is_empty()
+        said = said + "{link}\n"
+        return "1"
+    end
+    if not files.exists("primer.toml")
+        said = said + "There is no primer.toml in this folder. A package says its `name` and its `version` there.\n"
+        return "1"
+    end
+    const manifest = manifest_here(change said) else return "1"
+    if manifest.name.is_empty() or manifest.version.is_empty()
+        said = said + "primer.toml has to say the `name` and the `version` of the package, as in `name = \"colors\"` and `version = \"1.0.0\"`.\n"
+        return "1"
+    end
+    if place_of(setting, asked: asked.value("to") else "", manifest: manifest).starts_with("https://")
+        said = said + "Publishing to an `https://` shelf is not built yet. Publish to a folder: any web server that serves the folder with `https://` makes it a shelf for others.\n"
+        return "1"
+    end
+    const shelf = shelf_of(setting, asked: asked.value("to") else "", manifest: manifest, said: change said) else return "1"
+    const published = packages.published_files(".") else
+        said = said + "{error.message}\n"
+        return "1"
+    end
+    const primer_files = published.filter(function(name) name.ends_with(".primer"))
+    if primer_files.is_empty()
+        said = said + "There is no Primer file in this folder to publish.\n"
+        return "1"
+    end
+    for name in manifest.dependencies.keys().sort()
+        const version = manifest.dependencies.get(name) else ""
+        const releases = packages.releases_of(shelf, name: name) else
+            said = said + "{manifest.name} needs {name} {version}. {error.message}\n"
+            return "1"
+        end
+        if const there = packages.release_in(releases, version: version)
+            continue
+        end
+        said = said + "{manifest.name} needs {name} {version}, and the shelf {shelf.place} does not have that version. It has: {packages.versions_in(releases)}.\n"
+        return "1"
+    end
+    const lines = packages.own_report(".", primer_files: primer_files, needs: manifest.dependencies.keys(), library_folder: "{setting.home}/library") else
+        said = said + "{error.message}\n"
+        return "1"
+    end
+    const archive = packages.archive_of(".") else
+        said = said + "{error.message}\n"
+        return "1"
+    end
+    const seed = signing_seed(setting, said: change said) else return "1"
+    const unsigned = packages.Release(version: manifest.version.copy(), sha256: packages.hash_of(archive), dependencies: manifest.dependencies.copy(), key: "", signature: "")
+    const release = packages.signed(manifest.name, release: unsigned, seed: seed) else
+        said = said + "{error.message}\n"
+        return "1"
+    end
+    packages.put_on_shelf(shelf.place, name: manifest.name, release: release, archive: archive) else
+        said = said + "{error.message}\n"
+        return "1"
+    end
+    console.print("Published {manifest.name} {manifest.version} to {shelf.place}: {published.length()} file(s), {archive.length()} bytes packed.")
+    console.print("    {published.join(", ")}")
+    console.print("    sha256 {release.sha256}")
+    console.print("    signed with the key {(packages.fingerprint_of(release.key))}")
+    if lines.is_empty()
+        console.print("It uses nothing outside the program: it only computes.")
+    else
+        console.print("It can use:\n    {lines.join("\n    ")}")
+    end
+    return "0"
+end
+
+function perform(setting: Setting, arguments: List<Text>, change said: Text) returns Text
+    uses clock, console, environment, files, process, random
+
+    var given = arguments.copy()
+    var effects = false
+    if given.length() > 1 and given[0] == "check" and given.contains("--effects")
+        effects = true
+        given = given.filter(function(one) one != "--effects")
+    end
+    if given.length() >= 2 and given[0] == "replay"
+        var stepping = false
+        var rest: List<Text> = []
+        for idx, one in given
+            if idx == 0
+                continue
+            end
+            if one == "--step"
+                stepping = true
+            else
+                rest.add(one.copy())
+            end
+        end
+        if rest.length() == 1 or rest.length() == 2
+            var named = ""
+            if rest.length() == 2
+                named = rest[1].copy()
+            end
+            if stepping
+                return replay_step(rest[0], named: named, said: change said)
+            end
+            return replay(setting, trace_path: rest[0], named: named, said: change said)
+        end
+    end
+    if not given.is_empty() and given[0] == "doc"
+        var wanted = options.declare("primer doc", about: "Prints what each module offers: what its comments say, with the signatures, effects, failures and examples as they are in the program.")
+        wanted.add("-o, --output FOLDER", about: "write a page for each module there (NAME.md) and an index.md, in place of printing")
+        wanted.add("--html", about: "write cross-linked HTML pages (NAME.html and index.html) in place of Markdown")
+        wanted.takes("FILE...", about: "a file, or a folder: every Primer file in it and in the folders inside it")
+        const asked = wanted.read(given.slice(1, length: given.length() - 1)) else
+            said = said + "{error.message}\n{usage()}"
+            return "64"
+        end
+        if asked.has("help")
+            console.print(wanted.help())
+            return "0"
+        end
+        return describe(asked.arguments, folder: asked.value("output") else "", html: asked.has("html"), said: change said)
+    end
+    if not given.is_empty() and ["add", "get", "remove"].contains(given[0])
+        return fetch_packages(setting, command: given[0], given: given.slice(1, length: given.length() - 1), said: change said)
+    end
+    if given == ["language-server"]
+        return editor.serve("{setting.home}/library")
+    end
+    if given == ["version"] or given == ["--version"]
+        // The file VERSION is beside the `primer` command, in a release and in a checkout alike.
+        const text = files.read("{setting.home}/VERSION") else
+            said = said + "The version of Primer is not known: {setting.home}/VERSION cannot be read.\n"
+            return "1"
+        end
+        console.print("primer {text.trim()}")
+        return "0"
+    end
+    if not given.is_empty() and given[0] == "key"
+        return signing_key(setting, given: given.slice(1, length: given.length() - 1), said: change said)
+    end
+    if not given.is_empty() and given[0] == "publish"
+        return publish(setting, given: given.slice(1, length: given.length() - 1), said: change said)
+    end
+    if not given.is_empty() and given[0] == "fix"
+        var wanted = options.declare("primer fix", about: "Writes the first lines of functions again where the checker says what is missing: `fails` where `try` passes a failure on, and the effects a function uses. Takes out the effects it never needs. Changes nothing else.")
+        wanted.add("--check", about: "change nothing: say what would be changed")
+        wanted.takes("FILE", about: "the program: its file and the files of the modules it imports")
+        const asked = wanted.read(given.slice(1, length: given.length() - 1)) else
+            said = said + "{error.message}\n{usage()}"
+            return "64"
+        end
+        if asked.has("help")
+            console.print(wanted.help())
+            return "0"
+        end
+        if asked.arguments.length() != 1
+            said = said + "`primer fix` takes one file: the program.\n{usage()}"
+            return "64"
+        end
+        return fix_program(asked.arguments[0], library_folder: "{setting.home}/library", only_check: asked.has("check"), said: change said)
+    end
+    if not given.is_empty() and given[0] == "format"
+        var wanted = options.declare("primer format", about: "Writes each file again in the layout of Primer, and names the ones it changed.")
+        wanted.add("--check", about: "change nothing: name the files that are not in the layout")
+        wanted.add("--width NUMBER", about: "wrap long lines inside brackets to fit within NUMBER characters")
+        wanted.takes("FILE...", about: "a file, or a folder: every Primer file in it and in the folders inside it")
+        const asked = wanted.read(given.slice(1, length: given.length() - 1)) else
+            said = said + "{error.message}\n{usage()}"
+            return "64"
+        end
+        if asked.has("help")
+            console.print(wanted.help())
+            return "0"
+        end
+        var width = 0
+        if const raw_width = asked.value("width")
+            width = raw_width.to_integer() else
+                said = said + "`--width` expects a positive whole number, not `{raw_width}`.\n"
+                return "64"
+            end
+            if width <= 0
+                said = said + "`--width` expects a positive whole number.\n"
+                return "64"
+            end
+        end
+        return lay_out(asked.arguments, only_check: asked.has("check"), width: width, said: change said)
+    end
+    var trace_path = ""
+    const recording = given.length() > 3 and given[0] == "run" and given[1] == "--record"
+    if recording
+        trace_path = given[2].copy()
+        given.remove_at(2)
+        given.remove_at(1)
+    end
+    if given.length() < 2 or not ["run", "check", "test", "build"].contains(given[0]) or given[1].starts_with("--")
+        said = said + usage()
+        return "64"
+    end
+    const command = given[0].copy()
+    const path = given[1].copy()
+    const program = "{setting.work}/program"
+    var target = ""  // what `primer build` makes a program for: `--target`, or this machine
+    if command == "build" and not given.contains("--kernel")
+        target = target_of(given)
+        if target.is_empty()
+            target = setting.host.copy()
+            if target.is_empty()
+                said = said + no_native(setting)
+                return "1"
+            end
+        end
+    end
+    const native_system = system_of(target)
+    const for_system = not native_system.is_empty()
+    if (command == "run" or command == "test") and system_of(setting.host).is_empty()
+        said = said + no_native(setting)
+        return "1"
+    end
+    if command == "run" and not recording
+        const native = native_run(setting, path: path, output: program, traced: false, replaying: false, examples: false, said: change said)
+        if native == "run"
+            return "run"
+        end
+        return "1"
+    end
+    if command == "test"
+        const native = native_run(setting, path: path, output: program, traced: false, replaying: false, examples: true, said: change said)
+        if native == "run"
+            return "test"
+        end
+        return "1"
+    end
+    const loaded = load_for(path, library_folder: "{setting.home}/library", warn: command == "check" or command == "build", kernel: command == "build" and (given.contains("--kernel") or for_system), kernel_if_hardware: command == "check" and not effects, system: native_system, said: change said) else return "1"
+    if effects
+        const begins = "f {loaded.programs[0].name} main"
+        var lines = permissions.report(loaded.checked.reach, main: begins)
+        for file in c_files(loaded, reached: permissions.foreign_reached(loaded.checked.reach, main: begins, examples: false))
+            lines.add("C code that is part of the program, not checked: {paths.clean(file)}")
+        end
+        if lines.is_empty()
+            console.print("This program uses no effects.")
+        else
+            console.print(lines.join("\n"))
+        end
+        return "0"
+    end
+    if command == "check" and is_kernel(loaded) and has_main(loaded)  // checked as a kernel is built: by the native backend
+        var where = path.copy()  // read and checked once, with `primer.kernel` (`kernel_if_hardware` above)
+        const context = lower.Context(world: move loaded.checked.world, facts: move loaded.checked.facts, answered: false, later: move loaded.checked.later, checked: setting.checked, debug: setting.debug)
+        const unit = lower.kernel(loaded.programs, context: context, platform: "", traced: false, examples: false) else
+            for source in loaded.sources
+                if source.program.name == error.module
+                    where = source.path.copy()
+                end
+            end
+            said = said + plainly("{shown_path(where)}:{error.line}: error: {error.message}") + "\n\n1 error(s). The program was not run.\n"
+            return "1"
+        end
+        console.print("{path}: no errors.")
+        return "0"
+    end
+    if command == "check"
+        // What only shows when code is made for each type that something generic is used with (a `UInt64?`,
+        // say) is found here too: the program is lowered as `primer run` lowers it, and nothing is written.
+        if has_main(loaded) and not system_of(setting.host).is_empty()
+            if native_run(setting, path: path, output: "", traced: false, replaying: false, examples: false, said: change said) == "failed"
+                return "1"
+            end
+        end
+        console.print("{path}: no errors.")
+        return "0"
+    end
+    if command == "build"
+        var output = stem(path)
+        var index = 2
+        while index < given.length() - 1
+            if given[index] == "-o"
+                output = given[index + 1].copy()
+                break
+            end
+            index = index + 1
+        end
+        if not target.is_empty() and not for_system
+            said = said + "`--target {target}` is not one the compiler has. It has `--target linux-arm64` and `--target macos-arm64`, a program for Linux or macOS on ARM64, `--target linux-x86_64` and `--target macos-x86_64`, one for x86-64, and `--kernel`.\n"
+            return "1"
+        end
+        if target == "macos-x86_64" or target == "linux-x86_64"
+            if x64_build(setting, loaded: move loaded, system: native_system, output: output, check: given.contains("--check-encoding"), said: change said)
+                var named = "Linux"
+                if native_system == "macos"
+                    named = "macOS"
+                end
+                if target_of(given).is_empty()  // for this machine
+                    console.print("Built {output}")
+                else
+                    console.print("Built {output}, a program for {named} on x86-64.")
+                end
+                return "0"
+            end
+            return "1"
+        end
+        if for_system
+            if native_build(setting, loaded: move loaded, system: native_system, output: output, check: given.contains("--check-encoding"), said: change said)
+                var named = "Linux"
+                if native_system == "macos"
+                    named = "macOS"
+                end
+                if target_of(given).is_empty()  // for this machine
+                    console.print("Built {output}")
+                else
+                    console.print("Built {output}, a program for {named} on ARM64.")
+                end
+                return "0"
+            end
+            return "1"
+        end
+        if given.contains("--kernel")
+            if kernel_build(setting, loaded: move loaded, output: output, check: given.contains("--check-encoding"), said: change said)
+                console.print("Built the kernel {output}. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel {output}")
+                return "0"
+            end
+            return "1"
+        end
+        return "1"
+    end
+    if not has_main(loaded)
+        said = said + "{path}: there is no `main` function to run.\n"
+        return "1"
+    end
+    var first_line = ""
+    if recording
+        first_line = header(path, arguments: given.slice(2, length: given.length() - 2), sources: loaded.sources)
+    end
+    if native_run(setting, path: path, output: program, traced: true, replaying: false, examples: false, said: change said) == "failed"
+        return "1"
+    end
+    if recording
+        // A recording that is there already may be one that others can read, or a link to another file.
+        if files.exists(trace_path)
+            files.remove(trace_path) else
+                said = said + "{error.message}.\n"
+                return "1"
+            end
+        end
+        files.write(trace_path, contents: "{first_line}\n") else
+            said = said + "{error.message}.\n"
+            return "1"
+        end
+        said = said + "Recording to {trace_path}. It will hold everything the program reads, which may include secrets.\n"
+        return "record"
+    end
+    return "run"
+end
+
+// Runs the command with what the script gave it: HOME, WORK, CC and what was written after `primer`.
+// Gives back the status the command ends with.
+public function start(arguments: List<Text>) returns Integer
+    uses clock, console, environment, files, process, random
+
+    if arguments.length() < 3
+        console.print_error("Usage: primerc command HOME WORK CC ARGUMENTS...")
+        return 64
+    end
+    var given = arguments.slice(3, length: arguments.length() - 3)
+    // `primer run --check-memory FILE`, and `test` and `build`; or every program, with PRIMER_CHECK_MEMORY=1
+    // (`sh tests/run.sh --check-memory`)
+    var checked = (environment.variable("PRIMER_CHECK_MEMORY") else "") == "1"
+    var debug = false  // `primer build --debug FILE`
+    var flagged = true
+    while flagged and given.length() > 1
+        flagged = false
+        if ["run", "test", "build"].contains(given[0]) and given[1] == "--check-memory"
+            checked = true
+            given.remove_at(1)
+            flagged = true
+        else if given[0] == "build" and given[1] == "--debug"
+            debug = true
+            given.remove_at(1)
+            flagged = true
+        end
+    end
+    const setting = Setting(home: arguments[0].copy(), work: arguments[1].copy(), compiler: arguments[2].copy(), shelf: environment.variable("PRIMER_SHELF") else "", signing_key: signing_key_file(), own_key_folder: (environment.variable("PRIMER_SIGNING_KEY") else "").is_empty(), host: environment.variable("PRIMER_HOST") else "", checked: checked, debug: debug)
+    var said = ""
+    const next = perform(setting, arguments: given, said: change said)
+    said = plainly(said)
+    if said.ends_with("\n")
+        console.print_error(said.slice(0, length: said.length() - 1))  // `print_error` adds the line end
+    else if not said.is_empty()
+        console.print_error(said)
+    end
+    const status = next.to_integer() else -1  // or what to start: `run`, `test`, `record` or `replay`
+    if status >= 0
+        return status
+    end
+    files.write("{setting.work}/next", contents: "{next}\n") else
+        console.print_error("{error.message}.")
+        return 70
+    end
+    return 0
+end

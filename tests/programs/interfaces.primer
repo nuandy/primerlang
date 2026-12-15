@@ -1,0 +1,301 @@
+// Interfaces, `implements` and `where`, compiled once for each type they are used with.
+module interfaces
+
+import primer.console
+import primer.files
+import shop
+
+interface Shape
+    function area(self) returns Integer
+    function name(self) returns Text
+end
+
+interface Resizable
+    function grow(change self, by: Integer)
+end
+
+interface Store
+    function save(self, to: Text) fails FileError
+        uses files
+    function describe(self, move prefix: Text) returns Text fails Broken
+end
+
+record Broken
+    why: Text
+end
+
+record Square implements Shape, Resizable, Store
+    side: Integer
+end
+
+record Oblong implements Shape, Store
+    width: Integer
+    height: Integer
+end
+
+variant Blob implements Shape, Comparable, Hashable
+    dot
+    lump(size: Integer)
+end
+
+record Box<T> implements Shape
+    item: T
+    size: Integer
+end
+
+record Point implements Hashable, Equatable, Showable
+    x: Integer
+    y: Integer
+end
+
+record Version implements Comparable
+    major: Integer
+    minor: Integer
+end
+
+record Tally<K>
+    where K is Hashable
+    counts: Map<K, Integer>
+end
+
+function area(self: Square) returns Integer
+    return self.side * self.side
+end
+
+function name(self: Square) returns Text
+    return "square"
+end
+
+function grow(change self: Square, by: Integer)
+    self.side = self.side + by
+end
+
+// A square keeps itself in a file, so it uses `files` and can fail, as the interface allows.
+function save(self: Square, to: Text) fails FileError
+    uses files
+    try files.write(to, contents: "square {self.side}")
+end
+
+function describe(self: Square, move prefix: Text) returns Text fails Broken
+    if self.side < 0
+        fail Broken(why: "a square cannot have a negative side")
+    end
+    return prefix + " square of side {self.side}"
+end
+
+function area(self: Oblong) returns Integer
+    return self.width * self.height
+end
+
+function name(self: Oblong) returns Text
+    return "oblong"
+end
+
+// An oblong does less than the interface allows: no files, and no failure.
+function save(self: Oblong, to: Text)
+end
+
+function describe(self: Oblong, move prefix: Text) returns Text
+    return prefix + " oblong"
+end
+
+function area(self: Blob) returns Integer
+    match self
+        case dot
+            return 1
+        case lump(size)
+            return size
+    end
+end
+
+function name(self: Blob) returns Text
+    return "blob"
+end
+
+function compare(self: Blob, other: Blob) returns Integer
+    return self.area() - other.area()
+end
+
+function area<T>(self: Box<T>) returns Integer
+    return self.size * self.size * 6
+end
+
+function name<T>(self: Box<T>) returns Text
+    return "box"
+end
+
+function compare(self: Version, other: Version) returns Integer
+    if self.major != other.major
+        return self.major - other.major
+    end
+    return self.minor - other.minor
+end
+
+function count<K>(change self: Tally<K>, key: K)
+    where K is Hashable
+    if self.counts.has(key)
+        self.counts[key] = self.counts[key] + 1
+    else
+        self.counts.set(key.copy(), value: 1)
+    end
+end
+
+// ----- generic code that asks for an interface -----
+
+function summary<S>(shape: S) returns Text
+    where S is Shape
+    return "a {shape.name()} of area {shape.area()}"
+end
+
+function total<S>(shapes: List<S>) returns Integer
+    where S is Shape
+    var sum = 0
+    for shape in shapes
+        sum = sum + shape.area()
+    end
+    return sum
+end
+
+function grown<R>(move item: R, by: Integer) returns R
+    where R is Resizable and Shape
+    var result = move item
+    result.grow(by)
+    result.grow(by + result.area())
+    return result
+end
+
+function stored<S>(item: S, to: Text) returns Text
+    where S is Store
+    uses files
+    item.save(to) else return "could not save: {error.message}"
+    const text = item.describe("one") else return "broken: {error.why}"
+    return text
+end
+
+function described<S>(item: S) returns Text fails Broken
+    where S is Store
+    return try item.describe("a")
+end
+
+function largest<T>(items: List<T>) returns T?
+    where T is Comparable
+    if items.is_empty()
+        return nothing
+    end
+    var best = items[0].copy()
+    for item in items
+        if item > best
+            best = item.copy()
+        end
+    end
+    return best
+end
+
+function in_order<T>(items: List<T>) returns Boolean
+    where T is Comparable
+    const sorted = items.sort()
+    var index = 0
+    while index < items.length()
+        if items[index] < sorted[index] or items[index] > sorted[index]
+            return false
+        end
+        index = index + 1
+    end
+    return true
+end
+
+function position<T>(items: List<T>, of: T) returns Integer?
+    where T is Equatable
+    var index = 0
+    for item in items
+        if item == of
+            return index
+        end
+        index = index + 1
+    end
+    return nothing
+end
+
+function distinct<T>(items: List<T>) returns List<T>
+    where T is Hashable
+    var seen: Map<T, Boolean> = [:]
+    var result: List<T> = []
+    for item in items
+        if not seen.has(item)
+            seen.set(item.copy(), value: true)
+            result.add(item.copy())
+        end
+    end
+    return result
+end
+
+function listed<T>(items: List<T>) returns Text
+    where T is Showable and Equatable
+    var text = ""
+    for item in items
+        if not (text == "")
+            text = text + " | "
+        end
+        text = text + "{item}"
+    end
+    if items.contains(items[0])
+        text = text + " |"
+    end
+    return text
+end
+
+function main()
+    uses console, files
+
+    // An interface of the program's own
+    const square = Square(side: 3)
+    console.print(summary(square))
+    console.print(summary(Oblong(width: 2, height: 5)))
+    console.print(summary(Blob.lump(size: 7)))
+    console.print(summary(Box(item: "anything", size: 2)))
+    console.print("{total([Square(side: 1), Square(side: 2)])} {total([Blob.dot, Blob.lump(size: 4)])} {total([Box(item: 1, size: 1)])}")
+    console.print("{grown(square.copy(), by: 2)} {square.area()} {Oblong(width: 1, height: 1).name()}")
+
+    // Effects and failures may only shrink
+    console.print(stored(square, to: "square.txt"))
+    console.print(files.read("square.txt") else "nothing was written")
+    console.print(stored(square, to: "no/such/folder/square.txt"))
+    console.print(stored(Square(side: -1), to: "square.txt"))
+    console.print(stored(Oblong(width: 1, height: 2), to: "unused.txt"))
+    console.print("{described(Oblong(width: 1, height: 2)) else "?"} {described(Square(side: -2)) else error.why}")
+
+    // Comparable
+    const versions = [Version(major: 2, minor: 1), Version(major: 1, minor: 9), Version(major: 2, minor: 0)]
+    console.print("{largest([3, 9, 4]) else 0} {largest(["pear", "apple"]) else ""} {largest([false, true]) else false}")
+    console.print("{largest(versions) else versions[0].copy()} {versions.sort()} {versions[0] < versions[1]} {versions[1] <= versions[1]}")
+    console.print("{[Blob.lump(size: 5), Blob.dot, Blob.lump(size: 2)].sort()} {Blob.dot < Blob.lump(size: 2)} {[true, false, true].sort()}")
+    console.print("{in_order([1, 2, 3])} {in_order(["b", "a"])} {in_order(versions)} {in_order(versions.sort())} {true > false}")
+
+    // Equatable and Showable
+    console.print("{position([Point(x: 1, y: 2), Point(x: 3, y: 4)], of: Point(x: 3, y: 4)) else -1} {position(["a"], of: "b") else -1}")
+    console.print("{position([[1], [2, 3]], of: [2, 3]) else -1} {position([Blob.dot], of: Blob.dot) else -1}")
+    console.print("{listed([1, 2])} {listed([Point(x: 0, y: 0)])} {listed([square.copy()])} {listed([[true]])}")
+
+    // Hashable
+    var visits: Map<Point, Text> = [:]
+    visits.set(Point(x: 1, y: 2), value: "first")
+    visits.set(Point(x: 0, y: 0), value: "second")
+    visits.set(Point(x: 1, y: 2), value: "third")
+    console.print("{visits} {visits[Point(x: 1, y: 2)]} {visits.has(Point(x: 2, y: 1))} {visits.keys()}")
+    const flags = [true: "yes", false: "no"]
+    const blobs = [Blob.dot: 1, Blob.lump(size: 3): 2, Blob.lump(size: 4): 3]
+    console.print("{flags} {flags[false]} {blobs[Blob.lump(size: 3)]} {blobs.has(Blob.lump(size: 5))} {blobs}")
+    console.print("{distinct([3, 1, 3, 2, 1])} {distinct(["a", "a"])} {distinct([Point(x: 1, y: 1), Point(x: 1, y: 1)])}")
+    var tally: Tally<Point> = Tally(counts: [:])
+    tally.count(Point(x: 1, y: 1))
+    tally.count(Point(x: 1, y: 1))
+    tally.count(Point(x: 2, y: 2))
+    var words: Tally<Text> = Tally(counts: [:])
+    words.count("the")
+    console.print("{tally.counts} {words}")
+
+    // An interface and a generic function from another module
+    const books = [shop.Book(title: "Primer", pence: 1250), shop.Book(title: "Atlas", pence: 900)]
+    console.print("{shop.cheapest(books) else books[0].copy()} {books.sort()} {largest(books) else books[1].copy()}")
+    console.print("{books[0].label()} {books[0] > books[1]} {distinct([books[0].copy(), books[0].copy()]).length()}")
+end

@@ -1,0 +1,81 @@
+// `atomically`: everything a block writes and prints happens together, or none of it does.
+//
+// Each account is a file with a balance in it. Moving money changes two files. If the program failed
+// between the two, money would be lost or made. Inside `atomically` that cannot happen: what the block
+// writes is held back until the block ends, and thrown away if it fails.
+//
+// Run from the top folder of Primer, where `examples/accounts/` is:
+//     ./primer run examples/atomically.primer
+module atomically
+
+import primer.console
+import primer.files
+
+record Refused
+    why: Text
+end
+
+function balance(name: Text) returns Integer fails Refused
+    uses files under "examples/accounts/"
+    const text = files.read("examples/accounts/{name}.txt") else fail Refused(why: "{name} has no account")
+    return text.to_integer() else fail Refused(why: "the account of {name} cannot be read")
+end
+
+function save(name: Text, amount: Integer) fails Refused
+    uses files under "examples/accounts/"
+    files.write("examples/accounts/{name}.txt", contents: "{amount}") else fail Refused(why: error.message)
+end
+
+// Takes the money out first and looks at the result afterwards. That order would be dangerous
+// without `atomically`. With it, a failure anywhere in the block leaves both files as they were.
+function transfer(amount: Integer, giver: Text, taker: Text) fails Refused
+    uses console
+    uses files under "examples/accounts/"
+    try atomically
+        const left = try balance(giver)
+        try save(giver, amount: left - amount)
+        console.print("  took {amount} from {giver}")
+        // A read inside the block sees what the block has written.
+        const now = try balance(giver)
+        if now < 0
+            fail Refused(why: "{giver} has only {left}")
+        end
+        const there = try balance(taker)
+        try save(taker, amount: there + amount)
+        console.print("  gave {amount} to {taker}")
+    end
+end
+
+function show_all()
+    uses console
+    uses files under "examples/accounts/"
+    const alice = balance("alice") else 0
+    const bob = balance("bob") else 0
+    console.print("alice has {alice}, bob has {bob}")
+end
+
+function main()
+    uses console
+    uses files under "examples/accounts/"
+    // Both accounts are opened together too.
+    atomically
+        try save("alice", amount: 100)
+        try save("bob", amount: 20)
+    end else
+        console.print("Cannot open the accounts: {error.why}")
+        return
+    end
+    show_all()
+
+    console.print("Moving 30 from alice to bob:")
+    transfer(30, giver: "alice", taker: "bob") else console.print("  refused: {error.why}")
+    show_all()
+
+    console.print("Moving 500 from alice to bob:")
+    transfer(500, giver: "alice", taker: "bob") else console.print("  refused: {error.why}")
+    show_all()
+
+    console.print("Moving 10 from alice to carol:")
+    transfer(10, giver: "alice", taker: "carol") else console.print("  refused: {error.why}")
+    show_all()
+end

@@ -1,0 +1,1706 @@
+=== running: a file outside looks as if it is not there
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function there(path: Text) returns Boolean
+ uses files under "reports/"
+ return files.exists(path)
+end
+function anywhere(path: Text) returns Boolean
+ uses files
+ return files.exists(path)
+end
+function main()
+ uses console
+ uses files
+ console.print("{there("reports/a.txt")} {there("secret.txt")} {there("reports/way_out/secret.txt")} {anywhere("secret.txt")}")
+end
+--- check
+=== running: a file outside looks as if it is not there (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function there(path: Text) returns Boolean
+ uses files under "reports/"
+ return files.exists(path)
+end
+function anywhere(path: Text) returns Boolean
+ uses files
+ return files.exists(path)
+end
+function main()
+ uses console
+ uses files
+ console.print("{there("reports/a.txt")} {there("secret.txt")} {there("reports/way_out/secret.txt")} {anywhere("secret.txt")}")
+end
+--- folder config
+--- bytes config/app.txt
+73657474696e6773
+--- folder reports
+--- bytes reports/a.txt
+7265706f7274
+--- link reports/loop loop
+--- link reports/way_out ..
+--- bytes secret.txt
+736563726574
+--- run
+--- prints
+true false false true
+=== running: a scope goes with a call
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function anywhere(path: Text) returns Text
+ uses files
+ return files.read(path) else error.message.copy()
+end
+function reports(path: Text) returns Text
+ uses files under "reports/"
+ return anywhere(path)
+end
+function main()
+ uses console
+ uses files
+ console.print(reports("reports/a.txt"))
+ console.print(reports("secret.txt"))
+ console.print(reports("reports/way_out/secret.txt"))
+ console.print(anywhere("secret.txt"))
+end
+--- check
+=== running: a scope goes with a call (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function anywhere(path: Text) returns Text
+ uses files
+ return files.read(path) else error.message.copy()
+end
+function reports(path: Text) returns Text
+ uses files under "reports/"
+ return anywhere(path)
+end
+function main()
+ uses console
+ uses files
+ console.print(reports("reports/a.txt"))
+ console.print(reports("secret.txt"))
+ console.print(reports("reports/way_out/secret.txt"))
+ console.print(anywhere("secret.txt"))
+end
+--- folder config
+--- bytes config/app.txt
+73657474696e6773
+--- folder reports
+--- bytes reports/a.txt
+7265706f7274
+--- link reports/loop loop
+--- link reports/way_out ..
+--- bytes secret.txt
+736563726574
+--- run
+--- prints
+report
+Cannot read secret.txt: it is outside `files under "reports/"`, which is all that `reports` and the functions it calls may use
+Cannot read reports/way_out/secret.txt: it is outside `files under "reports/"`, which is all that `reports` and the functions it calls may use
+secret
+=== running: a scope goes with a task
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function anywhere(path: Text) returns Text
+ uses files
+ return files.read(path) else error.message.copy()
+end
+function reports() returns List<Text>
+ uses files under "reports/"
+ var found: List<Text> = []
+ together
+  start anywhere("reports/a.txt")
+  start anywhere("secret.txt")
+ end into found
+ return found
+end
+function main()
+ uses console
+ uses files
+ const found = reports()
+ console.print(found[0])
+ console.print("{found[1].starts_with("Cannot read secret.txt")}")
+ console.print(anywhere("secret.txt"))
+end
+--- check
+=== running: a scope goes with a task (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function anywhere(path: Text) returns Text
+ uses files
+ return files.read(path) else error.message.copy()
+end
+function reports() returns List<Text>
+ uses files under "reports/"
+ var found: List<Text> = []
+ together
+  start anywhere("reports/a.txt")
+  start anywhere("secret.txt")
+ end into found
+ return found
+end
+function main()
+ uses console
+ uses files
+ const found = reports()
+ console.print(found[0])
+ console.print("{found[1].starts_with("Cannot read secret.txt")}")
+ console.print(anywhere("secret.txt"))
+end
+--- folder config
+--- bytes config/app.txt
+73657474696e6773
+--- folder reports
+--- bytes reports/a.txt
+7265706f7274
+--- link reports/loop loop
+--- link reports/way_out ..
+--- bytes secret.txt
+736563726574
+--- run
+--- prints
+report
+true
+secret
+=== running: an anonymous function is held to the scope around it
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function which(paths: List<Text>) returns List<Text>
+ uses files under "reports/"
+ return paths.filter(function(path)
+  return files.exists(path)
+ end)
+end
+function main()
+ uses console
+ uses files
+ console.print("{which(["reports/a.txt", "secret.txt"])}")
+end
+--- check
+=== running: an anonymous function is held to the scope around it (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function which(paths: List<Text>) returns List<Text>
+ uses files under "reports/"
+ return paths.filter(function(path)
+  return files.exists(path)
+ end)
+end
+function main()
+ uses console
+ uses files
+ console.print("{which(["reports/a.txt", "secret.txt"])}")
+end
+--- folder config
+--- bytes config/app.txt
+73657474696e6773
+--- folder reports
+--- bytes reports/a.txt
+7265706f7274
+--- link reports/loop loop
+--- link reports/way_out ..
+--- bytes secret.txt
+736563726574
+--- run
+--- prints
+["reports/a.txt"]
+=== running: environment variables outside the scope look unset
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function settings() returns Text
+ uses environment only "PRIMER_TEST_SHOWN"
+ const shown = environment.variable("PRIMER_TEST_SHOWN") else "not set"
+ const hidden = environment.variable("PRIMER_TEST_HIDDEN") else "not allowed"
+ return "{shown}, {hidden}"
+end
+function main()
+ uses console
+ uses environment only "PRIMER_TEST_SHOWN"
+ console.print(settings())
+end
+--- check
+=== running: environment variables outside the scope look unset (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function settings() returns Text
+ uses environment only "PRIMER_TEST_SHOWN"
+ const shown = environment.variable("PRIMER_TEST_SHOWN") else "not set"
+ const hidden = environment.variable("PRIMER_TEST_HIDDEN") else "not allowed"
+ return "{shown}, {hidden}"
+end
+function main()
+ uses console
+ uses environment only "PRIMER_TEST_SHOWN"
+ console.print(settings())
+end
+--- folder config
+--- bytes config/app.txt
+73657474696e6773
+--- folder reports
+--- bytes reports/a.txt
+7265706f7274
+--- link reports/loop loop
+--- link reports/way_out ..
+--- bytes secret.txt
+736563726574
+--- run
+--- set
+PRIMER_TEST_HIDDEN=no
+PRIMER_TEST_SHOWN=yes
+--- prints
+yes, not allowed
+=== running: every scope on the way holds
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function wide(path: Text) returns Text
+ uses files under "./"
+ return files.read(path) else error.message.copy()
+end
+function between(path: Text) returns Text
+ uses files
+ return wide(path)
+end
+function narrow(path: Text) returns Text
+ uses files under "reports/"
+ return between(path)
+end
+function main()
+ uses console
+ uses files
+ console.print(narrow("reports/a.txt"))
+ console.print(narrow("secret.txt"))
+ console.print(between("secret.txt"))
+end
+--- check
+=== running: every scope on the way holds (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function wide(path: Text) returns Text
+ uses files under "./"
+ return files.read(path) else error.message.copy()
+end
+function between(path: Text) returns Text
+ uses files
+ return wide(path)
+end
+function narrow(path: Text) returns Text
+ uses files under "reports/"
+ return between(path)
+end
+function main()
+ uses console
+ uses files
+ console.print(narrow("reports/a.txt"))
+ console.print(narrow("secret.txt"))
+ console.print(between("secret.txt"))
+end
+--- folder config
+--- bytes config/app.txt
+73657474696e6773
+--- folder reports
+--- bytes reports/a.txt
+7265706f7274
+--- link reports/loop loop
+--- link reports/way_out ..
+--- bytes secret.txt
+736563726574
+--- run
+--- prints
+report
+Cannot read secret.txt: it is outside `files under "reports/"`, which is all that `narrow` and the functions it calls may use
+secret
+=== running: reading
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function read(path: Text) returns Text
+ uses files under "reports/"
+ return files.read(path) else error.message.copy()
+end
+function main()
+ uses console
+ uses files
+ console.print(read("reports/a.txt"))
+ console.print(read("secret.txt"))
+ console.print(read("reports/../secret.txt"))
+ console.print(read("reports/way_out/secret.txt"))
+end
+--- check
+=== running: reading (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function read(path: Text) returns Text
+ uses files under "reports/"
+ return files.read(path) else error.message.copy()
+end
+function main()
+ uses console
+ uses files
+ console.print(read("reports/a.txt"))
+ console.print(read("secret.txt"))
+ console.print(read("reports/../secret.txt"))
+ console.print(read("reports/way_out/secret.txt"))
+end
+--- folder config
+--- bytes config/app.txt
+73657474696e6773
+--- folder reports
+--- bytes reports/a.txt
+7265706f7274
+--- link reports/loop loop
+--- link reports/way_out ..
+--- bytes secret.txt
+736563726574
+--- run
+--- prints
+report
+Cannot read secret.txt: it is outside `files under "reports/"`, which is all this function may use
+Cannot read reports/../secret.txt: it is outside `files under "reports/"`, which is all this function may use
+Cannot read reports/way_out/secret.txt: it is outside `files under "reports/"`, which is all this function may use
+=== running: several folders
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function read(path: Text) returns Text
+ uses files under "reports/", "config/"
+ return files.read(path) else "refused"
+end
+function main()
+ uses console
+ uses files
+ console.print("{read("reports/a.txt")} {read("config/app.txt")} {read("secret.txt")}")
+end
+--- check
+=== running: several folders (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function read(path: Text) returns Text
+ uses files under "reports/", "config/"
+ return files.read(path) else "refused"
+end
+function main()
+ uses console
+ uses files
+ console.print("{read("reports/a.txt")} {read("config/app.txt")} {read("secret.txt")}")
+end
+--- folder config
+--- bytes config/app.txt
+73657474696e6773
+--- folder reports
+--- bytes reports/a.txt
+7265706f7274
+--- link reports/loop loop
+--- link reports/way_out ..
+--- bytes secret.txt
+736563726574
+--- run
+--- prints
+report settings refused
+=== running: tasks are held to their scopes
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function read(path: Text) returns Text
+ uses files under "reports/"
+ return files.read(path) else error.message.copy()
+end
+function main()
+ uses console
+ uses files
+ var found: List<Text> = []
+ together
+  start read("reports/a.txt")
+  start read("config/app.txt")
+ end into found
+ console.print(found[0])
+ console.print("{found[1].starts_with("Cannot read config/app.txt")}")
+end
+--- check
+=== running: tasks are held to their scopes (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function read(path: Text) returns Text
+ uses files under "reports/"
+ return files.read(path) else error.message.copy()
+end
+function main()
+ uses console
+ uses files
+ var found: List<Text> = []
+ together
+  start read("reports/a.txt")
+  start read("config/app.txt")
+ end into found
+ console.print(found[0])
+ console.print("{found[1].starts_with("Cannot read config/app.txt")}")
+end
+--- folder config
+--- bytes config/app.txt
+73657474696e6773
+--- folder reports
+--- bytes reports/a.txt
+7265706f7274
+--- link reports/loop loop
+--- link reports/way_out ..
+--- bytes secret.txt
+736563726574
+--- run
+--- prints
+report
+true
+=== running: the scope is that of the function the call is written in
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function narrow(path: Text) returns Boolean
+ uses files under "reports/"
+ return files.exists(path)
+end
+function wide(path: Text) returns Boolean
+ uses files under "./"
+ return files.exists(path)
+end
+function both(path: Text) returns Text
+ uses files under "./"
+ return "{narrow(path)} {wide(path)}"
+end
+function main()
+ uses console
+ uses files
+ console.print(both("secret.txt"))
+end
+--- check
+=== running: the scope is that of the function the call is written in (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function narrow(path: Text) returns Boolean
+ uses files under "reports/"
+ return files.exists(path)
+end
+function wide(path: Text) returns Boolean
+ uses files under "./"
+ return files.exists(path)
+end
+function both(path: Text) returns Text
+ uses files under "./"
+ return "{narrow(path)} {wide(path)}"
+end
+function main()
+ uses console
+ uses files
+ console.print(both("secret.txt"))
+end
+--- folder config
+--- bytes config/app.txt
+73657474696e6773
+--- folder reports
+--- bytes reports/a.txt
+7265706f7274
+--- link reports/loop loop
+--- link reports/way_out ..
+--- bytes secret.txt
+736563726574
+--- run
+--- prints
+false true
+=== running: writing
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function write(path: Text) returns Text
+ uses files under "reports/"
+ files.write(path, contents: "new") else return error.message.copy()
+ return "written"
+end
+function main()
+ uses console
+ uses files
+ console.print(write("reports/b.txt"))
+ console.print(write("secret.txt"))
+ console.print(write("reports/way_out/secret.txt"))
+end
+--- check
+=== running: writing (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function write(path: Text) returns Text
+ uses files under "reports/"
+ files.write(path, contents: "new") else return error.message.copy()
+ return "written"
+end
+function main()
+ uses console
+ uses files
+ console.print(write("reports/b.txt"))
+ console.print(write("secret.txt"))
+ console.print(write("reports/way_out/secret.txt"))
+end
+--- folder config
+--- bytes config/app.txt
+73657474696e6773
+--- folder reports
+--- bytes reports/a.txt
+7265706f7274
+--- link reports/loop loop
+--- link reports/way_out ..
+--- bytes secret.txt
+736563726574
+--- run
+--- prints
+written
+Cannot write secret.txt: it is outside `files under "reports/"`, which is all this function may use
+Cannot write reports/way_out/secret.txt: it is outside `files under "reports/"`, which is all this function may use
+--- leaves-bytes reports/b.txt
+6e6577
+=== scope rule: a call may not touch more
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files under "reports/"
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ uses files under "reports/2026/"
+ return inner(path)
+end
+--- check
+--- problems
+main.primer:11:9 Function `inner` uses `files under "reports/"`, but function `outer` may only use `files under "reports/2026/"`.
+=== scope rule: a call may not touch more (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files under "config/"
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ uses files under "reports/"
+ return inner(path)
+end
+--- check
+--- problems
+main.primer:11:9 Function `inner` uses `files under "config/"`, but function `outer` may only use `files under "reports/"`.
+=== scope rule: a call may not touch more (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files under "reports2/"
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ uses files under "reports/"
+ return inner(path)
+end
+--- check
+--- problems
+main.primer:11:9 Function `inner` uses `files under "reports2/"`, but function `outer` may only use `files under "reports/"`.
+=== scope rule: a call may not touch more (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files under "/reports/"
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ uses files under "reports/"
+ return inner(path)
+end
+--- check
+--- problems
+main.primer:11:9 Function `inner` uses `files under "/reports/"`, but function `outer` may only use `files under "reports/"`.
+=== scope rule: a call may touch less
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files under "reports/2026/"
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ uses files under "reports/"
+ return inner(path)
+end
+--- check
+=== scope rule: a call may touch less (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files under "reports/"
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ uses files under "./reports"
+ return inner(path)
+end
+--- check
+=== scope rule: a call may touch less (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files under "reports/"
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ uses files under "./"
+ return inner(path)
+end
+--- check
+=== scope rule: a call through an interface is checked too
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+interface Store
+ function has(self, path: Text) returns Boolean
+  uses files under "a/"
+end
+function ask<T>(store: T, path: Text) returns Boolean
+ where T is Store
+ uses files under "./"
+ return store.has(path)
+end
+--- check
+=== scope rule: a call through an interface is checked too (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+interface Store
+ function has(self, path: Text) returns Boolean
+  uses files under "a/"
+end
+function ask<T>(store: T, path: Text) returns Boolean
+ where T is Store
+ uses files under "b/"
+ return store.has(path)
+end
+--- check
+--- problems
+main.primer:12:15 Function `has` uses `files under "a/"`, but function `ask` may only use `files under "b/"`.
+=== scope rule: a function with no scope may be called
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ uses files under "reports/"
+ return inner(path)
+end
+--- check
+=== scope rule: a function with no scope may be called (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ uses files under "reports/", "config/"
+ return inner(path)
+end
+--- check
+=== scope rule: a function with no scope may be called (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+interface Store
+ function has(self, path: Text) returns Boolean
+  uses files
+end
+function ask<T>(store: T, path: Text) returns Boolean
+ where T is Store
+ uses files under "reports/"
+ return store.has(path)
+end
+function ask_any(store: Store, path: Text) returns Boolean
+ uses files under "reports/"
+ return store.has(path)
+end
+--- check
+=== scope rule: a function with no scope may be called (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files
+ return files.exists(path)
+end
+record Oops
+ why: Text
+end
+function outer(path: Text)
+ uses files under "reports/"
+ var found: List<Boolean> = []
+ together
+  start inner(path)
+ end into found
+end
+--- check
+=== scope rule: an anonymous function has the scope around it
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files under "reports/"
+ return files.exists(path)
+end
+function outer(paths: List<Text>) returns List<Text>
+ uses files under "reports/"
+ return paths.filter(function(path)
+  return inner(path)
+ end)
+end
+--- check
+=== scope rule: an anonymous function has the scope around it (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files
+ return files.exists(path)
+end
+function outer(paths: List<Text>) returns List<Text>
+ uses files under "reports/"
+ return paths.filter(function(path)
+  return inner(path)
+ end)
+end
+--- check
+=== scope rule: an anonymous function has the scope around it (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files under "config/"
+ return files.exists(path)
+end
+function outer(paths: List<Text>) returns List<Text>
+ uses files under "reports/"
+ return paths.filter(function(path)
+  return inner(path)
+ end)
+end
+--- check
+--- problems
+main.primer:12:10 Function `inner` uses `files under "config/"`, but function `outer` may only use `files under "reports/"`.
+=== scope rule: an entry nothing needs
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files under "a/"
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ uses files under "a/", "b/"
+ return inner(path)
+end
+--- check
+--- problems
+main.primer:10:25 Function `outer` declares `files under "b/"` but never needs it.
+=== scope rule: an entry nothing needs (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files under "a/", "b/"
+ return files.exists(path)
+end
+--- check
+=== scope rule: an implementation stays inside its interface
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+interface Store
+ function has(self, path: Text) returns Boolean
+  uses files under "a/"
+end
+record Disk implements Store
+ n: Integer
+end
+function has(self: Disk, path: Text) returns Boolean
+ uses files under "a/"
+ return files.exists(path)
+end
+--- check
+=== scope rule: an implementation stays inside its interface (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+interface Store
+ function has(self, path: Text) returns Boolean
+  uses files under "a/"
+end
+record Disk implements Store
+ n: Integer
+end
+function has(self: Disk, path: Text) returns Boolean
+ uses files under "a/b/"
+ return files.exists(path)
+end
+--- check
+=== scope rule: an implementation stays inside its interface (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+interface Store
+ function has(self, path: Text) returns Boolean
+  uses files under "a/"
+end
+record Disk implements Store
+ n: Integer
+end
+function has(self: Disk, path: Text) returns Boolean
+ uses files under "a/b/", "c/"
+ return files.exists(path)
+end
+--- check
+--- problems
+main.primer:12:10 Function `has` uses `files under "c/"`, but interface `Store` only lets it use `files under "a/"`.
+=== scope rule: an implementation stays inside its interface (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+interface Store
+ function has(self, path: Text) returns Boolean
+  uses files under "a/"
+end
+record Disk implements Store
+ n: Integer
+end
+function has(self: Disk, path: Text) returns Boolean
+ uses files
+ return files.exists(path)
+end
+--- check
+--- problems
+main.primer:12:10 Function `has` uses `files` with no scope, but interface `Store` only lets it use `files under "a/"`.
+=== scope rule: anything may be called with no scope
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files under "reports/"
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ uses files
+ return inner(path)
+end
+--- check
+=== scope rule: environment scopes are names
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function home() returns Text?
+ uses environment only "HOME"
+ return environment.variable("HOME")
+end
+function f() returns Text?
+ uses environment only "HOME", "USER"
+ const user = environment.variable("USER")
+ return home()
+end
+--- check
+=== scope rule: environment scopes are names (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function home() returns Text?
+ uses environment only "HOME"
+ return environment.variable("HOME")
+end
+function f() returns Text?
+ uses environment only "USER"
+ return home()
+end
+--- check
+--- problems
+main.primer:11:9 Function `home` uses `environment only "HOME"`, but function `f` may only use `environment only "USER"`.
+=== scope rule: every entry of the call must fit
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files under "a/x/", "b/"
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ uses files under "a/", "b/"
+ return inner(path)
+end
+--- check
+=== scope rule: every entry of the call must fit (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files under "a/", "c/"
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ uses files under "a/", "b/x"
+ return inner(path)
+end
+--- check
+--- problems
+main.primer:11:9 Function `inner` uses `files under "c/"`, but function `outer` may only use `files under "a/", "b/x/"`.
+=== scope rule: the effect itself is still needed
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function inner(path: Text) returns Boolean
+ uses files
+ return files.exists(path)
+end
+function outer(path: Text) returns Boolean
+ return inner(path)
+end
+--- check
+--- problems
+main.primer:10:9 Function `inner` uses `files`, but function `outer` does not declare it. Add `uses files` under its signature.
+=== scope rule: the effect itself is still needed (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function home() returns Text?
+ uses environment
+ return environment.variable("HOME")
+end
+function f() returns Text?
+ uses environment only "USER"
+ return home()
+end
+--- check
+=== scope syntax: a scope is plain text
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files under reports
+ return files.exists(path)
+end
+--- check
+--- problems
+main.primer:6:19 `under` is followed by what `files` may touch, written as text: `uses files under "..."`.
+=== scope syntax: a scope is plain text (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files under "{path}/"
+ return files.exists(path)
+end
+--- check
+--- problems
+main.primer:6:19 A scope is plain text with no `{...}` in it, so that it can be checked before the program runs.
+=== scope syntax: a scoped effect has a line of its own
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files under "a/", console
+ return files.exists(path)
+end
+--- check
+--- problems
+main.primer:6:25 An effect with a scope has a `uses` line of its own. Start a new line: `uses console`.
+=== scope syntax: a scoped effect has a line of its own (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses console, files under "a/"
+ return files.exists(path)
+end
+--- check
+--- problems
+main.primer:6:22 An effect with a scope has a `uses` line of its own. Start a new line: `uses files under ...`.
+=== scope syntax: a scoped effect has a line of its own (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses console
+ uses files under "a/"
+ console.print(path)
+ return files.exists(path)
+end
+--- check
+=== scope syntax: an effect is named once
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files
+ uses files under "a/"
+ return files.exists(path)
+end
+--- check
+--- problems
+main.primer:7:7 `files` is listed twice.
+=== scope syntax: bad entries
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files under ""
+ return files.exists(path)
+end
+--- check
+--- problems
+main.primer:6:19 A folder cannot be empty. The folder the program runs in is written "./".
+=== scope syntax: bad entries (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f() returns Text?
+ uses environment only "MY HOME"
+ return environment.variable("HOME")
+end
+--- check
+--- problems
+main.primer:6:24 A variable's name cannot be empty or have spaces in it.
+=== scope syntax: each effect has its own word
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files under "reports/"
+ return files.exists(path)
+end
+--- check
+=== scope syntax: each effect has its own word (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f() returns Text?
+ uses environment only "HOME"
+ return environment.variable("HOME")
+end
+--- check
+=== scope syntax: each effect has its own word (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files to "reports/"
+ return files.exists(path)
+end
+--- check
+--- problems
+main.primer:6:7 The scope of `files` is written with `under`, as in `uses files under "reports/"`.
+=== scope syntax: each effect has its own word (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f() returns Text?
+ uses environment under "HOME"
+ return environment.variable("HOME")
+end
+--- check
+--- problems
+main.primer:6:7 The scope of `environment` is written with `only`, as in `uses environment only "HOME"`.
+=== scope syntax: entries are not repeated
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files under "a/", "./a"
+ return files.exists(path)
+end
+--- check
+--- problems
+main.primer:6:25 "a/" is listed twice.
+=== scope syntax: entries are not repeated (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files under "a/", "a/b/"
+ return files.exists(path)
+end
+--- check
+--- problems
+main.primer:6:25 "a/b/" is already covered by "a/", so it does not need to be listed.
+=== scope syntax: entries are not repeated (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files under "a/b/", "a/"
+ return files.exists(path)
+end
+--- check
+--- problems
+main.primer:6:27 "a/b/" is already covered by "a/", so it does not need to be listed.
+=== scope syntax: entries are not repeated (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files under "a/", "ab/"
+ return files.exists(path)
+end
+--- check
+=== scope syntax: interfaces take scopes
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+interface Store
+ function has(self, path: Text) returns Boolean
+  uses files under "a/"
+end
+--- check
+=== scope syntax: some effects take no scope
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f()
+ uses console under "screen"
+ console.print("x")
+end
+--- check
+--- problems
+main.primer:6:7 `console` takes no scope. The effects that do are `environment`, `files`, `foreign`, `network`, `process`.
+=== scope syntax: a folder inside the program is not pointed out
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files under "./"
+ return files.exists(path)
+end
+--- check
+=== scope syntax: folders outside the program are pointed out
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files under "../shared/", "/etc/"
+ return files.exists(path)
+end
+--- check
+--- warnings
+main.primer:6:19 Function `f` may use files outside the folder the program runs in: "../shared/".
+main.primer:6:33 Function `f` may use files outside the folder the program runs in: "/etc/".
+=== scope syntax: a folder that leads outside the program is pointed out
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+function f(path: Text) returns Boolean
+ uses files under "reports/../../x"
+ return files.exists(path)
+end
+--- check
+--- warnings
+main.primer:6:19 Function `f` may use files outside the folder the program runs in: "../x/".
+=== scope helper: folders are kept in one form
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+// Each pair of functions has the same folder written in two ways: either may call the other.
+function inner0(path: Text) returns Boolean
+ uses files under "reports/"
+ return files.exists(path)
+end
+function outer0(path: Text) returns Boolean
+ uses files under "./reports"
+ return inner0(path)
+end
+function other0(path: Text) returns Boolean
+ uses files under "./reports"
+ return files.exists(path)
+end
+function back0(path: Text) returns Boolean
+ uses files under "reports/"
+ return other0(path)
+end
+function inner1(path: Text) returns Boolean
+ uses files under "reports//2026/./"
+ return files.exists(path)
+end
+function outer1(path: Text) returns Boolean
+ uses files under "reports/2026"
+ return inner1(path)
+end
+function other1(path: Text) returns Boolean
+ uses files under "reports/2026"
+ return files.exists(path)
+end
+function back1(path: Text) returns Boolean
+ uses files under "reports//2026/./"
+ return other1(path)
+end
+function inner2(path: Text) returns Boolean
+ uses files under "reports/../config/"
+ return files.exists(path)
+end
+function outer2(path: Text) returns Boolean
+ uses files under "config"
+ return inner2(path)
+end
+function other2(path: Text) returns Boolean
+ uses files under "config"
+ return files.exists(path)
+end
+function back2(path: Text) returns Boolean
+ uses files under "reports/../config/"
+ return other2(path)
+end
+function inner3(path: Text) returns Boolean
+ uses files under "./"
+ return files.exists(path)
+end
+function outer3(path: Text) returns Boolean
+ uses files under "."
+ return inner3(path)
+end
+function other3(path: Text) returns Boolean
+ uses files under "."
+ return files.exists(path)
+end
+function back3(path: Text) returns Boolean
+ uses files under "./"
+ return other3(path)
+end
+function inner4(path: Text) returns Boolean
+ uses files under "../up"
+ return files.exists(path)
+end
+function outer4(path: Text) returns Boolean
+ uses files under "a/../../up"
+ return inner4(path)
+end
+function other4(path: Text) returns Boolean
+ uses files under "a/../../up"
+ return files.exists(path)
+end
+function back4(path: Text) returns Boolean
+ uses files under "../up"
+ return other4(path)
+end
+function inner5(path: Text) returns Boolean
+ uses files under "/etc/"
+ return files.exists(path)
+end
+function outer5(path: Text) returns Boolean
+ uses files under "/../etc"
+ return inner5(path)
+end
+function other5(path: Text) returns Boolean
+ uses files under "/../etc"
+ return files.exists(path)
+end
+function back5(path: Text) returns Boolean
+ uses files under "/etc/"
+ return other5(path)
+end
+function inner6(path: Text) returns Boolean
+ uses files under "/"
+ return files.exists(path)
+end
+function outer6(path: Text) returns Boolean
+ uses files under "/.."
+ return inner6(path)
+end
+function other6(path: Text) returns Boolean
+ uses files under "/.."
+ return files.exists(path)
+end
+function back6(path: Text) returns Boolean
+ uses files under "/"
+ return other6(path)
+end
+--- check
+--- warnings
+main.primer:71:19 Function `inner4` may use files outside the folder the program runs in: "../up/".
+main.primer:75:19 Function `outer4` may use files outside the folder the program runs in: "../up/".
+main.primer:79:19 Function `other4` may use files outside the folder the program runs in: "../up/".
+main.primer:83:19 Function `back4` may use files outside the folder the program runs in: "../up/".
+main.primer:87:19 Function `inner5` may use files outside the folder the program runs in: "/etc/".
+main.primer:91:19 Function `outer5` may use files outside the folder the program runs in: "/etc/".
+main.primer:95:19 Function `other5` may use files outside the folder the program runs in: "/etc/".
+main.primer:99:19 Function `back5` may use files outside the folder the program runs in: "/etc/".
+main.primer:103:19 Function `inner6` may use files outside the folder the program runs in: "/".
+main.primer:107:19 Function `outer6` may use files outside the folder the program runs in: "/".
+main.primer:111:19 Function `other6` may use files outside the folder the program runs in: "/".
+main.primer:115:19 Function `back6` may use files outside the folder the program runs in: "/".
+=== scope helper: what is not the name of a host
+--- file main.primer
+module test
+import primer.network
+function f0(port: Integer) returns Boolean
+ uses network to ""
+ const connection = network.connect("localhost", port: port) else return false
+ return true
+end
+function f1(port: Integer) returns Boolean
+ uses network to "https://example.com"
+ const connection = network.connect("localhost", port: port) else return false
+ return true
+end
+function f2(port: Integer) returns Boolean
+ uses network to "example.com:443"
+ const connection = network.connect("localhost", port: port) else return false
+ return true
+end
+function f3(port: Integer) returns Boolean
+ uses network to "example.com/path"
+ const connection = network.connect("localhost", port: port) else return false
+ return true
+end
+function f4(port: Integer) returns Boolean
+ uses network to "*"
+ const connection = network.connect("localhost", port: port) else return false
+ return true
+end
+function f5(port: Integer) returns Boolean
+ uses network to "a.*.com"
+ const connection = network.connect("localhost", port: port) else return false
+ return true
+end
+function f6(port: Integer) returns Boolean
+ uses network to ".com"
+ const connection = network.connect("localhost", port: port) else return false
+ return true
+end
+--- check
+--- problems
+main.primer:4:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
+main.primer:9:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
+main.primer:14:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
+main.primer:19:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
+main.primer:24:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
+main.primer:29:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
+main.primer:34:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
+=== scope helper: hosts that fit a scope and hosts that do not
+--- file main.primer
+module test
+import primer.network
+// A function with the scope after `to` calls one with the scope before it.
+function inner0(port: Integer) returns Boolean
+ uses network to "api.example.com"
+ const connection = network.connect("api.example.com", port: port) else return false
+ return true
+end
+function outer0(port: Integer) returns Boolean
+ uses network to "API.Example.com"
+ return inner0(port)
+end
+function inner1(port: Integer) returns Boolean
+ uses network to "api.example.com"
+ const connection = network.connect("api.example.com", port: port) else return false
+ return true
+end
+function outer1(port: Integer) returns Boolean
+ uses network to "*.example.com"
+ return inner1(port)
+end
+function inner2(port: Integer) returns Boolean
+ uses network to "*.eu.example.com"
+ const connection = network.connect("x.eu.example.com", port: port) else return false
+ return true
+end
+function outer2(port: Integer) returns Boolean
+ uses network to "*.example.com"
+ return inner2(port)
+end
+function inner3(port: Integer) returns Boolean
+ uses network to "example.com"
+ const connection = network.connect("example.com", port: port) else return false
+ return true
+end
+function outer3(port: Integer) returns Boolean
+ uses network to "*.example.com"
+ return inner3(port)
+end
+function inner4(port: Integer) returns Boolean
+ uses network to "badexample.com"
+ const connection = network.connect("badexample.com", port: port) else return false
+ return true
+end
+function outer4(port: Integer) returns Boolean
+ uses network to "*.example.com"
+ return inner4(port)
+end
+function inner5(port: Integer) returns Boolean
+ uses network to "*.example.com"
+ const connection = network.connect("x.example.com", port: port) else return false
+ return true
+end
+function outer5(port: Integer) returns Boolean
+ uses network to "api.example.com"
+ return inner5(port)
+end
+--- check
+--- problems
+main.primer:38:9 Function `inner3` uses `network to "example.com"`, but function `outer3` may only use `network to "*.example.com"`.
+main.primer:47:9 Function `inner4` uses `network to "badexample.com"`, but function `outer4` may only use `network to "*.example.com"`.
+main.primer:56:9 Function `inner5` uses `network to "*.example.com"`, but function `outer5` may only use `network to "api.example.com"`.
+=== path: inside and outside, by where a path really leads
+--- file reports/a.txt
+report
+--- file config/app.txt
+settings
+--- file secret.txt
+secret
+--- link reports/way_out ..
+--- link reports/loop loop
+--- file main.primer
+module test
+import primer.console
+import primer.files
+import primer.environment
+
+// Whether a path is inside what a function may use: it is tried, and what comes of it says so.
+function shown(path: Text, said: Text) returns Text
+    if said.contains("it is outside")
+        return "{path}: outside"
+    end
+    return "{path}: inside"
+end
+
+function under_reports(path: Text) returns Text
+    uses files under "reports/"
+    return shown(path, said: files.read(path) else error.message.copy())
+end
+
+function under_here(path: Text) returns Text
+    uses files under "./"
+    return shown(path, said: files.read(path) else error.message.copy())
+end
+
+function under_two(path: Text) returns Text
+    uses files under "reports/", "config/"
+    return shown(path, said: files.read(path) else error.message.copy())
+end
+
+function under_above(path: Text) returns Text
+    uses files under "../"
+    return shown(path, said: files.read(path) else error.message.copy())
+end
+
+function under_root(path: Text) returns Text
+    uses files under "/"
+    return shown(path, said: files.read(path) else error.message.copy())
+end
+
+function under_etc(path: Text) returns Text
+    uses files under "/etc/"
+    return shown(path, said: files.read(path) else error.message.copy())
+end
+
+function main()
+    uses console, environment, files
+    const here = environment.arguments()[0]
+    console.print("With `files under \"reports/\"`:")
+    for path in ["reports/a.txt", "reports", "reports/new.txt", "reports/new/x.txt", "./reports/../reports/a.txt", "{here}/reports/a.txt", "reports/way_out/reports/a.txt", "secret.txt", "reports/../secret.txt", "reports/way_out/secret.txt", "reports2/a.txt", "/etc/hostname", "reports/loop", ""]
+        console.print(under_reports(path).replace(here, with: "(here)"))
+    end
+    console.print("With others:")
+    console.print("./ {under_here("secret.txt")}")
+    console.print("./ {under_here("../x")}")
+    console.print("reports/, config/ {under_two("config/app.txt")}")
+    console.print("../ {under_above("../x")}")
+    console.print("/ {under_root("/etc/hostname")}")
+    console.print("/etc/ {under_etc("/etc/hostname")}")
+end
+--- run
+--- arguments
+$HERE
+--- prints
+With `files under "reports/"`:
+reports/a.txt: inside
+reports: inside
+reports/new.txt: inside
+reports/new/x.txt: inside
+./reports/../reports/a.txt: inside
+(here)/reports/a.txt: inside
+reports/way_out/reports/a.txt: inside
+secret.txt: outside
+reports/../secret.txt: outside
+reports/way_out/secret.txt: outside
+reports2/a.txt: outside
+/etc/hostname: outside
+reports/loop: outside
+: outside
+With others:
+./ secret.txt: inside
+./ ../x: outside
+reports/, config/ config/app.txt: inside
+../ ../x: inside
+/ /etc/hostname: inside
+/etc/ /etc/hostname: inside

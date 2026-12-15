@@ -1,0 +1,435 @@
+// Argon2id (RFC 9106): hashing a password so that guessing it costs memory as well as time, and the
+// BLAKE2b hash (RFC 7693) it is built on.
+//
+//     import primer.argon2
+//
+//     const tag = try argon2.argon2id(password, salt: salt, passes: 2, memory: 19456, lanes: 1, length: 32, secret: [], extra: [])
+//     const digest = try argon2.blake2b("abc".to_bytes(), length: 64)
+//
+// A program uses `crypto.hash_password` and `crypto.check_password`, which choose the salt and the
+// costs and write the result as text. `memory` is in KiB, which is also the number of 1 KiB blocks.
+//
+// Constant time (SECURITY.md): BLAKE2b and the mixing of blocks only add, multiply, shift and
+// xor. Argon2id picks the blocks it reads from values that do not depend on the password for the first
+// half of the first pass, and from the blocks themselves after that, by its design: the first half
+// keeps an attacker who can watch the memory from learning about the password, and the rest makes
+// guessing with less memory costly.
+module argon2
+
+public record Argon2Error
+    message: Text
+end
+
+// ----- BLAKE2b -----
+
+// UInt64s from their halves, the high half first.
+function joined(halves: List<UInt32>) returns List<UInt64>
+    var out: List<UInt64> = []
+    var index = 0
+    while index < halves.length()
+        out.add(halves[index].to_uint64().wrapping_shifted_left(32).bit_or(halves[index + 1].to_uint64()))
+        index = index + 2
+    end
+    return out
+end
+
+// The starting values of BLAKE2b, which are those of SHA-512.
+function starting_values() returns List<UInt64>
+    return joined([
+        0x6a09e667, 0xf3bcc908, 0xbb67ae85, 0x84caa73b, 0x3c6ef372, 0xfe94f82b, 0xa54ff53a, 0x5f1d36f1,
+        0x510e527f, 0xade682d1, 0x9b05688c, 0x2b3e6c1f, 0x1f83d9ab, 0xfb41bd6b, 0x5be0cd19, 0x137e2179
+    ])
+end
+
+// The order in which each round takes the sixteen words of a block.
+function schedule() returns List<Integer>
+    return [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        14, 10, 4, 8, 9, 15, 13, 6, 1, 12, 0, 2, 11, 7, 5, 3,
+        11, 8, 12, 0, 5, 2, 15, 13, 10, 14, 3, 6, 7, 1, 9, 4,
+        7, 9, 3, 1, 13, 12, 11, 14, 2, 6, 5, 10, 4, 0, 15, 8,
+        9, 0, 5, 7, 2, 4, 10, 15, 14, 1, 11, 12, 6, 8, 3, 13,
+        2, 12, 6, 10, 0, 11, 8, 3, 4, 13, 7, 5, 15, 14, 1, 9,
+        12, 5, 1, 15, 14, 13, 4, 10, 0, 7, 6, 3, 9, 2, 8, 11,
+        13, 11, 7, 14, 12, 1, 3, 9, 5, 0, 15, 4, 8, 6, 2, 10,
+        6, 15, 14, 9, 11, 3, 0, 8, 12, 2, 13, 7, 1, 4, 10, 5,
+        10, 2, 8, 4, 7, 6, 1, 5, 15, 11, 9, 14, 3, 12, 13, 0
+    ]
+end
+
+function rotated_right(value: UInt64, by: Integer) returns UInt64
+    return value.shifted_right(by).bit_or(value.wrapping_shifted_left(64 - by))
+end
+
+// Eight bytes of `data` from `position` as one number, the first byte lowest. Past the end counts as 0.
+function word_at(data: Bytes, position: Integer) returns UInt64
+    var word: UInt64 = 0
+    var index = 7
+    while index >= 0
+        var byte: Byte = 0
+        if position + index < data.length()
+            byte = data[position + index]
+        end
+        word = word.wrapping_shifted_left(8).bit_or(byte.to_uint64())
+        index = index - 1
+    end
+    return word
+end
+
+// The bytes of `word`, the lowest first.
+function add_word(change out: Bytes, word: UInt64)
+    for place in [0, 8, 16, 24, 32, 40, 48, 56]
+        out.add(word.shifted_right(place).wrapping_to_byte())
+    end
+end
+
+function quarter(change v: List<UInt64>, a: Integer, b: Integer, c: Integer, d: Integer, x: UInt64, y: UInt64)
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(x)
+    v[d] = rotated_right(v[d].bit_xor(v[a]), by: 32)
+    v[c] = v[c].wrapping_add(v[d])
+    v[b] = rotated_right(v[b].bit_xor(v[c]), by: 24)
+    v[a] = v[a].wrapping_add(v[b]).wrapping_add(y)
+    v[d] = rotated_right(v[d].bit_xor(v[a]), by: 16)
+    v[c] = v[c].wrapping_add(v[d])
+    v[b] = rotated_right(v[b].bit_xor(v[c]), by: 63)
+end
+
+// The compression function F of RFC 7693 on the block of `data` at `position`, with `count` bytes taken
+// so far, at most 2^63.
+function compress(change state: List<UInt64>, data: Bytes, position: Integer, count: Integer, last: Boolean)
+    var m: List<UInt64> = []
+    for index in range(0, to: 15)
+        m.add(word_at(data, position: position + index * 8))
+    end
+    var v = state.copy()
+    for value in starting_values()
+        v.add(value)
+    end
+    v[12] = v[12].bit_xor(count.to_uint64() else 0)
+    if last
+        v[14] = v[14].bit_not()
+    end
+    const order = schedule()
+    for round in range(0, to: 11)
+        const s = (round % 10) * 16
+        quarter(change v, a: 0, b: 4, c: 8, d: 12, x: m[order[s]], y: m[order[s + 1]])
+        quarter(change v, a: 1, b: 5, c: 9, d: 13, x: m[order[s + 2]], y: m[order[s + 3]])
+        quarter(change v, a: 2, b: 6, c: 10, d: 14, x: m[order[s + 4]], y: m[order[s + 5]])
+        quarter(change v, a: 3, b: 7, c: 11, d: 15, x: m[order[s + 6]], y: m[order[s + 7]])
+        quarter(change v, a: 0, b: 5, c: 10, d: 15, x: m[order[s + 8]], y: m[order[s + 9]])
+        quarter(change v, a: 1, b: 6, c: 11, d: 12, x: m[order[s + 10]], y: m[order[s + 11]])
+        quarter(change v, a: 2, b: 7, c: 8, d: 13, x: m[order[s + 12]], y: m[order[s + 13]])
+        quarter(change v, a: 3, b: 4, c: 9, d: 14, x: m[order[s + 14]], y: m[order[s + 15]])
+    end
+    for index in range(0, to: 7)
+        state[index] = state[index].bit_xor(v[index]).bit_xor(v[index + 8])
+    end
+end
+
+// The BLAKE2b hash of `data`, without a key: `length` bytes, from 1 to 64.
+public function blake2b(data: Bytes, length: Integer) returns Bytes fails Argon2Error
+    example (blake2b("abc".to_bytes(), length: 64) else []).slice(0, length: 4) == [0xba, 0x80, 0xa5, 0x3f]
+    example (blake2b([], length: 32) else []).slice(0, length: 4) == [0x0e, 0x57, 0x51, 0xc0]
+
+    if length < 1 or length > 64
+        fail Argon2Error(message: "A BLAKE2b hash is 1 to 64 bytes long, and {length} was asked for")
+    end
+    var state = starting_values()
+    state[0] = state[0].bit_xor(0x01010000).bit_xor(length.to_uint64() else 0)
+    var position = 0
+    while data.length() - position > 128
+        compress(change state, data: data, position: position, count: position + 128, last: false)
+        position = position + 128
+    end
+    compress(change state, data: data, position: position, count: data.length(), last: true)
+    var out: Bytes = []
+    for word in state
+        add_word(change out, word: word)
+    end
+    return out.slice(0, length: length)
+end
+
+// ----- Argon2 -----
+
+function add_32(change out: Bytes, value: Integer)
+    for place in [0, 8, 16, 24]
+        out.add(value.shifted_right(place).bit_and(0xFF).to_byte() else 0)
+    end
+end
+
+// H' of RFC 9106: a hash of any length, from BLAKE2b.
+public function long_hash(data: Bytes, length: Integer) returns Bytes
+    var input: Bytes = []
+    add_32(change input, value: length)
+    input.add_all(data)
+    if length <= 64
+        return blake2b(input, length: length) else []
+    end
+    const count = (length + 31).divided_by(32) - 2
+    var v = blake2b(input, length: 64) else []
+    var out = v.slice(0, length: 32)
+    for index in range(2, to: count)
+        v = blake2b(v, length: 64) else []
+        out.add_all(v.slice(0, length: 32))
+    end
+    out.add_all(blake2b(v, length: length - 32 * count) else [])
+    return out
+end
+
+// a + b + 2 * (low 32 bits of a) * (low 32 bits of b), dropping what does not fit: the BlaMka mixing.
+function mixed(a: UInt64, b: UInt64) returns UInt64
+    const low: UInt64 = 0xFFFFFFFF
+    const product = a.bit_and(low).wrapping_multiply(b.bit_and(low))
+    return a.wrapping_add(b).wrapping_add(product.wrapping_shifted_left(1))
+end
+
+// The function GB of RFC 9106 on four words of `z`.
+function gb(change z: List<UInt64>, a: Integer, b: Integer, c: Integer, d: Integer)
+    z[a] = mixed(z[a], b: z[b])
+    z[d] = rotated_right(z[d].bit_xor(z[a]), by: 32)
+    z[c] = mixed(z[c], b: z[d])
+    z[b] = rotated_right(z[b].bit_xor(z[c]), by: 24)
+    z[a] = mixed(z[a], b: z[b])
+    z[d] = rotated_right(z[d].bit_xor(z[a]), by: 16)
+    z[c] = mixed(z[c], b: z[d])
+    z[b] = rotated_right(z[b].bit_xor(z[c]), by: 63)
+end
+
+// The permutation P on the sixteen words of `z` at `places`.
+function permute(change z: List<UInt64>, places: List<Integer>)
+    gb(change z, a: places[0], b: places[4], c: places[8], d: places[12])
+    gb(change z, a: places[1], b: places[5], c: places[9], d: places[13])
+    gb(change z, a: places[2], b: places[6], c: places[10], d: places[14])
+    gb(change z, a: places[3], b: places[7], c: places[11], d: places[15])
+    gb(change z, a: places[0], b: places[5], c: places[10], d: places[15])
+    gb(change z, a: places[1], b: places[6], c: places[11], d: places[12])
+    gb(change z, a: places[2], b: places[7], c: places[8], d: places[13])
+    gb(change z, a: places[3], b: places[4], c: places[9], d: places[14])
+end
+
+// Where P is applied: the eight rows of a block, then its eight columns of pairs of words.
+function permutation_places() returns List<List<Integer>>
+    var all: List<List<Integer>> = []
+    for row in range(0, to: 7)
+        var places: List<Integer> = []
+        for index in range(0, to: 15)
+            places.add(row * 16 + index)
+        end
+        all.add(move places)
+    end
+    for column in range(0, to: 7)
+        var places: List<Integer> = []
+        for row in range(0, to: 7)
+            places.add(column * 2 + row * 16)
+            places.add(column * 2 + row * 16 + 1)
+        end
+        all.add(move places)
+    end
+    return all
+end
+
+function zero_block() returns List<UInt64>
+    var block: List<UInt64> = []
+    for index in range(0, to: 127)
+        block.add(0)
+    end
+    return block
+end
+
+// `z` becomes P(R) xor R, where `r` holds R.
+function mix(change z: List<UInt64>, r: List<UInt64>, places: List<List<Integer>>)
+    for index in range(0, to: 127)
+        z[index] = r[index]
+    end
+    for each in places
+        permute(change z, places: each)
+    end
+    for index in range(0, to: 127)
+        z[index] = z[index].bit_xor(r[index])
+    end
+end
+
+// The block at `into` of `memory` becomes G(block `previous`, block `reference`), xor what it held
+// when `keep` is true (every pass after the first, as version 0x13 says). `r` and `z` are room for
+// the work.
+function fill(change memory: List<UInt64>, previous: Integer, reference: Integer, into: Integer, keep: Boolean, change r: List<UInt64>, change z: List<UInt64>, places: List<List<Integer>>)
+    const p = previous * 128
+    const q = reference * 128
+    for index in range(0, to: 127)
+        r[index] = memory[p + index].bit_xor(memory[q + index])
+    end
+    mix(change z, r: r, places: places)
+    const t = into * 128
+    if keep
+        for index in range(0, to: 127)
+            memory[t + index] = memory[t + index].bit_xor(z[index])
+        end
+    else
+        for index in range(0, to: 127)
+            memory[t + index] = z[index]
+        end
+    end
+end
+
+// The next block of addresses for the first half of the first pass: G(0, G(0, input)), after the
+// counter in word 6 of `input` is raised.
+function next_addresses(change input: List<UInt64>, change addresses: List<UInt64>, change r: List<UInt64>, places: List<List<Integer>>)
+    input[6] = input[6].wrapping_add(1)
+    mix(change r, r: input, places: places)
+    mix(change addresses, r: r, places: places)
+end
+
+// Which block of a lane is read: `area` blocks can be, from `start`, and `random` picks one of them,
+// more often the nearer ones.
+function picked(random: UInt64, area: Integer, start: Integer, lane_length: Integer) returns Integer
+    const low = random.bit_and(0xFFFFFFFF)
+    const x = low.wrapping_multiply(low).shifted_right(32)
+    const y = (area.to_uint64() else 0).wrapping_multiply(x).shifted_right(32)
+    const relative = area - 1 - (y.to_integer() else 0)
+    return (start + relative) % lane_length
+end
+
+// The Argon2id tag of `password`: `length` bytes, from 4 up. `salt` is at least 8 bytes, `passes` at
+// least 1, `lanes` from 1 to 16777215, and `memory` at least 8 KiB per lane. `secret` and `extra` are
+// the key K and the associated data X of RFC 9106, usually empty.
+public function argon2id(password: Bytes, salt: Bytes, passes: Integer, memory: Integer, lanes: Integer, length: Integer, secret: Bytes, extra: Bytes) returns Bytes fails Argon2Error
+    if length < 4
+        fail Argon2Error(message: "An Argon2 tag is at least 4 bytes, and {length} was asked for")
+    end
+    if salt.length() < 8
+        fail Argon2Error(message: "An Argon2 salt is at least 8 bytes, and this one is {salt.length()}")
+    end
+    if passes < 1
+        fail Argon2Error(message: "Argon2 makes at least one pass, and {passes} was asked for")
+    end
+    if lanes < 1 or lanes > 16777215
+        fail Argon2Error(message: "Argon2 has 1 to 16777215 lanes, and {lanes} was asked for")
+    end
+    if memory < 8 * lanes or memory > 4194304
+        fail Argon2Error(message: "Argon2 uses at least 8 KiB for each lane and here at most 4 GiB, and {memory} KiB was asked for with {lanes} lanes")
+    end
+
+    var start: Bytes = []
+    for value in [lanes, length, memory, passes, 0x13, 2, password.length()]
+        add_32(change start, value: value)
+    end
+    start.add_all(password)
+    add_32(change start, value: salt.length())
+    start.add_all(salt)
+    add_32(change start, value: secret.length())
+    start.add_all(secret)
+    add_32(change start, value: extra.length())
+    start.add_all(extra)
+    const h0 = blake2b(start, length: 64) else []
+
+    const blocks = 4 * lanes * memory.divided_by(4 * lanes)
+    const lane_length = blocks.divided_by(lanes)
+    const segment_length = lane_length.divided_by(4)
+    var all: List<UInt64> = []
+    for lane in range(0, to: lanes - 1)
+        for column in range(0, to: lane_length - 1)
+            if column < 2
+                var input = h0.copy()
+                add_32(change input, value: column)
+                add_32(change input, value: lane)
+                const first = long_hash(input, length: 1024)
+                for index in range(0, to: 127)
+                    all.add(word_at(first, position: index * 8))
+                end
+            else
+                for index in range(0, to: 127)
+                    all.add(0)
+                end
+            end
+        end
+    end
+
+    const places = permutation_places()
+    var r = zero_block()
+    var z = zero_block()
+    var input = zero_block()
+    var addresses = zero_block()
+    // A counter, and no list of the passes: there may be very many of them.
+    var pass = 0
+    while pass < passes
+        for slice in range(0, to: 3)
+            for lane in range(0, to: lanes - 1)
+                const independent = pass == 0 and slice < 2
+                var first = 0
+                if pass == 0 and slice == 0
+                    first = 2
+                end
+                if independent
+                    const settings = [pass, lane, slice, blocks, passes, 2]
+                    for index in range(0, to: 127)
+                        input[index] = 0
+                    end
+                    for index in range(0, to: 5)
+                        input[index] = settings[index].to_uint64() else 0
+                    end
+                    if first == 2
+                        next_addresses(change input, addresses: change addresses, r: change r, places: places)
+                    end
+                end
+                var index = first
+                while index < segment_length
+                    const column = slice * segment_length + index
+                    const here = lane * lane_length + column
+                    var previous = here - 1
+                    if column == 0
+                        previous = here + lane_length - 1
+                    end
+                    var random: UInt64 = 0
+                    if independent
+                        if index % 128 == 0
+                            next_addresses(change input, addresses: change addresses, r: change r, places: places)
+                        end
+                        random = addresses[index % 128]
+                    else
+                        random = all[previous * 128]
+                    end
+                    var other = lane
+                    if pass > 0 or slice > 0
+                        other = (random.shifted_right(32) % (lanes.to_uint64() else 1)).to_integer() else 0
+                    end
+                    var area = 0
+                    var behind = 0
+                    if index == 0
+                        behind = 1
+                    end
+                    if pass == 0
+                        if slice == 0
+                            area = index - 1
+                        else if other == lane
+                            area = slice * segment_length + index - 1
+                        else
+                            area = slice * segment_length - behind
+                        end
+                    else if other == lane
+                        area = lane_length - segment_length + index - 1
+                    else
+                        area = lane_length - segment_length - behind
+                    end
+                    var from = 0
+                    if pass > 0 and slice < 3
+                        from = (slice + 1) * segment_length
+                    end
+                    const column_read = picked(random, area: area, start: from, lane_length: lane_length)
+                    fill(change all, previous: previous, reference: other * lane_length + column_read, into: here, keep: pass > 0, r: change r, z: change z, places: places)
+                    index = index + 1
+                end
+            end
+        end
+        pass = pass + 1
+    end
+
+    var last: Bytes = []
+    for index in range(0, to: 127)
+        var word: UInt64 = 0
+        for lane in range(0, to: lanes - 1)
+            word = word.bit_xor(all[(lane * lane_length + lane_length - 1) * 128 + index])
+        end
+        add_word(change last, word: word)
+    end
+    return long_hash(last, length: length)
+end

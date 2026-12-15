@@ -1,0 +1,3402 @@
+=== interface checker: a generic type implements for every type argument
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Box<T> implements Shape
+ item: T
+end
+function area<T>(self: Box<T>) returns Integer
+ return 1
+end
+--- check
+=== interface checker: a generic type implements for every type argument (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Box<T> implements Shape
+ item: T
+end
+function area(self: Box<Integer>) returns Integer
+ return 1
+end
+--- check
+--- problems
+main.primer:10:10 `Box` says it implements `Shape`, so this function must start: `function area(self: Box<T>) returns Integer`.
+=== interface checker: a generic type implements for every type argument (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Box<T> implements Shape
+ item: T
+end
+function area<T>(self: Box<T>) returns Integer
+ where T is Showable
+ return 1
+end
+--- check
+--- problems
+main.primer:10:10 `Box` says it implements `Shape`, so this function cannot ask for more than `Box` does: remove `where T is Showable`, or add it to `Box`.
+=== interface checker: a shared name as a value needs its type
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+function f()
+ const g = area
+end
+--- check
+--- problems
+main.primer:20:12 There is a function `area` for each of: Square, Circle. Which one is meant cannot be told here.
+=== interface checker: a shared name as a value needs its type (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+function f() returns List<Integer>
+ const g: function(Square) returns Integer = area
+ return [Circle(r: 1)].map(area)
+end
+--- check
+=== interface checker: an implementation matches the first line
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface G
+ function grow(change self, by: Integer) returns Integer
+end
+record P implements G
+ x: Integer
+end
+function grow(change self: P, by: Integer) returns Integer
+ return by
+end
+--- check
+=== interface checker: an implementation matches the first line (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface G
+ function grow(change self, by: Integer) returns Integer
+end
+record P implements G
+ x: Integer
+end
+function grow(self: P, by: Integer) returns Integer
+ return by
+end
+--- check
+--- problems
+main.primer:10:10 `P` says it implements `G`, so this function must start: `function grow(change self: P, by: Integer) returns Integer`.
+=== interface checker: an implementation matches the first line (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface G
+ function grow(change self, by: Integer) returns Integer
+end
+record P implements G
+ x: Integer
+end
+function grow(change self: P, by: Text) returns Integer
+ return 1
+end
+--- check
+--- problems
+main.primer:10:10 `P` says it implements `G`, so this function must start: `function grow(change self: P, by: Integer) returns Integer`.
+=== interface checker: an implementation matches the first line (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface G
+ function grow(change self, by: Integer) returns Integer
+end
+record P implements G
+ x: Integer
+end
+function grow(change self: P, size: Integer) returns Integer
+ return 1
+end
+--- check
+--- problems
+main.primer:10:10 `P` says it implements `G`, so this function must start: `function grow(change self: P, by: Integer) returns Integer`.
+=== interface checker: an implementation matches the first line (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface G
+ function grow(change self, by: Integer) returns Integer
+end
+record P implements G
+ x: Integer
+end
+function grow(change self: P, by: Integer) returns Text
+ return ""
+end
+--- check
+--- problems
+main.primer:10:10 `P` says it implements `G`, so this function must start: `function grow(change self: P, by: Integer) returns Integer`.
+=== interface checker: an implementation needs every function
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record P implements Shape
+ x: Integer
+end
+--- check
+--- problems
+main.primer:7:21 `P` says it implements `Shape`, so it needs a function `area`. Write: `function area(self: P) returns Integer`.
+=== interface checker: an interface needs a function
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+end
+--- check
+--- problems
+main.primer:4:11 Interface `Shape` needs at least one function.
+=== interface checker: built in interfaces are not types
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(s: Comparable)
+end
+--- check
+--- problems
+main.primer:4:15 `Comparable` cannot be used as a type. To take a value of any type that has it, give the function a type parameter: `function name<T>(value: T)`, with `where T is Comparable` on the next line.
+=== interface checker: comparable
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(a: T, b: List<T>) returns List<T>
+ where T is Comparable
+ if a < a or a >= a
+  return []
+ end
+ return b.sort()
+end
+--- check
+=== interface checker: comparable (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f() returns Boolean
+ return true > false and [true].sort() == [true]
+end
+--- check
+=== interface checker: comparable (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(a: List<T>) returns List<T>
+ return a.sort()
+end
+--- check
+--- problems
+main.primer:5:11 `sort` works on Integer, Decimal and Text, not T. Add `where T is Comparable` under the first line.
+=== interface checker: comparable (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record P
+ x: Integer
+end
+function f(a: P, b: P) returns Boolean
+ return a < b
+end
+--- check
+--- problems
+main.primer:8:11 `<` works on Integer, Decimal and Text, not P. To put `P` values in order, write `implements Comparable` after its name and a function `compare`.
+=== interface checker: comparable (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record P
+ x: Integer
+end
+function f(a: List<P>) returns List<P>
+ return a.sort()
+end
+--- check
+--- problems
+main.primer:8:11 `sort` works on Integer, Decimal and Text, not P. To put `P` values in order, write `implements Comparable` after its name and a function `compare`.
+=== interface checker: comparable needs compare
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record V implements Comparable
+ n: Integer
+end
+--- check
+--- problems
+main.primer:4:21 `V` says it implements `Comparable`, so it needs a function `compare`. Write: `function compare(self: V, other: V) returns Integer`.
+=== interface checker: comparable needs compare (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record V implements Comparable
+ n: Integer
+end
+function compare(self: V, other: V) returns Boolean
+ return true
+end
+--- check
+--- problems
+main.primer:7:10 `V` says it implements `Comparable`, so this function must start: `function compare(self: V, other: V) returns Integer`.
+=== interface checker: comparable needs compare (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record V implements Comparable
+ n: Integer
+end
+function compare(self: V, other: V) returns Integer
+ return self.n - other.n
+end
+function f(a: V, b: List<V>) returns Boolean
+ return a < a or b.sort() == b
+end
+--- check
+=== interface checker: effects and failures may only shrink
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record E
+ m: Text
+end
+interface Saved
+ function save(self) fails E
+  uses files
+end
+record P implements Saved
+ x: Integer
+end
+function save(self: P)
+end
+--- check
+=== interface checker: effects and failures may only shrink (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record E
+ m: Text
+end
+interface Saved
+ function save(self) fails E
+  uses files
+end
+record P implements Saved
+ x: Integer
+end
+function save(self: P) fails E
+ uses files
+ files.write("p", contents: "x") else fail E(m: "no")
+end
+--- check
+=== interface checker: effects and failures may only shrink (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record E
+ m: Text
+end
+interface Saved
+ function save(self) fails E
+  uses files
+end
+record P implements Saved
+ x: Integer
+end
+function save(self: P)
+ uses console
+ console.print("x")
+end
+--- check
+--- problems
+main.primer:14:10 Function `save` uses `console`, but interface `Saved` does not list it. An implementation may use fewer effects than its interface, never more.
+=== interface checker: effects and failures may only shrink (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record E
+ m: Text
+end
+interface Saved
+ function save(self) fails E
+  uses files
+end
+record P implements Saved
+ x: Integer
+end
+function save(self: P) fails FileError
+ uses files
+ try files.write("p", contents: "x")
+end
+--- check
+--- problems
+main.primer:14:10 Function `save` can fail with FileError, but interface `Saved` only lets it fail with E.
+=== interface checker: effects and failures may only shrink (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Q implements Shape
+ n: Integer
+end
+function area(self: Q) returns Integer fails ConversionError
+ return try "1".to_integer()
+end
+--- check
+--- problems
+main.primer:16:10 Function `area` can fail with ConversionError, but interface `Shape` does not let it fail.
+=== interface checker: equatable
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(a: T, b: List<T>) returns Boolean
+ where T is Equatable
+ return a == a and b != b and b.contains(a)
+end
+--- check
+=== interface checker: equatable (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(a: T, b: T) returns Boolean
+ where T is Hashable
+ return a == b
+end
+--- check
+=== interface checker: equatable (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(a: T, b: T) returns Boolean
+ where T is Showable
+ return a == b
+end
+--- check
+--- problems
+main.primer:6:11 `==` cannot be used on a T, because `T` could be any type. Add `where T is Equatable` under the first line.
+=== interface checker: equatable (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record F implements Equatable
+ f: function(Integer) returns Integer
+end
+--- check
+--- problems
+main.primer:4:21 `F` cannot be `Equatable`, because its field `f` is a function(Integer) returns Integer, which is not.
+=== interface checker: generic types can ask for interfaces
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Tally<K>
+ where K is Hashable
+ counts: Map<K, Integer>
+end
+function f(t: Tally<Text>)
+ const made = Tally<Boolean>(counts: [:])
+end
+function g<K>(t: Tally<K>)
+ where K is Hashable
+end
+--- check
+=== interface checker: generic types can ask for interfaces (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Tally<K>
+ where K is Hashable
+ counts: Map<K, Integer>
+end
+function f(t: Tally<Decimal>)
+end
+--- check
+--- problems
+main.primer:8:15 `Tally<Decimal>` needs `Decimal` to be `Hashable`.
+=== interface checker: generic types can ask for interfaces (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Tally<K>
+ where K is Hashable
+ counts: Map<K, Integer>
+end
+function f<K>(t: Tally<K>)
+end
+--- check
+--- problems
+main.primer:8:18 `Tally<K>` needs `K` to be `Hashable`. Add `where K is Hashable` to this function.
+=== interface checker: generic types can ask for interfaces (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Bag<T>
+ where T is Hashable
+ items: List<T>
+end
+function f()
+ const bag = Bag(items: [1.5])
+end
+--- check
+--- problems
+main.primer:9:14 `Bag<Decimal>` needs `Decimal` to be `Hashable`.
+=== interface checker: hashable
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record K implements Hashable
+ a: Integer
+ b: Text
+ c: Boolean
+end
+variant W implements Hashable
+ one
+ two(k: K)
+end
+function f(m: Map<K, Integer>, n: Map<W, K>, o: Map<Boolean, Integer>)
+ const made = [K(a: 1, b: "", c: true): W.one]
+end
+--- check
+=== interface checker: hashable (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(items: List<T>) returns Map<T, Integer>
+ where T is Hashable
+ var counts: Map<T, Integer> = [:]
+ return counts
+end
+--- check
+=== interface checker: hashable (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record K implements Hashable
+ x: Decimal
+end
+--- check
+--- problems
+main.primer:4:21 `K` cannot be `Hashable`, because its field `x` is a Decimal, which is not.
+=== interface checker: hashable (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+variant K implements Hashable
+ one
+ two(x: List<Integer>)
+end
+--- check
+--- problems
+main.primer:4:22 `K` cannot be `Hashable`, because its case `two`, field `x` is a List<Integer>, which is not.
+=== interface checker: hashable (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record K<T> implements Hashable
+ x: T
+end
+--- check
+--- problems
+main.primer:4:24 `K` cannot be `Hashable`, because its field `x` is a T, which is not. Add `where T is Hashable` under the first line.
+=== interface checker: hashable (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record P
+ x: Integer
+end
+function f(m: Map<P, Integer>)
+end
+--- check
+--- problems
+main.primer:7:15 Map keys must be `Hashable`, and P is not. Write `implements Hashable` after the name where `P` is declared.
+=== interface checker: hashable (7)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record P
+ x: Integer
+end
+function f()
+ const m = [P(x: 1): 2]
+end
+--- check
+--- problems
+main.primer:8:13 Map keys must be `Hashable`, and P is not. Write `implements Hashable` after the name where `P` is declared.
+=== interface checker: hashable (8)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(m: Map<T, Integer>)
+end
+--- check
+--- problems
+main.primer:4:18 Map keys must be Text or Integer, not T. Add `where T is Hashable` to use it as a key.
+=== interface checker: hashable (9)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(m: Map<List<Integer>, Integer>)
+end
+--- check
+--- problems
+main.primer:4:15 Map keys must be Text or Integer, not List<Integer>.
+=== interface checker: interface calls follow the interface
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record E
+ m: Text
+end
+interface Saved
+ function save(change self, move to: Text) fails E
+  uses files
+end
+function f<T>(change x: T) fails E
+ where T is Saved
+ uses files
+ try x.save("a")
+end
+--- check
+=== interface checker: interface calls follow the interface (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record E
+ m: Text
+end
+interface Saved
+ function save(change self, move to: Text) fails E
+  uses files
+end
+function f<T>(change x: T)
+ where T is Saved
+ uses files
+ x.save("a")
+end
+--- check
+--- problems
+main.primer:14:4 `save` can fail with E. Handle it with `else`, or pass it on with `try`.
+=== interface checker: interface calls follow the interface (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record E
+ m: Text
+end
+interface Saved
+ function save(change self, move to: Text) fails E
+  uses files
+end
+function f<T>(change x: T) fails E
+ where T is Saved
+ try x.save("a")
+end
+--- check
+--- problems
+main.primer:13:8 Function `save` uses `files`, but function `f` does not declare it. Add `uses files` under its signature.
+=== interface checker: interface calls follow the interface (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record E
+ m: Text
+end
+interface Saved
+ function save(change self, move to: Text) fails E
+  uses files
+end
+function f<T>(x: T) fails E
+ where T is Saved
+ uses files
+ try x.save("a")
+end
+--- check
+--- problems
+main.primer:14:8 `x` is only lent to this function for reading, so it cannot be changed. Declare the parameter as `change x` to allow changes.
+=== interface checker: interface calls follow the interface (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record E
+ m: Text
+end
+interface Saved
+ function save(change self, move to: Text) fails E
+  uses files
+end
+function f<T>(change x: T) fails E
+ where T is Saved
+ uses files
+ try x.save(1)
+end
+--- check
+--- problems
+main.primer:14:13 `save` expects Text for `to`, but this is Integer.
+=== interface checker: interface functions start with an untyped self
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self: Integer) returns Integer
+end
+--- check
+--- problems
+main.primer:5:20 In an interface, `self` is written without a type.
+=== interface checker: interface functions start with an untyped self (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(x: Integer) returns Integer
+end
+--- check
+--- problems
+main.primer:5:16 A function in an interface starts with `self`, which stands for a value of whichever type implements it.
+=== interface checker: interface names are not shared
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record P
+ x: Integer
+end
+interface P
+ function area(self) returns Integer
+end
+--- check
+--- problems
+main.primer:7:11 The name `P` is already used by a record.
+=== interface checker: interface names are not shared (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Showable
+ function area(self) returns Integer
+end
+--- check
+--- problems
+main.primer:4:11 The name `Showable` is already used by a built-in interface.
+=== interface checker: interface names are not shared (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface S
+ function a(self)
+ function a(self)
+end
+--- check
+--- problems
+main.primer:6:11 Interface `S` already has a function named `a`.
+=== interface checker: other functions may not share a name
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+function area(self: Square) returns Integer
+ return 1
+end
+--- check
+--- problems
+main.primer:13:10 There is already a function `area` for Square.
+=== interface checker: other functions may not share a name (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+function area(x: Integer) returns Integer
+ return 1
+end
+--- check
+--- problems
+main.primer:13:10 The name `area` is already used by a function.
+=== interface checker: other functions may not share a name (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function area(x: Integer) returns Integer
+ return 1
+end
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+--- check
+--- problems
+main.primer:10:26 `Square` says it implements `Shape`, so it needs a function `area`. Write: `function area(self: Square) returns Integer`.
+main.primer:13:10 The name `area` is already used by a function.
+=== interface checker: records are equatable and showable without saying so
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record P
+ x: Integer
+end
+function same<T>(a: T, b: T) returns Text
+ where T is Equatable and Showable
+ return "{a} {a == b}"
+end
+variant V
+ one
+ two(p: P)
+end
+function f() returns Text
+ return same(P(x: 1), b: P(x: 2)) + same([V.one], b: [V.two(p: P(x: 1))])
+end
+--- check
+=== interface checker: records are equatable and showable without saying so (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function same<T>(a: T, b: T) returns Text
+ where T is Equatable and Showable
+ return "{a} {a == b}"
+end
+function g(n: Integer) returns Integer
+ return n
+end
+function f() returns Text
+ return same(g, b: g)
+end
+--- check
+--- problems
+main.primer:12:9 `same<function(Integer) returns Integer>` needs `function(Integer) returns Integer` to be `Equatable`.
+main.primer:12:9 `same<function(Integer) returns Integer>` needs `function(Integer) returns Integer` to be `Showable`.
+=== interface checker: records are equatable and showable without saying so (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function same<T>(a: T, b: T) returns Text
+ where T is Equatable and Showable
+ return "{a} {a == b}"
+end
+record F
+ f: function(Integer) returns Integer
+end
+function f(x: F) returns Text
+ return same(x, b: x)
+end
+--- check
+--- problems
+main.primer:12:9 `same<F>` needs `F` to be `Equatable`. Not every part of a `F` is `Equatable`.
+main.primer:12:9 `same<F>` needs `F` to be `Showable`. Not every part of a `F` is `Showable`.
+=== interface checker: self functions for different types may share a name
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+function f() returns Integer
+ return Square(side: 1).area() + Circle(r: 1).area()
+end
+--- check
+=== interface checker: showable
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(a: T) returns Text
+ where T is Showable
+ return "{a}"
+end
+--- check
+=== interface checker: showable (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(a: T) returns Text
+ where T is Equatable
+ return "{a}"
+end
+--- check
+--- problems
+main.primer:6:11 A T cannot be placed in text, because `T` could be any type. Add `where T is Showable` under the first line.
+=== interface checker: the new words are not reserved
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f(where: Integer, is: Integer, interface: Integer, implements: Integer) returns Integer
+ return where + is + interface + implements
+end
+--- check
+=== interface checker: the type must have the interface
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+function area_of<T>(x: T) returns Integer
+ where T is Shape
+ return x.area()
+end
+function f() returns Integer
+ return area_of(1)
+end
+--- check
+--- problems
+main.primer:18:9 `area_of<Integer>` needs `Integer` to be `Shape`.
+=== interface checker: the type must have the interface (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+function area_of<T>(x: T) returns Integer
+ where T is Shape
+ return x.area()
+end
+record P
+ x: Integer
+end
+function f() returns Integer
+ return area_of(P(x: 1))
+end
+--- check
+--- problems
+main.primer:21:9 `area_of<P>` needs `P` to be `Shape`. `P` does not list it after `implements`.
+=== interface checker: the type must have the interface (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+function area_of<T>(x: T) returns Integer
+ where T is Shape
+ return x.area()
+end
+function f<U>(x: U) returns Integer
+ return area_of(x)
+end
+--- check
+--- problems
+main.primer:18:9 `area_of<U>` needs `U` to be `Shape`. Add `where U is Shape` to this function.
+=== interface checker: the type must have the interface (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+function area_of<T>(x: T) returns Integer
+ where T is Shape
+ return x.area()
+end
+function f()
+ const g = area_of<Text>
+end
+--- check
+--- problems
+main.primer:18:12 `area_of<Text>` needs `Text` to be `Shape`.
+=== interface checker: unknown and repeated interfaces
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record P implements Shap
+ x: Integer
+end
+--- check
+--- problems
+main.primer:4:21 Unknown interface `Shap`. The built-in interfaces are Equatable, Comparable, Hashable and Showable.
+=== interface checker: unknown and repeated interfaces (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record P implements Showable, Showable
+ x: Integer
+end
+--- check
+--- problems
+main.primer:4:31 `Showable` is listed twice.
+=== interface checker: where lets generic code call the interface
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+function area_of<T>(x: T) returns Integer
+ where T is Shape
+ return x.area()
+end
+function f() returns Integer
+ return area_of(Square(side: 1)) + area_of(Circle(r: 2))
+end
+--- check
+=== interface checker: where lets generic code call the interface (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+function f<T>(x: T) returns Integer
+ return x.area()
+end
+--- check
+--- problems
+main.primer:14:11 `area` cannot be called on a T, because `T` could be any type. Add `where T is Shape` under the first line.
+=== interface checker: where lines are checked
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(x: T)
+ where U is Showable
+end
+--- check
+--- problems
+main.primer:5:8 `U` is not a type parameter of `f`.
+=== interface checker: where lines are checked (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(x: T)
+ where T is Showable
+ where T is Equatable
+end
+--- check
+--- problems
+main.primer:6:8 `T` already has a `where` line. Join its interfaces with `and`.
+=== interface checker: where lines are checked (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(x: T)
+ where T is Nothing
+end
+--- check
+--- problems
+main.primer:5:13 Unknown interface `Nothing`. The built-in interfaces are Equatable, Comparable, Hashable and Showable.
+=== interface checker: where lines are checked (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+function f<T>(x: T)
+ uses console
+ where T is Showable
+ console.print("{x}")
+end
+--- check
+--- problems
+main.primer:6:2 `where` is written before `uses`.
+=== interface interpreter: a list of different types
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function total(all: List<Shape>) returns Integer
+ var sum = 0
+ for s in all
+  sum = sum + s.area()
+ end
+ return sum
+end
+function main()
+ uses console
+ var all: List<Shape> = [Square(side: 2), Circle(r: 1)]
+ all.add(Circle(r: 2))
+ const first = all[0].copy()
+ var plant: Grows = Plant(size: 1)
+ plant.grow()
+ plant.grow()
+ console.print("{total(all)} {first.area()} {all.length()} {plant.done()}")
+end
+--- run
+--- prints
+19 4 3 3
+=== interface interpreter: calls go to the function for the type
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+function area_of<T>(x: T) returns Integer
+ where T is Shape
+ return x.area()
+end
+function total<T>(shapes: List<T>) returns Integer
+ where T is Shape
+ var sum = 0
+ for shape in shapes
+  sum = sum + area_of(shape)
+ end
+ return sum
+end
+function main()
+ uses console
+ console.print("{area_of(Square(side: 2))} {area_of(Circle(r: 2))} {total([Square(side: 1), Square(side: 3)])} {[Circle(r: 1)].map(area)}")
+end
+--- run
+--- prints
+4 12 10 [3]
+=== interface interpreter: change self and failures
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Full
+ at: Integer
+end
+interface Counter
+ function bump(change self) returns Integer fails Full
+end
+record Small implements Counter
+ n: Integer
+end
+record Endless implements Counter
+ n: Integer
+end
+function bump(change self: Small) returns Integer fails Full
+ if self.n >= 2
+  fail Full(at: self.n)
+ end
+ self.n = self.n + 1
+ return self.n
+end
+function bump(change self: Endless) returns Integer
+ self.n = self.n + 10
+ return self.n
+end
+function thrice<C>(change counter: C) returns Integer
+ where C is Counter
+ var last = 0
+ var turn = 0
+ while turn < 3
+  last = counter.bump() else return -error.at
+  turn = turn + 1
+ end
+ return last
+end
+function main()
+ uses console
+ var small = Small(n: 0)
+ var endless = Endless(n: 0)
+ console.print("{thrice(change small)} {small} {thrice(change endless)} {endless}")
+end
+--- run
+--- prints
+-2 Small(n: 2) 30 Endless(n: 30)
+=== interface interpreter: comparable and sorting
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record V implements Comparable
+ major: Integer
+ minor: Integer
+end
+function compare(self: V, other: V) returns Integer
+ if self.major != other.major
+  return self.major - other.major
+ end
+ return self.minor - other.minor
+end
+function largest<T>(items: List<T>, fallback: T) returns T
+ where T is Comparable
+ var best = fallback.copy()
+ for item in items
+  if item > best
+   best = item.copy()
+  end
+ end
+ return best
+end
+function main()
+ uses console
+ const all = [V(major: 2, minor: 1), V(major: 1, minor: 5), V(major: 2, minor: 0)]
+ console.print("{all.sort()}")
+ console.print("{largest(all, fallback: V(major: 0, minor: 0))} {largest([3, 7], fallback: 0)} {largest(["b", "a"], fallback: "")} {largest([false], fallback: true)} {all[0] < all[1]} {[true, false].sort()}")
+end
+--- run
+--- prints
+[V(major: 1, minor: 5), V(major: 2, minor: 0), V(major: 2, minor: 1)]
+V(major: 2, minor: 1) 7 b true false [false, true]
+=== interface interpreter: equatable and showable
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record P
+ x: Integer
+end
+function position<T>(items: List<T>, of: T) returns Integer
+ where T is Equatable
+ var index = 0
+ for item in items
+  if item == of
+   return index
+  end
+  index = index + 1
+ end
+ return -1
+end
+function shown<T>(item: T) returns Text
+ where T is Showable
+ return "<{item}>"
+end
+function main()
+ uses console
+ console.print("{position([P(x: 1), P(x: 2)], of: P(x: 2))} {position([[1]], of: [2])} {shown(P(x: 3))} {shown(["a"])} {shown(4)}")
+end
+--- run
+--- prints
+1 -1 <P(x: 3)> <["a"]> <4>
+=== interface interpreter: hashable keys
+--- file main.primer
+module test
+import primer.console
+import primer.files
+record Point implements Hashable
+ x: Integer
+ y: Integer
+end
+variant Side implements Hashable
+ left
+ right(by: Integer)
+end
+function distinct<T>(items: List<T>) returns List<T>
+ where T is Hashable
+ var seen: Map<T, Boolean> = [:]
+ var result: List<T> = []
+ for item in items
+  if not seen.has(item)
+   seen.set(item.copy(), value: true)
+   result.add(item.copy())
+  end
+ end
+ return result
+end
+function main()
+ uses console
+ var names: Map<Point, Text> = [:]
+ names.set(Point(x: 1, y: 2), value: "a")
+ names.set(Point(x: 1, y: 2), value: "b")
+ names.set(Point(x: 2, y: 1), value: "c")
+ const sides = [Side.left: 1, Side.right(by: 2): 2]
+ console.print("{names} {names[Point(x: 2, y: 1)]} {sides[Side.right(by: 2)]} {[true: 1][true]}")
+ console.print("{distinct([Point(x: 0, y: 0), Point(x: 0, y: 0)])} {distinct([1, 2, 1])} {distinct([Side.left, Side.left])}")
+end
+--- run
+--- prints
+[Point(x: 1, y: 2): "b", Point(x: 2, y: 1): "c"] c 2 1
+[Point(x: 0, y: 0)] [1, 2] [Side.left]
+=== interface module: an interface from another module is written with its module
+--- file main.primer
+module main
+import shapes
+record Dot implements Shape
+ n: Integer
+end
+--- file shapes.primer
+module shapes
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+function area_of<T>(x: T) returns Integer
+ where T is Shape
+ return x.area()
+end
+--- check
+--- problems
+main.primer:3:23 Unknown interface `Shape`. The built-in interfaces are Equatable, Comparable, Hashable and Showable.
+=== interface module: interfaces from another module
+--- file main.primer
+module main
+import primer.console
+import shapes
+record Dot implements shapes.Shape
+ n: Integer
+end
+function area(self: Dot) returns Integer
+ return 1
+end
+function double<T>(x: T) returns Integer
+ where T is shapes.Shape
+ return x.area() * 2
+end
+function main()
+ uses console
+ console.print("{shapes.area_of(Dot(n: 0))} {double(shapes.Square(side: 3))} {double(Dot(n: 1))}")
+end
+--- file shapes.primer
+module shapes
+public interface Shape
+ function area(self) returns Integer
+end
+public record Square implements Shape
+ side: Integer
+end
+public function area(self: Square) returns Integer
+ return self.side * self.side
+end
+public function area_of<T>(x: T) returns Integer
+ where T is Shape
+ return x.area()
+end
+--- run
+--- prints
+1 18 2
+=== interface value checker: a mixed list needs its type
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f()
+ const all = [Square(side: 1), Circle(r: 1)]
+end
+--- check
+--- problems
+main.primer:36:32 This list holds Square, but this item is Circle. Both implement `Shape`: to hold both, give the list that type, for example `const shapes: List<Shape> = [...]`.
+=== interface value checker: a mixed list needs its type (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f()
+ const all = [Square(side: 1), Dot(n: 1)]
+end
+--- check
+--- problems
+main.primer:36:32 This list holds Square, but this item is Dot.
+=== interface value checker: a value is given where its interface is wanted
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+record Plan
+ main: Shape
+ spare: Shape?
+end
+function take(s: Shape) returns Integer
+ return s.area()
+end
+function make(round: Boolean) returns Shape
+ if round
+  return Circle(r: 1)
+ end
+ return Square(side: 1)
+end
+function f(square: Square) returns Integer
+ var all: List<Shape> = [Square(side: 1), Circle(r: 2)]
+ all.add(Circle(r: 3))
+ all[0] = Circle(r: 4)
+ var one: Shape = Square(side: 2)
+ one = make(true)
+ const plan = Plan(main: Square(side: 1), spare: Circle(r: 1))
+ const maybe: Shape? = Square(side: 3)
+ const names: Map<Text, Shape> = ["a": Circle(r: 1)]
+ return take(square) + take(Circle(r: 1)) + take(one) + all[1].area() + plan.main.area()
+end
+--- check
+=== interface value checker: change and move through an interface
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f() returns Integer
+ var g: Grows = Plant(size: 1)
+ g.grow()
+ return g.done()
+end
+--- check
+=== interface value checker: change and move through an interface (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(g: Grows)
+ g.grow()
+end
+--- check
+--- problems
+main.primer:36:4 `g` is only lent to this function for reading, so it cannot be changed. Declare the parameter as `change g` to allow changes.
+=== interface value checker: change and move through an interface (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f()
+ const g: Grows = Plant(size: 1)
+ g.grow()
+end
+--- check
+--- problems
+main.primer:37:4 `g` is a const, so it cannot be changed. Declare it with `var` to allow changes.
+=== interface value checker: change and move through an interface (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(g: Grows) returns Integer
+ return g.done()
+end
+--- check
+--- problems
+main.primer:36:9 `g` is only being read here and still belongs to its owner. Write `g.copy()` to make a copy of your own.
+=== interface value checker: change and move through an interface (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f() returns Integer
+ const g: Grows = Plant(size: 1)
+ return g.done() + g.done()
+end
+--- check
+--- problems
+main.primer:37:20 `g` was given away on line 37, so it can no longer be used here.
+=== interface value checker: change and move through an interface (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function g(change s: Shape)
+end
+function f()
+ var s = Square(side: 1)
+ g(change s)
+end
+--- check
+--- problems
+main.primer:39:11 `g` may change `s`, so it needs a value that is already a Shape, but this is a Square.
+=== interface value checker: generic code accepts the interface as its type
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function area_of<T>(x: T) returns Integer
+ where T is Shape
+ return x.area()
+end
+function f(s: Shape, all: List<Shape>) returns Integer
+ return area_of(s) + area_of(all[0]) + area_of(Square(side: 1))
+end
+--- check
+=== interface value checker: generic code accepts the interface as its type (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function g<T>(a: T)
+ where T is Grows
+end
+function f(a: Shape)
+ g(a)
+end
+--- check
+--- problems
+main.primer:39:2 `g<Shape>` needs `Shape` to be `Grows`.
+=== interface value checker: interface values cannot be compared or shown
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(s: Shape) returns Text
+ return "{s}"
+end
+--- check
+--- problems
+main.primer:36:11 A Shape cannot be placed in text, because it can be any type that implements `Shape`. Add a function to the interface for what is needed.
+=== interface value checker: interface values cannot be compared or shown (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(a: Shape, b: Shape) returns Boolean
+ return a == b
+end
+--- check
+--- problems
+main.primer:36:11 A Shape cannot be compared with `==`, because it can be any type that implements `Shape`. Add a function to the interface for what is needed.
+=== interface value checker: interface values cannot be compared or shown (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(all: List<Shape>) returns Text
+ return "{all}"
+end
+--- check
+--- problems
+main.primer:36:11 A List<Shape> cannot be placed in text, because it holds a `Shape`, which can be any type that implements `Shape`. Add a function to the interface for what is needed.
+=== interface value checker: interface values cannot be compared or shown (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+record D
+ s: Shape
+end
+function f(a: D, b: D) returns Boolean
+ return a != b
+end
+--- check
+--- problems
+main.primer:39:11 A D cannot be compared with `!=`, because it holds a `Shape`, which can be any type that implements `Shape`. Add a function to the interface for what is needed.
+=== interface value checker: interface values cannot be compared or shown (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(a: List<Shape>, b: Shape) returns Boolean
+ return a.contains(b)
+end
+--- check
+--- problems
+main.primer:36:11 A List<Shape> cannot be searched with `contains`, because it holds a `Shape`, which can be any type that implements `Shape`. Add a function to the interface for what is needed.
+=== interface value checker: interface values cannot be compared or shown (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(m: Map<Shape, Integer>)
+end
+--- check
+--- problems
+main.primer:35:15 A Shape cannot be a map key, because it can be any type that implements `Shape`.
+=== interface value checker: interface values cannot be compared or shown (7)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function same<T>(a: T) returns Boolean
+ where T is Equatable
+ return a == a
+end
+function f(s: Shape) returns Boolean
+ return same(s)
+end
+--- check
+--- problems
+main.primer:40:9 `same<Shape>` needs `Shape` to be `Equatable`.
+=== interface value checker: only the interface can be used
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(s: Shape) returns Integer
+ const mine = s.copy()
+ return mine.area()
+end
+--- check
+=== interface value checker: only the interface can be used (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(s: Shape) returns Integer
+ return s.side
+end
+--- check
+--- problems
+main.primer:36:11 Shape has no field `side`. A Shape can be any type that implements `Shape`, so only the functions of the interface can be used.
+=== interface value checker: only the interface can be used (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(s: Shape) returns Integer
+ return s.size()
+end
+--- check
+--- problems
+main.primer:36:11 Interface `Shape` has no function `size`. It has: `area`.
+=== interface value checker: only the interface can be used (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(s: Shape?) returns Integer
+ return s.area()
+end
+--- check
+--- problems
+main.primer:36:11 This value may be absent (Shape?). Handle that with `else` before calling `area`.
+=== interface value checker: ownership of interface values
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f() returns List<Shape>
+ const s = Square(side: 1)
+ var all: List<Shape> = []
+ all.add(move s)
+ return all
+end
+--- check
+=== interface value checker: ownership of interface values (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f() returns List<Shape>
+ const s = Square(side: 1)
+ var all: List<Shape> = []
+ all.add(s.copy())
+ return all
+end
+--- check
+=== interface value checker: ownership of interface values (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f() returns List<Shape>
+ const s = Square(side: 1)
+ var all: List<Shape> = []
+ all.add(s)
+ return all
+end
+--- check
+--- problems
+main.primer:38:10 This would give `s` away. Write `move s` to hand it over, or `s.copy()` to keep it.
+=== interface value checker: ownership of interface values (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f() returns Integer
+ const s = Square(side: 1)
+ const t: Shape = s
+ return t.area()
+end
+--- check
+--- problems
+main.primer:37:19 This would give `s` away. Write `move s` to hand it over, or `s.copy()` to keep it.
+=== interface value checker: ownership of interface values (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f() returns Integer
+ const s = Square(side: 1)
+ const t: Shape = move s
+ return t.area() + s.area()
+end
+--- check
+--- problems
+main.primer:38:20 `s` was given away on line 37, so it can no longer be used here.
+=== interface value checker: ownership of interface values (6)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(s: Square) returns Shape
+ return s
+end
+--- check
+--- problems
+main.primer:36:9 `s` is only being read here and still belongs to its owner. Write `s.copy()` to make a copy of your own.
+=== interface value checker: the type must implement the interface
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f() returns Shape
+ return Dot(n: 1)
+end
+--- check
+--- problems
+main.primer:36:9 Function `f` returns Shape, but this value is Dot. `Dot` does not list `Shape` after `implements`.
+=== interface value checker: the type must implement the interface (2)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(g: Grows) returns Shape
+ return g.copy()
+end
+--- check
+--- problems
+main.primer:36:11 Function `f` returns Shape, but this value is Grows. A value that is only known to be a `Grows` cannot be used as a `Shape`.
+=== interface value checker: the type must implement the interface (3)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f() returns Shape
+ return 1
+end
+--- check
+--- problems
+main.primer:36:9 Function `f` returns Shape, but this value is Integer. Only a record or variant can implement `Shape`.
+=== interface value checker: the type must implement the interface (4)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f()
+ const s: Shape = Dot(n: 1)
+end
+--- check
+--- problems
+main.primer:36:19 `s` is declared as Shape, but this value is Dot. `Dot` does not list `Shape` after `implements`.
+=== interface value checker: the type must implement the interface (5)
+--- file main.primer
+module test
+import primer.console
+import primer.files
+interface Shape
+ function area(self) returns Integer
+end
+record Square implements Shape
+ side: Integer
+end
+function area(self: Square) returns Integer
+ return self.side * self.side
+end
+record Circle implements Shape
+ r: Integer
+end
+function area(self: Circle) returns Integer
+ return 3 * self.r * self.r
+end
+interface Grows
+ function grow(change self)
+ function done(move self) returns Integer
+end
+record Plant implements Grows
+ size: Integer
+end
+record Dot
+ n: Integer
+end
+function grow(change self: Plant)
+ self.size = self.size + 1
+end
+function done(move self: Plant) returns Integer
+ return self.size
+end
+function f(all: List<Square>) returns List<Shape>
+ return all.copy()
+end
+--- check
+--- problems
+main.primer:36:13 Function `f` returns List<Shape>, but this value is List<Square>. A List<Square> cannot be used as a List<Shape>. Declare it as a List<Shape> where it is made.
+=== interfaces: an interface with type parameters, implemented, asked for with `where`, and as a type
+--- file main.primer
+module main
+
+import primer.console
+
+// Holds things of one kind.
+interface Container<T>
+    function first(self) returns T?
+    function count(self) returns Integer
+    function add(change self, item: T)
+end
+
+record Book
+    title: Text
+end
+
+record Shelf implements Container<Book>
+    books: List<Book>
+end
+
+function first(self: Shelf) returns Book?
+    return self.books.at(0)
+end
+
+function count(self: Shelf) returns Integer
+    return self.books.length()
+end
+
+function add(change self: Shelf, item: Book)
+    self.books.add(item.copy())
+end
+
+// Holds anything, as a list does.
+record Bag<T> implements Container<T>
+    items: List<T>
+end
+
+function first<T>(self: Bag<T>) returns T?
+    return self.items.at(0)
+end
+
+function count<T>(self: Bag<T>) returns Integer
+    return self.items.length()
+end
+
+function add<T>(change self: Bag<T>, item: T)
+    self.items.add(item.copy())
+end
+
+// How many things there are in all the containers.
+function total<C, T>(things: List<C>) returns Integer
+    where C is Container<T>
+    var sum = 0
+    for thing in things
+        sum = sum + thing.count()
+    end
+    return sum
+end
+
+function first_of<C, T>(thing: C) returns T?
+    where C is Container<T>
+    return thing.first()
+end
+
+function main()
+    uses console
+    var shelf = Shelf(books: [Book(title: "Dune")])
+    shelf.add(Book(title: "Emma"))
+    console.print("{shelf.count()}")
+    console.print("{total([shelf.copy(), shelf.copy()])}")
+    const found = first_of(shelf) else Book(title: "none")
+    console.print(found.title)
+    var bag = Bag<Integer>(items: [])
+    bag.add(7)
+    console.print("{first_of(bag) else 0}")
+    var stores: List<Container<Book>> = [shelf.copy(), Bag<Book>(items: [Book(title: "Ulysses")])]
+    for store in stores
+        const one = store.first() else Book(title: "none")
+        console.print("{store.count()}: {one.title}")
+    end
+end
+--- run
+--- prints
+2
+4
+Dune
+7
+2: Dune
+1: Ulysses
+=== interfaces: a value of an interface with type parameters is changed, given to tasks, and holds Decimals
+--- file main.primer
+module main
+
+import primer.console
+
+// Holds things of one kind.
+interface Container<T>
+    function first(self) returns T?
+    function count(self) returns Integer
+    function add(change self, item: T)
+end
+
+record Book
+    title: Text
+end
+
+record Shelf implements Container<Book>
+    books: List<Book>
+end
+
+function first(self: Shelf) returns Book?
+    return self.books.at(0)
+end
+
+function count(self: Shelf) returns Integer
+    return self.books.length()
+end
+
+function add(change self: Shelf, item: Book)
+    self.books.add(item.copy())
+end
+
+// Holds anything, as a list does.
+record Bag<T> implements Container<T>
+    items: List<T>
+end
+
+function first<T>(self: Bag<T>) returns T?
+    return self.items.at(0)
+end
+
+function count<T>(self: Bag<T>) returns Integer
+    return self.items.length()
+end
+
+function add<T>(change self: Bag<T>, item: T)
+    self.items.add(item.copy())
+end
+
+// How many things there are in all the containers.
+function total<C, T>(things: List<C>) returns Integer
+    where C is Container<T>
+    var sum = 0
+    for thing in things
+        sum = sum + thing.count()
+    end
+    return sum
+end
+
+function first_of<C, T>(thing: C) returns T?
+    where C is Container<T>
+    return thing.first()
+end
+
+function count_of(store: Container<Book>) returns Integer
+    return store.count()
+end
+
+function main()
+    uses console
+    var stores: List<Container<Book>> = [Shelf(books: []), Bag<Book>(items: [])]
+    for position in range(0, to: stores.length() - 1)
+        stores[position].add(Book(title: "added {position}"))
+    end
+    var counts: List<Integer> = []
+    together
+        for store in stores
+            start count_of(store)
+        end
+    end into counts
+    console.print("{counts}")
+    var prices = Bag<Decimal>(items: [])
+    prices.add(2.50)
+    prices.add(1.25)
+    console.print("{first_of(prices) else 0.0} of {total([prices.copy()])}")
+end
+--- run
+--- prints
+[1, 1]
+2.50 of 2
+=== interfaces: the type arguments of an interface must fit
+--- file main.primer
+module main
+
+import primer.console
+
+// Holds things of one kind.
+interface Container<T>
+    function first(self) returns T?
+    function count(self) returns Integer
+    function add(change self, item: T)
+end
+
+record Book
+    title: Text
+end
+
+record Shelf implements Container<Book>
+    books: List<Book>
+end
+
+function first(self: Shelf) returns Book?
+    return self.books.at(0)
+end
+
+function count(self: Shelf) returns Integer
+    return self.books.length()
+end
+
+function add(change self: Shelf, item: Book)
+    self.books.add(item.copy())
+end
+
+// Holds anything, as a list does.
+record Bag<T> implements Container<T>
+    items: List<T>
+end
+
+function first<T>(self: Bag<T>) returns T?
+    return self.items.at(0)
+end
+
+function count<T>(self: Bag<T>) returns Integer
+    return self.items.length()
+end
+
+function add<T>(change self: Bag<T>, item: T)
+    self.items.add(item.copy())
+end
+
+// How many things there are in all the containers.
+function total<C, T>(things: List<C>) returns Integer
+    where C is Container<T>
+    var sum = 0
+    for thing in things
+        sum = sum + thing.count()
+    end
+    return sum
+end
+
+record Magazine
+    issue: Integer
+end
+
+record Plain implements Container
+    n: Integer
+end
+
+record Doubled implements Container<Book, Book>
+    n: Integer
+end
+
+record Loose implements Container<Book>
+    n: Integer
+end
+
+function main()
+    const wrong: Container<Book> = Bag<Integer>(items: [])
+    const shelf = Shelf(books: [])
+    const not_magazines: Container<Magazine> = shelf.copy()
+    const bare: Container = shelf.copy()
+    const counted = total<Shelf, Integer>([shelf.copy()])
+end
+--- check
+--- problems
+main.primer:63:25 Interface `Container` has 1 type parameter(s), so it is written with as many type arguments, as in `Container<T>`.
+main.primer:67:27 Interface `Container` has 1 type parameter(s), so it is written with as many type arguments, as in `Container<T>`.
+main.primer:71:25 `Loose` says it implements `Container`, so it needs a function `first`. Write: `function first(self: Loose) returns Book?`.
+main.primer:71:25 `Loose` says it implements `Container`, so it needs a function `count`. Write: `function count(self: Loose) returns Integer`.
+main.primer:71:25 `Loose` says it implements `Container`, so it needs a function `add`. Write: `function add(change self: Loose, item: Book)`.
+main.primer:76:36 `wrong` is declared as Container<Book>, but this value is Bag<Integer>. `Bag<Integer>` implements `Container<Integer>`, not `Container<Book>`.
+main.primer:78:54 `not_magazines` is declared as Container<Magazine>, but this value is Shelf. `Shelf` implements `Container<Book>`, not `Container<Magazine>`.
+main.primer:79:17 `Container` takes 1 type argument(s). Write a type for each: `Container<T>`.
+main.primer:80:21 `total` needs `Shelf` to be `Container<Integer>`, but it is `Container<Book>`.
+=== interfaces: what an interface with type parameters does not allow yet, and one without them
+--- file main.primer
+module main
+
+interface Container<T>
+    function count(self) returns Integer
+end
+
+interface Named
+    function name(self) returns Text
+end
+
+record Tally<K>
+    where K is Container<Integer>
+    counts: List<K>
+end
+
+record Odd implements Named<Text>
+    n: Integer
+end
+
+function main()
+end
+--- check
+--- problems
+main.primer:11:8 The `where` lines of a type cannot give an interface type arguments yet: write them on the functions that need them.
+main.primer:16:23 Interface `Named` has no type parameters, so it is written without `<...>`.
+=== interfaces: a list of two types that implement an interface with the same type arguments
+--- file main.primer
+module main
+
+interface Container<T>
+    function count(self) returns Integer
+end
+
+record Shelf implements Container<Text>
+    n: Integer
+end
+
+function count(self: Shelf) returns Integer
+    return self.n
+end
+
+record Box implements Container<Text>
+    n: Integer
+end
+
+function count(self: Box) returns Integer
+    return self.n
+end
+
+function main()
+    const mixed = [Shelf(n: 1), Box(n: 2)]
+end
+--- check
+--- problems
+main.primer:24:33 This list holds Shelf, but this item is Box. Both implement `Container<Text>`: to hold both, give the list that type, for example `const shapes: List<Container<Text>> = [...]`.
+=== interfaces: the syntax tree of an interface with type parameters
+--- primer build $PRIMER/compiler/show_syntax.primer -o show_syntax
+--- prints
+Built show_syntax
+--- file types.primer
+module types
+
+interface Container<T>
+    function first(self) returns T?
+end
+
+record Shelf implements Container<Book>
+    books: List<Book>
+end
+
+function total<C, T>(things: List<C>) returns Integer
+    where C is Container<T>
+    return 0
+end
+--- start show_syntax types.primer
+--- prints
+module types @1:1
+record Shelf @7:8 (implements Container@7:25 (type@7:35 Book -)) (field@8:5 books (type@8:12 List - (type@8:17 Book -)))
+function total @11:10 (of C@11:16) (of T@11:19) (param@11:22 things - (type@11:30 List - (type@11:35 C -))) returns (type@11:47 Integer -) fails - uses (where C@12:11 (is Container@12:16 (type@12:26 T -)))
+  (return@13:5 (integer@13:12 0))
+interface Container @3:11 (of T@3:21)
+  function first @4:14 (param@4:20 self - -) returns (type@4:34 T ?) fails - uses
+=== interfaces: a type with its own `equals`, `show` and `hash`, used by `==`, text, lists and maps
+--- file main.primer
+module main
+
+import primer.console
+
+// Two items are the same item when their names are: `seen` is only how often it was looked at.
+record Item implements Hashable, Showable
+    name: Text
+    seen: Integer
+end
+
+function equals(self: Item, other: Item) returns Boolean
+    return self.name.to_lower() == other.name.to_lower()
+end
+
+function hash(self: Item) returns Integer
+    return self.name.to_lower().length()
+end
+
+function show(self: Item) returns Text
+    return "item {self.name}"
+end
+
+variant Coin implements Showable
+    heads
+    tails
+end
+
+function show(self: Coin) returns Text
+    match self
+        case heads
+            return "H"
+        case tails
+            return "T"
+    end
+end
+
+// A pair whose order does not matter.
+record Pair<T> implements Equatable
+    where T is Equatable
+    first: T
+    second: T
+end
+
+function equals<T>(self: Pair<T>, other: Pair<T>) returns Boolean
+    where T is Equatable
+    return (self.first == other.first and self.second == other.second) or (self.first == other.second and self.second == other.first)
+end
+
+function main()
+    uses console
+    const tea = Item(name: "Tea", seen: 3)
+    const also_tea = Item(name: "tea", seen: 9)
+    console.print("{tea == also_tea} {tea != also_tea}")
+    console.print("{[tea.copy()].contains(also_tea)}")
+    var prices: Map<Item, Integer> = [:]
+    prices.set(tea.copy(), value: 5)
+    console.print("{prices.get(also_tea) else 0} {prices.length()}")
+    console.print("{tea} and {[tea.copy(), also_tea.copy()]}")
+    console.print("{Coin.heads} {[Coin.tails, Coin.heads]}")
+    console.print("{Pair<Integer>(first: 1, second: 2) == Pair<Integer>(first: 2, second: 1)}")
+    console.print("{[tea.copy()] == [also_tea.copy()]}")
+end
+--- run
+--- prints
+true false
+true
+5 1
+item Tea and [item Tea, item tea]
+H [T, H]
+true
+true
+=== interfaces: a type's own `equals`, `show` and `hash` are used only when it says so, and are pure
+--- file main.primer
+module main
+
+import primer.console
+
+record Item
+    name: Text
+end
+
+function equals(self: Item, other: Item) returns Boolean
+    return true
+end
+
+record Loud implements Showable
+    name: Text
+end
+
+function show(self: Loud) returns Text
+    uses console
+    console.print("showing")
+    return self.name.copy()
+end
+
+record HalfKey implements Hashable
+    name: Text
+end
+
+function equals(self: HalfKey, other: HalfKey) returns Boolean
+    return true
+end
+
+record Point
+    x: Integer
+end
+
+// Prints the point: not the text form, so it may have any name.
+function show(self: Point)
+    uses console
+    console.print("{self.x}")
+end
+
+function main()
+    uses console
+end
+--- check
+--- problems
+main.primer:9:10 `equals` is not used for `==` unless `Item` lists `Equatable` after `implements`. List it there, or give the function another name.
+main.primer:17:10 `show` is used wherever a Loud is compared, shown or kept as a key, so it cannot have `uses` or `fails`.
+main.primer:23:27 `HalfKey` has its own `equals`, so it needs its own `hash` too: two values that are equal must have the same hash. Write `function hash(self: HalfKey) returns Integer`.
+main.primer:42:10 Function `main` declares `uses console` but never needs it.

@@ -1,0 +1,169 @@
+// `primer.http`: asking a server for pages, and answering as a server.
+// The cases of tests/cases/http.cases run this beside tests/peers/http_peer.primer, a server for it to ask,
+// and ask the server in here for pages.
+// The arguments say which part to run, and on which port.
+module http_program
+
+import primer.console
+import primer.environment
+import primer.http
+import primer.network
+
+// One line that says what an answer was.
+function shown(answer: http.Response) returns Text
+    const kind = answer.headers.get("content-type") else "no type"
+    const text = answer.body.to_text() else "{answer.body.length()} bytes that are not text"
+    return "{answer.status} ({kind}) {text.trim()}"
+end
+
+function fetch(url: Text) returns Text
+    uses network
+    const answer = http.get(url) else return error.message.copy()
+    return shown(answer)
+end
+
+// May only talk to `localhost`. `http.get` has no scope, so this scope goes with the call.
+function fetch_local(url: Text) returns Text
+    uses network to "localhost"
+    const answer = http.get(url) else return error.message.copy()
+    return shown(answer)
+end
+
+function asks(port: Integer, what: Text)
+    uses console, network
+    const here = "http://localhost:{port}"
+    if what == "get"
+        console.print(fetch("{here}/hello?name=Primer"))
+        console.print(fetch("{here}/missing"))
+        console.print(fetch("{here}"))
+    else if what == "post"
+        const sent = http.post("{here}/echo", body: "three\nlines\nof text".to_bytes(), content_type: "text/plain") else
+            console.print(error.message)
+            return
+        end
+        console.print(shown(sent))
+        const put = http.send("PUT", to: "{here}/echo", headers: ["X-Asked-By": "primer", "content-type": "text/upper"], body: "loud".to_bytes()) else
+            console.print(error.message)
+            return
+        end
+        console.print(shown(put))
+        const empty = http.post("{here}/echo", body: [], content_type: "text/plain") else
+            console.print(error.message)
+            return
+        end
+        console.print("{empty.status} {empty.body.length()} bytes")
+    else if what == "forms"
+        console.print(fetch("{here}/pieces"))
+        console.print(fetch("{here}/to-the-end"))
+        console.print(fetch("{here}/go-on"))
+        console.print(fetch("{here}/twice"))
+        console.print(fetch("{here}/large"))
+        const head = http.send("HEAD", to: "{here}/hello", headers: [:], body: []) else
+            console.print(error.message)
+            return
+        end
+        console.print("{head.status} {head.headers.get("content-length") else "?"} {head.body.length()}")
+        const moved = http.send_once("GET", to: "{here}/moved", headers: [:], body: []) else
+            console.print(error.message)
+            return
+        end
+        console.print("{moved.status} to {moved.headers.get("location") else "nowhere"}")
+        console.print(fetch("{here}/nothing"))
+    else if what == "wrong"
+        console.print(fetch("{here}/not-http"))
+        console.print(fetch("{here}/silent"))
+        console.print(fetch("{here}/cut-short"))
+        console.print(fetch("{here}/bad-length"))
+        console.print(fetch("{here}/bad-piece"))
+        console.print(fetch("{here}/bad-header"))
+        console.print(fetch("https://localhost:{port}/"))
+        console.print(fetch("localhost:{port}/"))
+        console.print(fetch("http://localhost:{port}/a b"))
+        console.print(fetch("http://localhost:0/"))
+        console.print(fetch("http://:80/"))
+        const odd = http.send("get", to: here, headers: [:], body: []) else http.reply(0, text: error.message)
+        console.print(shown(odd))
+        const split = http.send("GET", to: here, headers: ["x-one": "a\r\nx-two: b"], body: []) else http.reply(0, text: error.message)
+        console.print(shown(split))
+    else if what == "redirects"
+        console.print(fetch("{here}/moved"))
+        console.print(fetch("{here}/relative"))
+        for path in ["found", "see-other", "temporary", "permanent"]
+            const answer = http.post("{here}/{path}", body: "data".to_bytes(), content_type: "text/plain") else http.reply(0, text: error.message)
+            console.print("{path}: {shown(answer)}")
+        end
+        const kept = http.send("PUT", to: "{here}/found", headers: ["authorization": "Bearer t"], body: "data".to_bytes()) else http.reply(0, text: error.message)
+        console.print("put: {shown(kept)}")
+        const far = http.send("GET", to: "{here}/elsewhere", headers: ["authorization": "Bearer t", "cookie": "a=1", "x-kept": "yes"], body: []) else http.reply(0, text: error.message)
+        console.print("elsewhere: {shown(far)}")
+        console.print(fetch("{here}/secure").replace("{port}", with: "PORT"))
+        console.print(fetch("{here}/loop").replace("{port}", with: "PORT"))
+        console.print(fetch_local("{here}/elsewhere").replace("{port}", with: "PORT"))
+    else if what == "scoped"
+        console.print(fetch_local("{here}/hello?name=scoped"))
+        console.print(fetch_local("http://127.0.0.1:{port}/hello?name=scoped"))
+        console.print(fetch("http://127.0.0.1:{port}/hello?name=free"))
+    end
+end
+
+// ----- a server -----
+
+function answer_to(request: http.Request) returns http.Response
+    const asked = request.path()
+    if asked == "/hello" and request.method == "GET"
+        const name = request.query().get("name") else "you"
+        return http.reply(200, text: "hello {name}")
+    else if asked == "/echo" and request.method == "POST"
+        var kind = "application/octet-stream"
+        if const given = request.headers.get("content-type")
+            kind = given.copy()
+        end
+        return http.Response(status: 200, headers: ["Content-Type": move kind, "x-length": "{request.body.length()}"], body: request.body.copy())
+    else if asked == "/hello" or asked == "/echo"
+        return http.reply(405, text: "{request.method} is not for {asked}")
+    end
+    return http.reply(404, text: "nothing at {asked}")
+end
+
+// Reads one request and answers it. What it gives says how that went, for the test to see.
+function serve_one(move connection: network.Connection) returns Text
+    const asked = http.read_request(connection, limit: 1000) else
+        const refused = error.message.copy()
+        http.write_response(connection, response: http.reply(400, text: refused)) else return "{refused}, and: {error.message}"
+        return refused
+    end
+    const request = move asked else return "closed without a request"
+    const answer = answer_to(request)
+    http.write_response(connection, response: answer) else return error.message.copy()
+    return "{request.method} {request.target} -> {answer.status}"
+end
+
+function serves(port: Integer, callers: Integer) fails NetError
+    uses console, network
+    const listener = try network.listen("localhost", port: port)
+    var served: List<Text> = []
+    together
+        for caller in range(1, to: callers)
+            const connection = listener.accept() else
+                break
+            end
+            start serve_one(move connection)
+        end
+    end into served
+    for line in served
+        console.print(line)
+    end
+end
+
+function main()
+    uses console, environment, network
+    const arguments = environment.arguments()
+    const what = arguments.at(0) else "get"
+    const port = (arguments.at(1) else "0").to_integer() else 0
+    if what == "serve"
+        const callers = (arguments.at(2) else "1").to_integer() else 1
+        serves(port, callers: callers) else console.print(error.message)
+    else
+        asks(port, what: what)
+    end
+end

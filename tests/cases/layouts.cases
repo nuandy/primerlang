@@ -1,0 +1,197 @@
+=== layout: a header as bytes, in network order, and back
+--- file main.primer
+module test
+import primer.console
+record UdpHeader layout big_endian
+ source: UInt16
+ target: UInt16
+ length: UInt16
+ checksum: UInt16
+end
+function main()
+ uses console
+ const header = UdpHeader(source: 53, target: 40000, length: 8, checksum: 65535)
+ const bytes = header.to_bytes()
+ var shown = ""
+ for byte in bytes
+  shown = shown + "{byte} "
+ end
+ console.print("{UdpHeader.size} {bytes.length()}: {shown}")
+ const back = UdpHeader.read(bytes, at: 0) else header.copy()
+ console.print("{back.source} {back.target} {back.length} {back.checksum} {back == header}")
+end
+--- run
+--- prints
+8 8: 0 53 156 64 0 8 255 255 
+53 40000 8 65535 true
+=== layout: little endian, with signs, and a UInt64 of all its bits
+--- file main.primer
+module test
+import primer.console
+record Sample layout little_endian
+ level: Int8
+ offset: Int16
+ count: Int32
+ stamp: UInt64
+ flags: Byte
+ total: UInt32
+end
+function main()
+ uses console
+ const zero: UInt64 = 0
+ const sample = Sample(level: -2, offset: -300, count: -70000, stamp: zero.bit_not(), flags: 129, total: 4000000000)
+ const bytes = sample.to_bytes()
+ var shown = ""
+ for byte in bytes
+  shown = shown + "{byte} "
+ end
+ console.print("{Sample.size}: {shown}")
+ const back = Sample.read(bytes, at: 0) else sample.copy()
+ console.print("{back.level} {back.offset} {back.count} {back.stamp} {back.flags} {back.total} {back == sample}")
+end
+--- run
+--- prints
+20: 254 212 254 144 238 254 255 255 255 255 255 255 255 255 255 129 0 40 107 238 
+-2 -300 -70000 18446744073709551615 129 4000000000 true
+=== layout: Bytes of a given length, and a record with a layout inside another
+--- file main.primer
+module test
+import primer.console
+record Ethernet layout big_endian
+ destination: Bytes(6)
+ source: Bytes(6)
+ kind: UInt16
+end
+record Frame layout big_endian
+ link: Ethernet
+ tail: Bytes(2)
+end
+function main()
+ uses console
+ const link = Ethernet(destination: [255, 255, 255, 255, 255, 255], source: [2, 0, 0, 0, 0, 1], kind: 2048)
+ const frame = Frame(link: move link, tail: [170, 187])
+ var data: Bytes = [9, 9]
+ data.add_all(frame.to_bytes())
+ const back = Frame.read(data, at: 2) else frame.copy()
+ console.print("{Ethernet.size} {Frame.size} {data.length()} {back.link.kind} {back.link.source.length()} {back.tail[1]} {back == frame}")
+end
+--- run
+--- prints
+14 16 18 2048 6 187 true
+=== layout: reading fails with a ConversionError when the bytes are not there
+--- file main.primer
+module test
+import primer.console
+record Pair layout big_endian
+ first: UInt16
+ second: UInt16
+end
+function read(data: Bytes, at: Integer) returns Text
+ const pair = Pair.read(data, at: at) else
+  return error.message.copy()
+ end
+ return "{pair.first} {pair.second}"
+end
+function second_of(data: Bytes) returns Integer fails ConversionError
+ const pair = try Pair.read(data, at: 0)
+ return pair.second.to_integer()
+end
+function main()
+ uses console
+ const data: Bytes = [0, 1, 0, 2, 7]
+ console.print(read(data, at: 0))
+ console.print(read(data, at: 1))
+ console.print(read(data, at: 2))
+ console.print(read(data, at: 6))
+ console.print(read(data, at: -1))
+ console.print("{second_of(data) else -1} {second_of([1]) else -1}")
+end
+--- run
+--- prints
+1 2
+256 519
+Pair is 4 bytes, and only 3 are left from 2
+6 is outside bytes of length 5
+-1 is outside bytes of length 5
+2 -1
+=== layout: a field of Bytes that has another length stops the program
+--- file main.primer
+module test
+import primer.console
+record Address layout big_endian
+ bytes: Bytes(4)
+end
+function main()
+ uses console
+ const address = Address(bytes: [10, 0, 1])
+ console.print("{address.to_bytes().length()}")
+end
+--- run
+--- stops 9
+The field `bytes` of Address is 4 bytes in its layout, and this one has 3.
+=== layout: what a field can be
+--- file main.primer
+module test
+record Message layout big_endian
+ count: Integer
+ data: Bytes
+ name: Text
+ big: UInt128
+ ok: UInt32
+end
+--- check
+--- problems
+main.primer:3:9 `count` is an Integer, which a layout does not have: bytes from outside can hold a number that is no Integer. Use a UInt64, or an Int32 if it can be negative.
+main.primer:4:8 `data` is Bytes, and a layout says how many: `data: Bytes(16)`.
+main.primer:5:8 `name` is Text, which a layout does not have. A field of a record with a layout is a Byte, an Int8, Int16, Int32, UInt16, UInt32 or UInt64, `Bytes(n)`, or a record with a layout.
+main.primer:6:7 `big` is UInt128, which a layout does not have. A field of a record with a layout is a Byte, an Int8, Int16, Int32, UInt16, UInt32 or UInt64, `Bytes(n)`, or a record with a layout.
+=== layout: a record that holds itself, a generic one, and one without a layout inside
+--- file main.primer
+module test
+record Chain layout big_endian
+ next: Chain
+end
+record Box<T> layout big_endian
+ item: T
+end
+record Plain
+ n: Integer
+end
+record Holder layout big_endian
+ plain: Plain
+end
+--- check
+--- problems
+main.primer:2:8 Record `Chain` holds itself, through the records of its fields, so its layout would have no end.
+main.primer:5:8 Record `Box` has a layout, so it has no type parameters: the size of each field is known where it is written.
+main.primer:12:9 `plain` is Plain, which a layout does not have. A field of a record with a layout is a Byte, an Int8, Int16, Int32, UInt16, UInt32 or UInt64, `Bytes(n)`, or a record with a layout.
+=== layout: the order of the bytes is one of two
+--- file main.primer
+module test
+record Header layout middle_endian
+ n: UInt16
+end
+--- check
+--- problems
+main.primer:2:22 A layout says the order of the bytes of each number: `layout big_endian` (the highest byte first, as networks have it) or `layout little_endian` (the lowest first). `middle_endian` is neither.
+=== layout: what a record with a layout has
+--- file main.primer
+module test
+record Header layout big_endian
+ n: UInt16
+end
+record Plain
+ n: UInt16
+end
+function f(data: Bytes) returns Integer
+ const a = Header.width
+ const p = Plain(n: 1)
+ const b = p.to_bytes()
+ const h = Header.read(data, at: 0)
+ return a
+end
+--- check
+--- problems
+main.primer:9:19 A record with a layout has `Header.size`, how many bytes it is, and `Header.read(data, at: 0)`. `Header.width` is neither.
+main.primer:11:14 Plain has no function `to_bytes`.
+main.primer:12:19 `Header.read` can fail with ConversionError. Handle it with `else`, or pass it on with `try`.

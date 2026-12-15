@@ -1,0 +1,1574 @@
+=== select: a case receives from a channel
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses console
+ const words = ["a"]
+ select
+   case word from words
+     console.print(word)
+   else
+     return
+ end
+end
+--- check
+--- problems
+main.primer:54:19 `case word from` receives from a channel, but this is List<Text>.
+=== select: a case receives from a channel (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ select
+   case word in words
+     return
+   else
+     return
+ end
+end
+--- check
+--- problems
+main.primer:54:14 In a `select`, a case is written `case name from channel`, `case send value to channel`, or `case timeout after seconds`.
+=== select: a closed channel is never chosen and else runs when all are closed
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ words.close()
+ numbers.send(7)
+ numbers.close()
+ console.print(hear(words, numbers: numbers))
+ console.print(hear(words, numbers: numbers))
+end
+--- run no-waiting
+--- prints
+7
+closed
+=== select: a select has cases and an else
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ select
+   case word from words
+     console.print(word)
+ end
+end
+--- check
+--- problems
+main.primer:57:2 A `select` ends with an `else` branch, which runs when every channel is closed and nothing more can come. Add one before this `end`, as in:\n    else\n        return
+=== select: a select has cases and an else (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ select
+   else
+     return
+ end
+end
+--- check
+--- problems
+main.primer:51:2 A `select` waits for a channel, so it needs at least one `case name from channel`.
+=== select: a select has cases and an else (3)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses clock
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ select
+   case timeout after 1.0
+     return
+   case word from words
+     return
+   else
+     return
+ end
+end
+--- check
+--- problems
+main.primer:57:4 `case timeout after` is the last case of a `select`: it is what happens when none of the cases before it has a value in time.
+=== select: a select that can never go on stops the program
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ console.print(hear(words, numbers: numbers))
+end
+--- run no-waiting
+--- stops 29
+Every task is waiting, so the program cannot go on.\n    line 29 is waiting to receive from a channel
+=== select: a select whose branches all leave ends the function
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+--- check
+=== select: a select whose branches all leave ends the function (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function f(words: Channel<Text>) returns Text
+ select
+  case word from words
+   return word
+  else
+   const x = 1
+ end
+end
+--- check
+--- problems
+main.primer:50:10 Function `f` must end with `return` or `fail` on every path.
+=== select: a task waiting in a select is stopped
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses clock, console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ var heard: List<Text> = []
+ together
+   start hear(words, numbers: numbers)
+   start spoil(2.0)
+ end into heard else
+   console.print("{error.why} at {clock.now()}")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+spoiled at 2.0
+=== select: a task waiting in a select is stopped (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses clock, console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ var heard: List<Text> = []
+ together within 3.0
+   start hear(words, numbers: numbers)
+ end into heard timeout
+   console.print("timed out at {clock.now()}")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+timed out at 3.0
+=== select: after takes seconds and uses the clock
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses clock, console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ select
+   case word from words
+     console.print(word)
+   case timeout after 1.5
+     console.print("late")
+   else
+     return
+ end
+end
+--- check
+=== select: after takes seconds and uses the clock (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses clock, console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ select
+   case word from words
+     console.print(word)
+   case timeout after 2
+     console.print("late")
+   else
+     return
+ end
+end
+--- check
+--- problems
+main.primer:57:23 `after` takes a number of seconds, a Float, but this is Integer. Write it with a decimal point, as in `after 5.0`.
+=== select: after takes seconds and uses the clock (3)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function f(words: Channel<Text>)
+ select
+  case word from words
+   return
+  case timeout after 1.0
+   return
+  else
+   return
+ end
+end
+--- check
+--- problems
+main.primer:54:22 `case timeout after` uses `clock`, but function `f` does not declare it. Add `uses clock` under its signature.
+=== select: after takes seconds and uses the clock (4)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function f(words: Channel<Text>)
+ select
+  case word from words
+   return
+  else
+   return
+ end
+end
+--- check
+=== select: it waits for a value
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses clock, console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ var heard: List<Text> = []
+ together
+   start say(words, word: "late", after: 3.0)
+   together
+     start hear_for(words, patience: 5.0)
+   end into heard
+ end
+ console.print("{heard}")
+end
+--- run no-waiting
+--- prints
+["late at 3.0"]
+=== select: loops and break
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses console
+ const odd = Channel<Integer>(capacity: 0)
+ const even = Channel<Integer>(capacity: 2)
+ var total = 0
+ together
+   start feed(odd, from: 1, to: 5)
+   start feed(even, from: 10, to: 12)
+   while true
+     select
+       case n from odd
+         if n == 3
+           continue
+         end
+         total = total + n
+       case n from even
+         total = total + n * 100
+       else
+         break
+     end
+   end
+ end
+ console.print("{total}")
+end
+--- run no-waiting
+--- prints
+3312
+=== select: the blocks own code can wait with a timeout case
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses clock, console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ var heard: List<Text> = []
+ together within 1.0
+   start hear(words, numbers: numbers)
+   select
+     case n from numbers
+       console.print("{n}")
+     case timeout after 2.0
+       console.print("gave up at {clock.now()}")
+     else
+       console.print("closed")
+   end
+ end into heard timeout
+   console.print("timed out")
+   return
+ end
+end
+--- run no-waiting
+--- prints
+gave up at 2.0
+timed out
+=== select: the first case listed that has a value is chosen
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ numbers.send(1)
+ words.send("a")
+ numbers.send(2)
+ console.print(hear(words, numbers: numbers))
+ console.print(hear(words, numbers: numbers))
+ console.print(hear(words, numbers: numbers))
+end
+--- run no-waiting
+--- prints
+a
+1
+2
+=== select: the timeout case runs when nothing comes in time
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses clock, console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ console.print(hear_for(words, patience: 2.0))
+ console.print(hear_for(words, patience: 0.0))
+ words.send("a")
+ console.print(hear_for(words, patience: 0.0))
+ words.close()
+ console.print(hear_for(words, patience: 9.0))
+end
+--- run no-waiting
+--- prints
+nothing by 2.0
+nothing by 2.0
+a at 2.0
+closed at 2.0
+=== select: the value belongs to its case
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ words.send("a")
+ var kept: List<Text> = []
+ select
+   case word from words
+     kept.add(move word)
+   else
+     return
+ end
+ console.print("{kept}")
+end
+--- run no-waiting
+--- prints
+["a"]
+=== select: the value belongs to its case (2)
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ select
+   case word from words
+     console.print(word)
+   else
+     return
+ end
+ console.print(word)
+end
+--- check
+--- problems
+main.primer:60:16 Unknown name `word`.
+=== select: the words are not reserved
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses clock, console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ const select = 1
+ const from = 2
+ const after: Float = 0.5
+ const timeout = 4
+ select
+   case word from words
+     console.print(word)
+   case timeout after after
+     console.print("{select} {from} {timeout} {clock.now()}")
+   else
+     return
+ end
+end
+--- run no-waiting
+--- prints
+1 2 4 0.5
+=== select: what a case gives away is gone afterwards
+--- file main.primer
+module test
+import primer.console
+import primer.clock
+
+record Oops
+    why: Text
+end
+
+function feed(numbers: Channel<Integer>, from: Integer, to: Integer)
+    for n in range(from, to: to)
+        numbers.send(n)
+    end
+    numbers.close()
+end
+
+function say(words: Channel<Text>, word: Text, after: Float)
+    uses clock
+    clock.sleep(after)
+    words.send(word.copy())
+end
+
+function spoil(after: Float) returns Text fails Oops
+    uses clock
+    clock.sleep(after)
+    fail Oops(why: "spoiled")
+end
+
+function hear(words: Channel<Text>, numbers: Channel<Integer>) returns Text
+    select
+        case word from words
+            return word
+        case n from numbers
+            return "{n}"
+        else
+            return "closed"
+    end
+end
+
+function hear_for(words: Channel<Text>, patience: Float) returns Text
+    uses clock
+    select
+        case word from words
+            return "{word} at {clock.now()}"
+        case timeout after patience
+            return "nothing by {clock.now()}"
+        else
+            return "closed at {clock.now()}"
+    end
+end
+function main()
+ uses console
+ const words = Channel<Text>(capacity: 4)
+ const numbers = Channel<Integer>(capacity: 4)
+ var spare = ["s"]
+ var kept: List<List<Text>> = []
+ select
+   case word from words
+     kept.add(move spare)
+   else
+     console.print("closed")
+ end
+ console.print("{spare}")
+end
+--- check
+--- problems
+main.primer:62:18 `spare` was given away on line 58, so it can no longer be used here.
