@@ -319,11 +319,15 @@ function write_into(change written: Bytes, value: Value, indent: Integer)
     end
     match value
         case null
-            written.add_all("null".to_bytes())
+            written.add_text("null")
         case boolean(truth)
-            written.add_all("{truth}".to_bytes())
+            if truth
+                written.add_text("true")
+            else
+                written.add_text("false")
+            end
         case integer(number)
-            written.add_all("{number}".to_bytes())
+            written.add_text("{number}")
         case float(number)
             write_float(change written, number: number)
         case text(held)
@@ -346,7 +350,7 @@ function write_into(change written: Bytes, value: Value, indent: Integer)
         case object(held)
             written.add(123)
             var first = true
-            for name in held.keys()
+            for name, one in held  // each field as it is: no key looked up again, and no value copied
                 if not first
                     written.add(44)
                 end
@@ -357,9 +361,7 @@ function write_into(change written: Bytes, value: Value, indent: Integer)
                 if indent >= 0
                     written.add(32)
                 end
-                if const one = held.get(name)
-                    write_into(change written, value: one, indent: deeper)
-                end
+                write_into(change written, value: one, indent: deeper)
             end
             if not held.is_empty()
                 new_line(change written, indent: indent)
@@ -370,12 +372,23 @@ end
 
 // A Float is always a number in Primer, so there is always a way to write it.
 function write_float(change written: Bytes, number: Float)
-    written.add_all("{number}".to_bytes())
+    written.add_text("{number}")
 end
 
 function write_text(change written: Bytes, text: Text)
-    const digits = "0123456789abcdef".to_bytes()
     written.add(34)
+    var plain = true  // most texts have nothing to escape: then they are added whole
+    for code in text.bytes()
+        if code < 32 or code == 34 or code == 92
+            plain = false
+            break
+        end
+    end
+    if plain
+        written.add_text(text)
+        written.add(34)
+        return
+    end
     for code in text.to_bytes()
         if code == 34
             written.add_all("\\\"".to_bytes())
@@ -388,6 +401,7 @@ function write_text(change written: Bytes, text: Text)
         else if code == 9
             written.add_all("\\t".to_bytes())
         else if code < 32
+            const digits = "0123456789abcdef".to_bytes()  // only here, where it is needed
             written.add_all("\\u00".to_bytes())
             written.add(digits[code.to_integer().shifted_right(4)])
             written.add(digits[code.to_integer().bit_and(0x0F)])
@@ -473,20 +487,27 @@ function skip_spaces(change reader: Reader)
     end
 end
 
+// The one character `code`, a `,`, a `:` or a bracket, if it is next: taken. As `takes`, with no word made
+// into bytes first, for what comes after every value.
+function takes_byte(change reader: Reader, code: Byte) returns Boolean
+    if reader.position < reader.data.length() and reader.data[reader.position] == code
+        reader.position = reader.position + 1
+        return true
+    end
+    return false
+end
+
 // True, and steps over it, if the text goes on with `word` here.
 function takes(change reader: Reader, word: Text) returns Boolean
-    const wanted = word.to_bytes()
-    if reader.position + wanted.length() > reader.data.length()
-        return false
-    end
     var index = 0
-    for code in wanted
-        if reader.data[reader.position + index] != code
+    for code in word.bytes()  // where the text is, with no copy
+        const at = reader.position + index
+        if at >= reader.data.length() or reader.data[at].to_integer() != code
             return false
         end
         index = index + 1
     end
-    reader.position = reader.position + wanted.length()
+    reader.position = reader.position + index
     return true
 end
 
@@ -521,7 +542,7 @@ function parse_list(change reader: Reader, depth: Integer) returns Value fails J
     reader.position = reader.position + 1
     var held: List<Value> = []
     skip_spaces(change reader)
-    if takes(change reader, word: "]")
+    if takes_byte(change reader, code: 93)
         return Value.list(items: move held)
     end
     var more = true
@@ -532,9 +553,9 @@ function parse_list(change reader: Reader, depth: Integer) returns Value fails J
         if reader.position >= reader.data.length()
             fail problem(reader, what: "the text ends inside a list: expected `,` or `]`")
         end
-        if takes(change reader, word: "]")
+        if takes_byte(change reader, code: 93)
             more = false
-        else if not takes(change reader, word: ",")
+        else if not takes_byte(change reader, code: 44)
             fail problem(reader, what: "expected `,` or `]` in a list, but found {found_at(reader)}")
         end
     end
@@ -548,7 +569,7 @@ function parse_object(change reader: Reader, depth: Integer) returns Value fails
     reader.position = reader.position + 1
     var held: Map<Text, Value> = [:]
     skip_spaces(change reader)
-    if takes(change reader, word: "\}")
+    if takes_byte(change reader, code: 125)
         return Value.object(fields: move held)
     end
     var more = true
@@ -565,7 +586,7 @@ function parse_object(change reader: Reader, depth: Integer) returns Value fails
         if reader.position >= reader.data.length()
             fail problem(reader, what: "the text ends inside an object: expected `:`")
         end
-        if not takes(change reader, word: ":")
+        if not takes_byte(change reader, code: 58)
             fail problem(reader, what: "expected `:` after the name of a field, but found {found_at(reader)}")
         end
         const one = try parse_value(change reader, depth: depth)
@@ -574,9 +595,9 @@ function parse_object(change reader: Reader, depth: Integer) returns Value fails
         if reader.position >= reader.data.length()
             fail problem(reader, what: "the text ends inside an object: expected `,` or `\}`")
         end
-        if takes(change reader, word: "\}")
+        if takes_byte(change reader, code: 125)
             more = false
-        else if not takes(change reader, word: ",")
+        else if not takes_byte(change reader, code: 44)
             fail problem(reader, what: "expected `,` or `\}` in an object, but found {found_at(reader)}")
         end
     end
@@ -611,6 +632,21 @@ function parse_number(change reader: Reader) returns Value fails JsonError
         if skip_digits(change reader) == 0
             fail problem(reader, what: "expected a digit after the `e` of a number")
         end
+    end
+    if whole and reader.position - start <= 18  // fits an Integer: read from the bytes, with no text made
+        var number = 0
+        var at = start
+        if reader.data[at] == 45
+            at = at + 1
+        end
+        while at < reader.position
+            number = number * 10 + reader.data[at].to_integer() - 48
+            at = at + 1
+        end
+        if reader.data[start] == 45
+            return Value.integer(value: 0 - number)
+        end
+        return Value.integer(value: number)
     end
     const written = reader.data.slice(start, length: reader.position - start).to_text() else ""
     if whole
@@ -689,6 +725,20 @@ end
 // A text in double quotes, with what follows each `\` worked out.
 function parse_text(change reader: Reader) returns Text fails JsonError
     reader.position = reader.position + 1
+    const length = reader.data.length()
+    var at = reader.position
+    while at < length  // most texts have no `\` and nothing below 32: then they are made from the bytes at once
+        const code = reader.data[at]
+        if code == 34 or code == 92 or code < 32
+            break
+        end
+        at = at + 1
+    end
+    if at < length and reader.data[at] == 34
+        const start = reader.position
+        reader.position = at + 1
+        return reader.data.slice(start, length: at - start).to_text() else fail problem(reader, what: "the text in double quotes is not UTF-8")
+    end
     var read: Bytes = []
     var open = true
     while open

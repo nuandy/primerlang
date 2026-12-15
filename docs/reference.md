@@ -221,7 +221,7 @@ take type parameters of their own: see [Generics](#generics). Map keys and the i
   larger unsigned type (`to_uint32`, `to_uint64`, `to_uint128`) and `wrapping_to_` a smaller one
 - **UInt64, Int128, UInt128:** the same, with `to_integer`, `to_uint64`, `to_int128` and `to_uint128` where a value
   may not fit, which fail with a `ConversionError`
-- **Bytes:** `length`, `is_empty`, `add`, `add_all`, `add_text`, `clear`, `slice(start, length:)`, `first`, `last`, `at(index)`, `contains`,
+- **Bytes:** `Bytes.zeros(count)`, and `length`, `is_empty`, `add`, `add_all`, `add_text`, `clear`, `slice(start, length:)`, `first`, `last`, `at(index)`, `contains`,
   `index_of`, `starts_with`, `ends_with`, `to_text`, and `data[index]`
 - **List:** `length`, `is_empty`, `add`, `add_all`, `pop`, `clear`, `insert(item, at:)`, `remove_at`, `take_at`, `slice(start, length:)`, `first`, `last`, `at(index)`,
   `contains`, `index_of`, `filter`, `map`, `any`, `all`, `find`, `sort`, `sort_by`, `reverse`, `sum`, `minimum`, `maximum`, `join`,
@@ -229,14 +229,18 @@ take type parameters of their own: see [Generics](#generics). Map keys and the i
   `find` gives the first item the function accepts, and `minimum` and `maximum` the smallest and the largest: each
   may be absent. `sum` adds up a list of Integer, Decimal or Float. `remove_at(index)` drops an item, and
   `take_at(index)` gives it to whoever asked, without a copy
-- **Map:** `length`, `is_empty`, `get`, `has`, `set(key, value:)`, `get_or_set(key, default:)`, `remove`, `clear`, `keys`, `values`,
+- **Map:** `length`, `is_empty`, `get`, `has`, `set(key, value:)`, `get_or_set(key, default:)`, `add_to(key, amount:)`, `remove`, `clear`, `keys`, `values`,
   `for key, value in map`, `for key in map`, and `entries[key]`
-  for an entry that exists (the program stops if it does not)
+  for an entry that exists (the program stops if it does not). `counts.add_to(word, amount: 1)`, on a map of
+  Integers, adds to the value of a key, or makes the entry when there is none: one lookup, and the key is
+  copied only for a new entry
 - **Set:** `length`, `is_empty`, `add`, `remove`, `clear`, `contains`, `union`, `intersection`, `difference`, `is_subset_of`,
   `to_list`, and `for item in set`. See [Sets and queues](#sets-and-queues)
 - **Queue:** `length`, `is_empty`, `add`, `take`, `first`, `clear`, `to_list`, and `for item in queue`
 - **Channel:** `send`, `receive`, `close`, and `for value in channel`
-- **Loops:** `for position, item in items` goes through a list, a set, a queue, `Bytes` or a channel and counts from 0
+- **Loops:** `for position, item in items` goes through a list, a set, a queue, `Bytes` or a channel and counts from 0.
+  `for word in text.split(" ")` makes no list: each piece is lent to the body in turn, as an item of a list is,
+  and `for byte in text.bytes()` reads the bytes where they are
 - **Global:** `range(from, to:)` (inclusive at both ends) and `range(from, below:)` (half-open: `from` up to `below - 1`)
 
 ### Decimal
@@ -303,6 +307,7 @@ const text = data.to_text() else "(not text)"
 | Rule | Detail |
 |---|---|
 | Writing one | A whole number is a `Byte` where a `Byte` is expected, and it is checked to be 0 to 255: `const a: Byte = 65`. A list written out is `Bytes` where `Bytes` are expected. |
+| Many zeros | `Bytes.zeros(count)` is `count` bytes, each 0, made at once: `var seen = Bytes.zeros(1000000)`. A count below 0 stops the program. |
 | Converting | `number.to_byte()` fails with a `ConversionError` when the number is outside 0 to 255, so the call says what happens then: `n.to_byte() else 0`. `byte.to_integer()` always works. |
 | Arithmetic | A `Byte` is calculated with like the whole numbers of a fixed size below: `+`, `-`, `*`, `%` and `divided_by` between two Bytes, and a result outside 0 to 255 stops the program. It can also be compared, sorted and used as a map key. |
 | Text | `text.to_bytes()` gives the UTF-8 bytes of a text. `bytes.to_text()` fails with a `ConversionError` when the bytes are not UTF-8. |
@@ -735,9 +740,10 @@ Five interfaces are built in:
 | `Hashable` | use as a `Map` key | `Integer`, `Text`, `Boolean`, `Byte`, the whole numbers of a fixed size, and any record or variant that lists it, provided every field is `Hashable`. |
 | `Json` | `json.encode` and `json.decode` | The numbers, `Text`, `Boolean`, a `List`, `Set` or `Queue` of them, a `Map` with `Text` keys, `T?`, and any record or variant that lists it, provided every field is `Json`. See [JSON](#json). |
 
-A map or a set hashes its keys with SipHash-1-3, keyed by a secret drawn anew for each run, so whoever
-chooses the keys, as the headers of a request or the names in a JSON object, cannot make them fall in one
-place of the map and make it slow.
+A map or a set of more than eight keys hashes them with SipHash-1-3, keyed by a secret drawn anew for
+each run, so whoever chooses the keys, as the headers of a request or the names in a JSON object, cannot
+make them fall in one place of the map and make it slow. One of eight keys or fewer has no hashes: a key is
+compared with each of them, which costs less than its hash, and which no choice of keys can slow either.
 
 A record or variant can have its own `==`, text form or hash in place of the ones made from its fields.
 It lists the interface and writes the function, as for
@@ -2176,7 +2182,7 @@ end
 | `value.get("name")` | The field of an object with that name, as a `json.Value?`. `nothing` if there is no such field, or the value is not an object. |
 | `value.item(0)` | The item of a list at that position. `nothing` if there is none, or the value is not a list. |
 | `value.as_text()`, `as_integer()`, `as_float()`, `as_boolean()` | What the value holds if it is of that kind, and `nothing` if it is not. `as_float` also takes a whole number. |
-| `value.items()`, `value.fields()` | The items of a list as a `List<json.Value>`, and the fields of an object as a `Map<Text, json.Value>`. Empty if the value is of another kind. |
+| `value.items()`, `value.fields()` | The items of a list as a `List<json.Value>`, and the fields of an object as a `Map<Text, json.Value>`. Empty if the value is of another kind. `for item in value.items()` and `for name, one in value.fields()` go through what the value holds, lent, with no copy made of it, when nothing in the loop could change the value. |
 | `value.is_absent()` | True for a field that is not there, and for JSON's own `null`. |
 | `match value` | A value is an ordinary variant, so `match` takes it apart too, with a case for each kind. |
 
@@ -2366,7 +2372,7 @@ Options:
 
 | | |
 |---|---|
-| Declaring | `add("--check", about: ...)` is an option that is given or not. A word after the names says that it takes a value: `add("-o, --output FILE", about: ...)`. An option can have a long name, a letter, or both. |
+| Declaring | `add("--check", about: ...)` is an option that is given or not. A word after the names says that it takes a value: `add("-o, --output FILE", about: ...)`. An option can have a long name, a letter, or both. A name is made of the letters a to z and A to Z, digits, `-` and `_`, as on a command line, and does not begin with `-`. |
 | Arguments | `takes("FILE", about: ...)` says what comes besides the options, as the help shows it: `FILE...` is one or more, `[FILE]` may be left out, `[FILE...]` is any number, and `FROM TO` is two. Without `takes`, the program takes none. |
 | How they are typed | `--output out.txt` or `--output=out.txt`, `-o out.txt` or `-oout.txt`. Letters go together: `-vq` is `-v -q`. Options and arguments come in any order. After `--`, everything is an argument, and `-` alone is one. |
 | Reading | `wanted.read(environment.arguments())` gives what was typed, or fails with an `OptionsError` whose `message` is for the person who typed it: ``Unknown option `--verbos`.``, ``` `--output` needs a value: `--output FILE`. ```, `Missing FILE.` |

@@ -441,11 +441,11 @@ end
 // itself.
 function current_task() returns Integer
     uses hardware
-    const key = state_word(992)
+    const key = memory.read_integer(memory.state(), at: 992)  // as `state_word` reads it: every block asks
     if key == 0
         return memory.as_integer(memory.state()) + 1152  // `main`'s
     end
-    const own = memory.read_integer(memory.as_address(hardware.read_system("tpidrro_el0").bit_and(-8)), at: key * 8)
+    const own = memory.read_integer(memory.offset_words(memory.as_address(hardware.read_system("tpidrro_el0").bit_and(-8)), count: key), at: 0)
     if own == 0
         return memory.as_integer(memory.state()) + 1152
     end
@@ -2410,8 +2410,8 @@ function allocate_shared(power: Integer) returns Integer
     else
         const size = 1.shifted_left(power)
         var count = 1
-        if power <= 9  // 4 KB of them, 32 at most: the others go to this thread's list
-            count = 4096.shifted_right(power).minimum(32)
+        if power <= 9  // 16 KB of them, 128 at most: the others go to this thread's list
+            count = 16384.shifted_right(power).minimum(128)
         end
         block = state_word(8)
         if block + size * count > state_word(16)
@@ -2478,7 +2478,8 @@ public function free(address: Integer)
     if power < 5 or power > 40
         stop_traced("Memory was given back when it was not in use: a mistake of the compiler.")
     end
-    if memory.read_integer(memory.as_address(current_task() + 552), at: 0) > 0  // inside a secret: zeros first
+    const task = current_task()
+    if memory.read_integer(memory.as_address(task + 552), at: 0) > 0  // inside a secret: zeros first
         var at = 8
         const size = 1.shifted_left(power)
         while at < size
@@ -2486,7 +2487,7 @@ public function free(address: Integer)
             at = at + 8
         end
     end
-    const head = memory.offset_words(own_heads(), count: power)
+    const head = memory.offset_words(memory.as_address(task + 224), count: power)  // `own_heads()`
     memory.write_integer(block, at: 0, value: 0 - power)
     memory.write_integer(block, at: 8, value: memory.read_integer(head, at: 0))
     memory.write_integer(head, at: 0, value: memory.as_integer(block))

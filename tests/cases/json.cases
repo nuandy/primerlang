@@ -5693,3 +5693,76 @@ main.primer:32:27 `json.encode` writes a value whose type is `Json`, but this is
 main.primer:33:20 Cannot tell what `json.decode` should read. Name the type: `json.decode<Order>(text)`.
 main.primer:34:20 `json.decode` reads a value whose type is `Json`, but this is Plain. Write `implements Json` after the name where `Plain` is declared.
 main.primer:35:35 `json.decode` reads JSON from a Text, but this is Integer.
+=== json: `for` over `items()` and `fields()` goes through what the value holds, as the copies would
+--- file main.primer
+module main
+
+import primer.console
+import primer.json
+
+function first_big(doc: json.Value) returns Integer
+    for item in doc.items()
+        const id = item.get("id").as_integer() else 0
+        if id > 1
+            return id
+        end
+    end
+    return -1
+end
+
+function main()
+    uses console
+    const doc = json.parse('[{"id": 1, "tags": ["a", "b"]}, {"id": 2, "tags": []}, {"id": 3}]') else
+        return
+    end
+    var total = 0
+    for item in doc.items()
+        total = total + (item.get("id").as_integer() else 0)
+        for tag in item.get("tags").items()
+            console.print("tag {tag.as_text() else "?"}")
+        end
+    end
+    console.print("total {total} first {first_big(doc)}")
+    const object = json.parse('{"b": 2, "a": [1, 2], "c": null}') else
+        return
+    end
+    for name, one in object.fields()
+        console.print("{name} = {json.write(one)}")
+    end
+    for name in object.fields()
+        console.print("key {name}")
+    end
+    var none = 0
+    for item in object.items()
+        none = none + 1
+    end
+    for item in doc.get("missing").items()
+        none = none + 1
+    end
+    for name in doc.fields()
+        none = none + 1
+    end
+    console.print("none {none}")
+    var changing = json.parse('[1, 2, 3]') else
+        return
+    end
+    var seen = 0
+    for item in changing.items()
+        seen = seen + 1
+        changing = json.Value.null
+    end
+    console.print("seen {seen} {json.write(changing)}")
+end
+--- run
+--- prints
+tag a
+tag b
+total 6 first 2
+b = 2
+a = [1,2]
+c = null
+key b
+key a
+key c
+none 0
+seen 3 null

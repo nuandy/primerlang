@@ -613,6 +613,8 @@ function map_method(key: types.Type, value: types.Type, name: Text) returns Sign
         return changing([takes("key", type: key.copy()), takes("value", type: value.copy())], moves: ["key", "value"])
     else if name == "get_or_set"
         return Signature(parameters: [takes("key", type: key.copy()), takes("default", type: value.copy())], returns: value.copy(), fails: [], mutates: true, moves: ["key", "default"], special: "")
+    else if name == "add_to" and value == types.Type.integer  // one lookup; the key is lent, and copied only when it is new
+        return changing([takes("key", type: key.copy()), takes("amount", type: types.Type.integer)], moves: [])
     else if name == "remove"
         return changing([takes("key", type: key.copy())], moves: [])
     else if name == "take"
@@ -857,7 +859,7 @@ public function method_names(receiver: types.Type) returns List<Text>
     example not method_names(types.Type.list(item: types.Type.boolean)).contains("sum")
 
     const known = ["absolute", "accept", "acos", "asin", "atan", "cos", "exp", "gcd", "lcm", "log", "log10", "log2", "power", "sin", "tan", "add", "add_all", "add_text", "all", "any", "at", "bit_and", "bit_not", "bit_or", "bit_xor", "bytes", "ceiling",
-        "characters", "clear", "close", "close_input", "close_write", "contains", "difference", "divided_by", "ends_with", "filter", "find", "first", "floor", "get", "get_or_set", "has", "index_of", "insert", "intersection",
+        "add_to", "characters", "clear", "close", "close_input", "close_write", "contains", "difference", "divided_by", "ends_with", "filter", "find", "first", "floor", "get", "get_or_set", "has", "index_of", "insert", "intersection",
         "is_digit", "is_empty", "is_letter", "is_subset_of", "is_whitespace", "join", "keys", "kill", "last", "last_index_of", "length", "lines", "map", "maximum", "minimum", "pop", "port", "read", "read_errors", "read_output",
         "receive", "receive_from", "remove", "remove_at", "repeat", "replace", "reverse", "round", "round_with", "send", "send_to", "set", "shifted_left", "shifted_right", "slice", "sort", "sort_by",
         "split", "square_root", "starts_with", "sum", "take", "take_at", "to_byte", "to_bytes", "to_decimal", "to_float", "to_int128", "to_int16", "to_int32", "to_int8",

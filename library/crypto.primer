@@ -62,16 +62,18 @@ public function sha256(data: Bytes) returns Bytes
     example sha256("abc".to_bytes()).slice(0, length: 4) == [0xba, 0x78, 0x16, 0xbf]
 
     // The message is the data, one bit that is 1, zeros, and the length of the data in bits as
-    // eight bytes, so that the whole is a number of blocks of 64 bytes.
-    var message = data.copy()
-    message.add(0x80)
-    while message.length() % 64 != 56
-        message.add(0)
+    // eight bytes, so that the whole is a number of blocks of 64 bytes. The blocks that are all data
+    // are read where they are, and only the end is made again: the data is not copied.
+    const in_blocks = data.length() - data.length() % 64
+    var ending = data.slice(in_blocks, length: data.length() - in_blocks)
+    ending.add(0x80)
+    while ending.length() % 64 != 56
+        ending.add(0)
     end
     const bit_count = data.length() * 8
     var shift = 56
     while shift >= 0
-        message.add(bit_count.shifted_right(shift).bit_and(0xFF).to_byte() else 0)
+        ending.add(bit_count.shifted_right(shift).bit_and(0xFF).to_byte() else 0)
         shift = shift - 8
     end
 
@@ -83,9 +85,15 @@ public function sha256(data: Bytes) returns Bytes
         words.add(0)
     end
     var start = 0
-    while start < message.length()
-        for index in range(0, to: 15)
-            words[index] = word_at(message, position: start + index * 4)
+    while start < in_blocks + ending.length()
+        if start < in_blocks
+            for index in range(0, to: 15)
+                words[index] = word_at(data, position: start + index * 4)
+            end
+        else
+            for index in range(0, to: 15)
+                words[index] = word_at(ending, position: start - in_blocks + index * 4)
+            end
         end
         for index in range(16, to: 63)
             const early = words[index - 15]
