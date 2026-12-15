@@ -1,0 +1,48 @@
+// Binary trees, made and walked and given back, as in the Benchmarks Game but without its stretch
+// tree: what a block of memory costs.
+//
+//     sh benchmarks/run.sh     runs it beside the same program in Rust, Go and Python
+module trees
+
+import primer.console
+
+variant Tree
+    node(left: Tree, right: Tree)
+    leaf
+end
+
+function make(depth: Integer) returns Tree
+    if depth == 0
+        return Tree.leaf
+    end
+    return Tree.node(left: make(depth - 1), right: make(depth - 1))
+end
+
+function check(self: Tree) returns Integer
+    match self
+        case node(left, right)
+            return 1 + left.check() + right.check()
+        case leaf
+            return 1
+    end
+end
+
+function main()
+    uses console
+    const max_depth = 18
+    const long_lived = make(max_depth)
+    var total = 0
+    var depth = 4
+    while depth <= max_depth
+        var iterations = 1
+        for k in range(0, below: max_depth - depth + 4)
+            iterations = iterations * 2
+        end
+        for i in range(0, below: iterations)
+            const tree = make(depth)
+            total = total + tree.check()
+        end
+        depth = depth + 2
+    end
+    console.print("{total} {long_lived.check()}")
+end

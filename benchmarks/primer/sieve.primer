@@ -1,0 +1,24 @@
+// How many primes are below 20,000,000, by the sieve of Eratosthenes: a byte for each number.
+//
+//     sh benchmarks/run.sh     runs it beside the same program in Rust, Go and Python
+module sieve
+
+import primer.console
+
+function main()
+    uses console
+    const limit = 20000000
+    var composite = Bytes.zeros(limit)
+    var count = 0
+    for i in range(2, below: limit)
+        if composite[i] == 0
+            count = count + 1
+            var j = i * i
+            while j < limit
+                composite[j] = 1
+                j = j + i
+            end
+        end
+    end
+    console.print("{count}")
+end

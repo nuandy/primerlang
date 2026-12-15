@@ -1,0 +1,17 @@
+// The SHA-256 hash of 64 MiB, written in Primer, with the time it takes to make the bytes.
+//
+//     sh benchmarks/run.sh     runs it beside the same program in Rust, Go and Python
+module sha
+
+import primer.console
+import primer.crypto
+
+function main()
+    uses console
+    var data: Bytes = []
+    for i in range(0, below: 67108864)
+        data.add((i % 251).to_byte() else 0)
+    end
+    const digest = crypto.sha256(data)
+    console.print("{digest[0]} {digest[1]} {digest[2]} {digest[3]}")
+end

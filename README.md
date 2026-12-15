@@ -102,6 +102,9 @@ primer build examples/calculator/calculator.primer -o /tmp/calculator  # compile
 `examples/` has a program for most of the language and the standard library, from ownership and
 generics to a web server, TLS and a store that survives a crash.
 
+`benchmarks/` has seven programs written the same way in Primer, Rust, Go and Python, with how long
+each takes: see [the benchmarks](benchmarks/README.md).
+
 ## What comes with it
 
 - **Native speed without LLVM or a garbage collector:** every value has one owner (lent to calls,

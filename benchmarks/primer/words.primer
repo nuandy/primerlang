@@ -1,0 +1,29 @@
+// How many different words there are in 2,000,000, and how often the commonest comes: text, split, and
+// a map.
+//
+//     sh benchmarks/run.sh     runs it beside the same program in Rust, Go and Python
+module words
+
+import primer.console
+
+function main()
+    uses console
+    var seed = 42
+    var parts: List<Text> = []
+    for i in range(0, below: 2000000)
+        seed = (seed * 1103515245 + 12345) % 2147483648
+        parts.add("w{seed % 50000}")
+    end
+    const text = parts.join(" ")
+    var counts: Map<Text, Integer> = [:]
+    for word in text.split(" ")
+        counts.add_to(word, amount: 1)
+    end
+    var most = 0
+    for word, count in counts
+        if count > most
+            most = count
+        end
+    end
+    console.print("{counts.length()} {most}")
+end
