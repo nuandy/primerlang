@@ -314,6 +314,8 @@ const text = data.to_text() else "(not text)"
 | Files | `files.read_bytes(path)` and `files.write_bytes(path, contents:)` read and write a file exactly as it is. `files.read(path)` fails with a `FileError` when the file is not UTF-8. `files.read_part` and `files.write_part` do the same for a [part of a file](#parts-of-a-file). |
 | Ownership | `Bytes` has one owner, like a list: it is lent, changed with `change`, given away with `move` and copied with `.copy()`. A `Byte` is copied automatically, like an `Integer`. |
 
+`examples/primes.primer` finds primes with the sieve of Eratosthenes, a byte of `Bytes.zeros` for each number.
+
 #### Whole numbers of a fixed size
 
 `Int8`, `Int16`, `Int32` and `Int128` are whole numbers of 8, 16, 32 and 128 bits that can be negative. `UInt16`,

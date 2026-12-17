@@ -1,0 +1,249 @@
+// Prime numbers: whether a number is one, the primes it is made of, and the primes up to a limit.
+//
+//     ./primer run examples/primes.primer 97 91 360      each number: prime, or the primes it is made of
+//     ./primer run examples/primes.primer --below 50     the primes below 50
+//     ./primer run examples/primes.primer --count 10000000
+//                                                        how many primes there are below ten million
+//     ./primer run examples/primes.primer --nth 1000     the thousandth prime
+//     ./primer run examples/primes.primer --help
+//
+// One number is divided by 2, by 3, and then by each number one either side of a multiple of 6, up to its
+// square root: every other number is a multiple of 2 or of 3. Many numbers at once go through the sieve of
+// Eratosthenes, in `Bytes.zeros`: a byte for each number, and each prime crosses out its multiples.
+module primes_example
+
+import primer.console
+import primer.environment
+import primer.options
+
+// The most numbers the sieve is given: a byte each, so a gigabyte.
+function largest_sieve() returns Integer
+    return 1000000000
+end
+
+// The largest `--nth`: the sieve for it, 40,000,000 × (log + log log), is below `largest_sieve()`.
+function largest_nth() returns Integer
+    return 40000000
+end
+
+// Whether `number` is prime: greater than 1, and divided by no number but 1 and itself.
+function is_prime(number: Integer) returns Boolean
+    example is_prime(2)
+    example is_prime(97)
+    example not is_prime(1)
+    example not is_prime(91)
+    example not is_prime(-7)
+
+    if number < 4
+        return number >= 2
+    end
+    if number % 2 == 0 or number % 3 == 0
+        return false
+    end
+    var divisor = 5
+    while divisor <= number.divided_by(divisor)  // divisor × divisor ≤ number, which may not fit an Integer
+        if number % divisor == 0 or number % (divisor + 2) == 0
+            return false
+        end
+        divisor = divisor + 6
+    end
+    return true
+end
+
+// The primes that `number` is made of, the smallest first, each as often as it divides it.
+function factors(number: Integer) returns List<Integer>
+    example factors(91) == [7, 13]
+    example factors(360) == [2, 2, 2, 3, 3, 5]
+    example factors(97) == [97]
+    example factors(1) == []
+
+    var left = number
+    var found: List<Integer> = []
+    var divisor = 2
+    while divisor <= left.divided_by(divisor)
+        while left % divisor == 0
+            found.add(divisor)
+            left = left.divided_by(divisor)
+        end
+        if divisor == 2
+            divisor = 3
+        else
+            divisor = divisor + 2
+        end
+    end
+    if left > 1
+        found.add(left)
+    end
+    return found
+end
+
+// What is said of one number: that it is prime, or the primes it is made of, each with its power.
+function described(number: Integer) returns Text
+    example described(97) == "97 is prime."
+    example described(360) == "360 = 2^3 × 3^2 × 5"
+    example described(1) == "1 is neither prime nor made of primes."
+
+    if number < 2
+        return "{number} is neither prime nor made of primes."
+    end
+    const found = factors(number)
+    if found.length() == 1
+        return "{number} is prime."
+    end
+    var parts: List<Text> = []
+    var position = 0
+    while position < found.length()
+        const prime = found[position]
+        var power = 0
+        while position < found.length() and found[position] == prime
+            power = power + 1
+            position = position + 1
+        end
+        if power == 1
+            parts.add("{prime}")
+        else
+            parts.add("{prime}^{power}")
+        end
+    end
+    return "{number} = {parts.join(" × ")}"
+end
+
+// The sieve below `limit`: the byte of each number is 0 when it is prime, and 1 when it is not.
+function sieve(limit: Integer) returns Bytes
+    var crossed = Bytes.zeros(limit.maximum(2))
+    crossed[0] = 1
+    crossed[1] = 1
+    var prime = 2
+    while prime <= (limit - 1).divided_by(prime)
+        if crossed[prime] == 0
+            var multiple = prime * prime
+            while multiple < limit
+                crossed[multiple] = 1
+                multiple = multiple + prime
+            end
+        end
+        prime = prime + 1
+    end
+    return crossed
+end
+
+// The primes below `limit`, the smallest first.
+function primes_below(limit: Integer) returns List<Integer>
+    example primes_below(20) == [2, 3, 5, 7, 11, 13, 17, 19]
+    example primes_below(2) == []
+
+    const crossed = sieve(limit)
+    var found: List<Integer> = []
+    for number, byte in crossed
+        if byte == 0 and number < limit
+            found.add(number)
+        end
+    end
+    return found
+end
+
+// How many primes there are below `limit`.
+function count_below(limit: Integer) returns Integer
+    example count_below(100) == 25
+    example count_below(1000) == 168
+
+    var count = 0
+    for number, byte in sieve(limit)
+        if byte == 0 and number < limit
+            count = count + 1
+        end
+    end
+    return count
+end
+
+// The `n`th prime, counting 2 as the first. The sieve goes as far as n × (log n + log log n), which is
+// more than the nth prime from the sixth on.
+function nth_prime(n: Integer) returns Integer
+    example nth_prime(1) == 2
+    example nth_prime(6) == 13
+    example nth_prime(1000) == 7919
+
+    var limit = 15
+    if n >= 6
+        const size = n.to_float()
+        limit = (size * (size.log() + size.log().log())).to_integer() + 1
+    end
+    var seen = 0
+    for number, byte in sieve(limit)
+        if byte == 0
+            seen = seen + 1
+            if seen == n
+                return number
+            end
+        end
+    end
+    return 0
+end
+
+// A whole number from 1 to `largest`, from what was typed; or nothing.
+function limit_of(written: Text, largest: Integer) returns Integer?
+    example limit_of("100", largest: 1000) == 100
+    example limit_of("0", largest: 1000) == nothing
+    example limit_of("ten", largest: 1000) == nothing
+
+    const limit = written.to_integer() else return nothing
+    if limit < 1 or limit > largest
+        return nothing
+    end
+    return limit
+end
+
+function main() returns Integer
+    uses console, environment
+    var wanted = options.declare("primes", about: "Says whether numbers are prime, and finds the primes up to a limit.")
+    wanted.add("-b, --below LIMIT", about: "the primes below LIMIT")
+    wanted.add("-c, --count LIMIT", about: "how many primes there are below LIMIT")
+    wanted.add("-n, --nth N", about: "the Nth prime, 2 being the first")
+    wanted.takes("[NUMBER...]", about: "each is said to be prime, or the primes it is made of")
+
+    const given = wanted.read(environment.arguments()) else
+        console.print_error(error.message)
+        console.print_error(wanted.usage())
+        return 2
+    end
+    if given.has("help")
+        console.print(wanted.help())
+        return 0
+    end
+    if const written = given.value("below")
+        const limit = limit_of(written, largest: largest_sieve()) else
+            console.print_error("`--below` needs a whole number from 1 to {largest_sieve()}, not `{written}`.")
+            return 2
+        end
+        var shown: List<Text> = []
+        for prime in primes_below(limit)
+            shown.add("{prime}")
+        end
+        console.print(shown.join(" "))
+    end
+    if const written = given.value("count")
+        const limit = limit_of(written, largest: largest_sieve()) else
+            console.print_error("`--count` needs a whole number from 1 to {largest_sieve()}, not `{written}`.")
+            return 2
+        end
+        console.print("{count_below(limit)} primes are below {limit}.")
+    end
+    if const written = given.value("nth")
+        const n = limit_of(written, largest: largest_nth()) else
+            console.print_error("`--nth` needs a whole number from 1 to {largest_nth()}, not `{written}`.")
+            return 2
+        end
+        console.print("Prime number {n} is {nth_prime(n)}.")
+    end
+    for written in given.arguments
+        const number = written.to_integer() else
+            console.print_error("`{written}` is not a whole number.")
+            return 2
+        end
+        console.print(described(number))
+    end
+    if given.arguments.is_empty() and not given.has("below") and not given.has("count") and not given.has("nth")
+        console.print(wanted.usage())
+    end
+    return 0
+end

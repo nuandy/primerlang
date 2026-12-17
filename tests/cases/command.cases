@@ -21170,6 +21170,50 @@ $PRIMER/examples/process.primer: no errors.
 console
 process
 not checked: what the programs it starts do
+=== check: every primer file in the repository (primes)
+--- primer check $PRIMER/examples/primes.primer
+--- prints
+$PRIMER/examples/primes.primer: no errors.
+=== check: every primer file in the repository (primes, effects)
+--- primer check --effects $PRIMER/examples/primes.primer
+--- prints
+console
+environment
+=== examples: the prime numbers of examples/primes.primer
+--- primer run $PRIMER/examples/primes.primer 97 91 360 1
+--- prints
+97 is prime.
+91 = 7 × 13
+360 = 2^3 × 3^2 × 5
+1 is neither prime nor made of primes.
+--- primer run $PRIMER/examples/primes.primer --below 50
+--- prints
+2 3 5 7 11 13 17 19 23 29 31 37 41 43 47
+--- primer run $PRIMER/examples/primes.primer --count 1000000 --nth 1000
+--- prints
+78498 primes are below 1000000.
+Prime number 1000 is 7919.
+--- primer run $PRIMER/examples/primes.primer --help
+--- prints
+Usage: primes [OPTIONS] [NUMBER...]
+
+Says whether numbers are prime, and finds the primes up to a limit.
+
+  [NUMBER...]        each is said to be prime, or the primes it is made of
+
+Options:
+  -b, --below LIMIT  the primes below LIMIT
+  -c, --count LIMIT  how many primes there are below LIMIT
+  -n, --nth N        the Nth prime, 2 being the first
+  -h, --help         show this help
+--- primer test $PRIMER/examples/primes.primer
+--- prints
+22 example(s) passed, 0 failed.
+=== examples: examples/primes.primer says what is wrong with a limit
+--- primer run $PRIMER/examples/primes.primer --nth 0
+--- says
+`--nth` needs a whole number from 1 to 40000000, not `0`.
+--- status 2
 === check: every primer file in the repository (63)
 --- primer check $PRIMER/examples/record_replay.primer
 --- prints
