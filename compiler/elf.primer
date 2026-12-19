@@ -30,16 +30,16 @@ end
 // (with the DTB pointer in x0), U-Boot `booti`, and Raspberry Pi firmware.
 public function kernel_linux_image(code: Bytes) returns Bytes
     var image: Bytes = []
-    add_number(change image, number: 335545344, size: 4)  // b #4096 (jumps over 4 KB header page to _start)
-    add_number(change image, number: 0, size: 4)          // code1
-    add_number(change image, number: 0, size: 8)          // text_offset (0 = anywhere, 2 MB aligned)
+    add_number(change image, number: 335545344, size: 4)             // b #4096 (jumps over 4 KB header page to _start)
+    add_number(change image, number: 0, size: 4)                     // code1
+    add_number(change image, number: 0, size: 8)                     // text_offset (0 = anywhere, 2 MB aligned)
     add_number(change image, number: code.length() + 4096, size: 8)  // effective image size
-    add_number(change image, number: 10, size: 8)         // flags: little-endian, 4 KB pages, anywhere in RAM
-    add_number(change image, number: 0, size: 8)          // res2
-    add_number(change image, number: 0, size: 8)          // res3
-    add_number(change image, number: 0, size: 8)          // res4
-    add_number(change image, number: 1682788929, size: 4) // magic "ARM\x64" (0x644d5241)
-    add_number(change image, number: 0, size: 4)          // res5
+    add_number(change image, number: 10, size: 8)                    // flags: little-endian, 4 KB pages, anywhere in RAM
+    add_number(change image, number: 0, size: 8)                     // res2
+    add_number(change image, number: 0, size: 8)                     // res3
+    add_number(change image, number: 0, size: 8)                     // res4
+    add_number(change image, number: 1682788929, size: 4)            // magic "ARM\x64" (0x644d5241)
+    add_number(change image, number: 0, size: 4)                     // res5
     while image.length() < 4096
         image.add(0)
     end
