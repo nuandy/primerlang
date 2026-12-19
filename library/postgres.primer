@@ -12,9 +12,17 @@
 //     pg.close(conn)
 //
 // Supports plaintext TCP and TLS 1.3 (`start_tls` / `start_tls_trusting` via PostgreSQL SSLRequest +
-// `primer.tls`), SCRAM-SHA-256 (RFC 5802 / RFC 7677) and cleartext/trust authentication, the
-// parameterized Extended Query Protocol (`$1, $2, ...`), Simple Query Protocol (DDL / migrations),
-// transactions (`begin`, `commit`, `rollback`), and asynchronous `LISTEN` / `NOTIFY` notifications.
+// `primer.tls`, or `start_with` and the `sslmode` of a URL), SCRAM-SHA-256 (RFC 5802 / RFC 7677, with
+// SASLprep) and cleartext/trust authentication, the parameterized Extended Query Protocol (`$1, $2, ...`),
+// Simple Query Protocol (DDL / migrations), transactions (`begin`, `commit`, `rollback`), and asynchronous
+// `LISTEN` / `NOTIFY` notifications.
+//
+// The server has to prove that it knows the password: a server that starts SCRAM-SHA-256 and then says
+// that authentication succeeded without sending its signature is refused. A password is sent in
+// cleartext only over TLS: a server that asks for one over plain TCP is refused, so that whoever is in
+// the middle cannot ask for it. `COPY ... FROM STDIN` and `COPY ... TO STDOUT` are not supported: the
+// first is refused to the server, which ends the statement with an error, and the rows of the second are
+// read and dropped, and the call fails.
 module postgres
 
 import primer.clock
@@ -31,7 +39,9 @@ public record PgError
     detail: Text
 end
 
-public record Config
+// What `parse_url` reads from a URL. It holds the password, so it is a secret record: it cannot be
+// printed or copied, and is wiped from memory when it is freed.
+public secret record Config
     host: Text
     port: Integer
     user: Text
@@ -57,7 +67,8 @@ end
 public secret record Session
     use_tls: Boolean
     secure: tls.Session
-    incoming: Bytes
+    incoming: Bytes  // what has come from the server and is not read yet, from `consumed` on
+    consumed: Integer
     tx_status: Text
     backend_pid: Integer
     backend_key: Integer
@@ -77,6 +88,10 @@ end
 public function parse_url(address: Text) returns Config fails PgError
     example (parse_url("postgres://alice:s3cr3t@db.example.com:5433/app?sslmode=require") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).port == 5433
     example (parse_url("postgresql://localhost/mydb") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).database == "mydb"
+    example (parse_url("postgres://u@[::1]:6543/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).host == "::1"
+    example (parse_url("postgres://u@[::1]:6543/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).port == 6543
+    example (parse_url("postgres://u:p@ss@host/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).host == "host"
+    example (parse_url("postgres://host/db?sslmode=requir") else Config(host: "failed", port: 0, user: "", password: "", database: "", sslmode: "")).host == "failed"
 
     var rest = address.trim()
     if rest.starts_with("postgresql://")
@@ -95,7 +110,7 @@ public function parse_url(address: Text) returns Config fails PgError
 
     var auth_part = ""
     var host_and_path = rest.copy()
-    if const at_pos = rest.index_of("@")
+    if const at_pos = rest.last_index_of("@")
         auth_part = rest.slice(0, length: at_pos)
         host_and_path = rest.slice(at_pos + 1, length: rest.length() - at_pos - 1)
     end
@@ -124,18 +139,33 @@ public function parse_url(address: Text) returns Config fails PgError
     end
 
     var host = "127.0.0.1"
-    var port = 5432
-    if not host_port.is_empty()
-        if const colon = host_port.index_of(":")
-            host = host_port.slice(0, length: colon)
-            const p_str = host_port.slice(colon + 1, length: host_port.length() - colon - 1)
-            const parsed_port = p_str.to_integer() else
-                fail PgError(message: "Invalid port `{p_str}` in PostgreSQL URL", code: "", detail: "")
-            end
-            port = parsed_port
-        else
-            host = host_port.copy()
+    var port_text = ""
+    if host_port.starts_with("[")  // an IPv6 address: [::1]:5432
+        const bracket = host_port.index_of("]") else
+            fail PgError(message: "PostgreSQL URL has `[` without `]` around its host", code: "", detail: "")
         end
+        host = host_port.slice(1, length: bracket - 1)
+        const after = host_port.slice(bracket + 1, length: host_port.length() - bracket - 1)
+        if after.starts_with(":")
+            port_text = after.slice(1, length: after.length() - 1)
+        else if not after.is_empty()
+            fail PgError(message: "PostgreSQL URL has `{after}` after its host, where only `:` and a port may be", code: "", detail: "")
+        end
+    else if const colon = host_port.index_of(":")
+        host = host_port.slice(0, length: colon)
+        port_text = host_port.slice(colon + 1, length: host_port.length() - colon - 1)
+    else if not host_port.is_empty()
+        host = host_port.copy()
+    end
+    var port = 5432
+    if not port_text.is_empty()
+        const parsed_port = port_text.to_integer() else
+            fail PgError(message: "Invalid port `{port_text}` in PostgreSQL URL", code: "", detail: "")
+        end
+        if parsed_port < 1 or parsed_port > 65535
+            fail PgError(message: "Invalid port `{port_text}` in PostgreSQL URL", code: "", detail: "")
+        end
+        port = parsed_port
     end
 
     var sslmode = "prefer"
@@ -145,6 +175,9 @@ public function parse_url(address: Text) returns Config fails PgError
                 sslmode = pair.slice(8, length: pair.length() - 8)
             end
         end
+    end
+    if not ["disable", "allow", "prefer", "require", "verify-ca", "verify-full"].contains(sslmode)
+        fail PgError(message: "Unknown sslmode `{sslmode}` in PostgreSQL URL: it is one of disable, allow, prefer, require, verify-ca and verify-full", code: "", detail: "")
     end
 
     return Config(host: move host, port: port, user: move user, password: move password, database: move database, sslmode: move sslmode)
@@ -159,6 +192,11 @@ public function param_integer(value: Integer) returns Text?
 end
 
 public function param_float(value: Float) returns Text?
+    return "{value}"
+end
+
+public function param_decimal(value: Decimal) returns Text?
+    example param_decimal(12.50) == "12.50"
     return "{value}"
 end
 
@@ -325,7 +363,7 @@ function scram_finish(password: Text, client_nonce: Text, client_first_bare: Tex
             iterations = part.slice(2, length: part.length() - 2).to_integer() else 0
         end
     end
-    if not server_nonce.starts_with(client_nonce) or salt_b64.is_empty() or iterations < 1
+    if not server_nonce.starts_with(client_nonce) or server_nonce.length() <= client_nonce.length() or salt_b64.is_empty() or iterations < 1
         fail PgError(message: "Invalid SCRAM-SHA-256 server-first-message", code: "", detail: server_first.copy())
     end
     if iterations > 1000000
@@ -349,6 +387,324 @@ function scram_finish(password: Text, client_nonce: Text, client_first_bare: Tex
         client_final: "{without_proof},p={encoding.to_base64(proof)}",
         expected_server_sig: move expected_sig
     )
+end
+
+// ----- SASLprep (RFC 4013), for the password that SCRAM-SHA-256 hashes -----
+
+// The code points of text.
+function code_points(text: Text) returns List<Integer>
+    example code_points("aé€") == [0x61, 0xE9, 0x20AC]
+
+    var points: List<Integer> = []
+    const bytes = text.to_bytes()
+    var at = 0
+    while at < bytes.length()
+        const first = bytes[at].to_integer()
+        var size = 1
+        var point = first
+        if first >= 0xF0
+            size = 4
+            point = first.bit_and(0x07)
+        else if first >= 0xE0
+            size = 3
+            point = first.bit_and(0x0F)
+        else if first >= 0xC0
+            size = 2
+            point = first.bit_and(0x1F)
+        end
+        var i = 1
+        while i < size and at + i < bytes.length()
+            point = point.shifted_left(6).bit_or(bytes[at + i].to_integer().bit_and(0x3F))
+            i = i + 1
+        end
+        points.add(point)
+        at = at + size
+    end
+    return points
+end
+
+// Text of code points, in UTF-8.
+function text_of(points: List<Integer>) returns Text
+    example text_of([0x61, 0xE9, 0x20AC, 0x1F600]) == "aé€😀"
+
+    var out: Bytes = []
+    for point in points
+        if point < 0x80
+            out.add(point.to_byte() else 0)
+        else if point < 0x800
+            out.add((0xC0 + point.shifted_right(6)).to_byte() else 0)
+            out.add((0x80 + point.bit_and(0x3F)).to_byte() else 0)
+        else if point < 0x10000
+            out.add((0xE0 + point.shifted_right(12)).to_byte() else 0)
+            out.add((0x80 + point.shifted_right(6).bit_and(0x3F)).to_byte() else 0)
+            out.add((0x80 + point.bit_and(0x3F)).to_byte() else 0)
+        else
+            out.add((0xF0 + point.shifted_right(18)).to_byte() else 0)
+            out.add((0x80 + point.shifted_right(12).bit_and(0x3F)).to_byte() else 0)
+            out.add((0x80 + point.shifted_right(6).bit_and(0x3F)).to_byte() else 0)
+            out.add((0x80 + point.bit_and(0x3F)).to_byte() else 0)
+        end
+    end
+    return out.to_text() else ""
+end
+
+// A code point in base 16, as Unicode writes it: at least four digits.
+function hex_of(point: Integer) returns Text
+    example hex_of(0x2168) == "2168"
+    example hex_of(0xE9) == "00E9"
+
+    const digits = "0123456789ABCDEF"
+    var out = ""
+    var rest = point
+    while rest > 0 or out.length() < 4
+        out = digits.slice(rest % 16, length: 1) + out
+        rest = rest.divided_by(16)
+    end
+    return out
+end
+
+// Whether a code point is in one of the ranges: first, last, first, last, ..., in order.
+function in_ranges(point: Integer, ranges: List<Integer>) returns Boolean
+    example in_ranges(5, ranges: [1, 2, 4, 6, 9, 9])
+    example not in_ranges(3, ranges: [1, 2, 4, 6, 9, 9])
+
+    var low = 0
+    var high = ranges.length().divided_by(2) - 1
+    while low <= high
+        const middle = (low + high).divided_by(2)
+        if point < ranges[middle * 2]
+            high = middle - 1
+        else if point > ranges[middle * 2 + 1]
+            low = middle + 1
+        else
+            return true
+        end
+    end
+    return false
+end
+
+// The password as SCRAM-SHA-256 hashes it: prepared with SASLprep (RFC 4013), as libpq and the server do.
+// A password of ASCII alone is used as it is. Otherwise what is mapped to nothing is taken out and the
+// spaces of other scripts become ` `; a password with a prohibited code point, or that mixes the two
+// directions of writing as RFC 3454 6 forbids, is used as it is, as libpq does. A password that Unicode
+// NFKC normalization would change fails: this client does not normalize, and the hash would not be the
+// server's.
+function saslprep(password: Text) returns Text fails PgError
+    example (saslprep("pencil") else "") == "pencil"
+    example (saslprep(text_of([0x49, 0xAD, 0x58])) else "") == "IX"
+    example (saslprep(text_of([0x61, 0x3000, 0x62])) else "") == "a b"
+    example (saslprep(text_of([0xE9, 0x7])) else "") == text_of([0xE9, 0x7])
+    example (saslprep(text_of([0x627, 0x31])) else "") == text_of([0x627, 0x31])
+    example (saslprep(text_of([0x2168])) else "failed") == "failed"
+
+    var ascii = true
+    for byte in password.to_bytes()
+        if byte.to_integer() >= 0x80
+            ascii = false
+        end
+    end
+    if ascii
+        return password.copy()
+    end
+    var mapped: List<Integer> = []
+    for point in code_points(password)
+        if point == 0xAD or point == 0x34F or point == 0x1806 or (point >= 0x180B and point <= 0x180D) or (point >= 0x200B and point <= 0x200D) or point == 0x2060 or (point >= 0xFE00 and point <= 0xFE0F) or point == 0xFEFF
+            continue  // RFC 3454 B.1: mapped to nothing
+        end
+        if point == 0xA0 or point == 0x1680 or (point >= 0x2000 and point <= 0x200A) or point == 0x202F or point == 0x205F or point == 0x3000
+            mapped.add(0x20)  // RFC 3454 C.1.2: a space of another script
+            continue
+        end
+        mapped.add(point)
+    end
+    const banned = prohibited()
+    const backwards = right_to_left()
+    const forwards = left_to_right()
+    var any_backwards = false
+    var any_forwards = false
+    for point in mapped
+        if in_ranges(point, ranges: banned)
+            return password.copy()
+        end
+        if in_ranges(point, ranges: backwards)
+            any_backwards = true
+        else if (point >= 0x41 and point <= 0x5A) or (point >= 0x61 and point <= 0x7A) or in_ranges(point, ranges: forwards)
+            any_forwards = true
+        end
+    end
+    if any_backwards and (any_forwards or mapped.is_empty() or not in_ranges(mapped[0], ranges: backwards) or not in_ranges(mapped[mapped.length() - 1], ranges: backwards))
+        return password.copy()
+    end
+    const changing = nfkc_unstable()
+    for point in mapped
+        if in_ranges(point, ranges: changing)
+            fail PgError(message: "The password has a character (U+{hex_of(point)}) that SASLprep would change by Unicode NFKC normalization, which primer.postgres does not do, so it cannot make the hash the server expects. Use a password without it.", code: "", detail: "")
+        end
+    end
+    return text_of(mapped)
+end
+
+// The code points that Unicode NFKC normalization can change, or that can join the one before them, in
+// ranges: first, last, first, last, ... (Unicode 15.1.0).
+function nfkc_unstable() returns List<Integer>
+    return [
+        0xA0, 0xA0, 0xA8, 0xA8, 0xAA, 0xAA, 0xAF, 0xAF, 0xB2, 0xB5, 0xB8, 0xBA, 0xBC, 0xBE, 0x132, 0x133,
+        0x13F, 0x140, 0x149, 0x149, 0x17F, 0x17F, 0x1C4, 0x1CC, 0x1F1, 0x1F3, 0x2B0, 0x2B8, 0x2D8, 0x2DD,
+        0x2E0, 0x2E4, 0x300, 0x34E, 0x350, 0x36F, 0x374, 0x374, 0x37A, 0x37A, 0x37E, 0x37E, 0x384, 0x385,
+        0x387, 0x387, 0x3D0, 0x3D6, 0x3F0, 0x3F2, 0x3F4, 0x3F5, 0x3F9, 0x3F9, 0x483, 0x487, 0x587, 0x587,
+        0x591, 0x5BD, 0x5BF, 0x5BF, 0x5C1, 0x5C2, 0x5C4, 0x5C5, 0x5C7, 0x5C7, 0x610, 0x61A, 0x64B, 0x65F,
+        0x670, 0x670, 0x675, 0x678, 0x6D6, 0x6DC, 0x6DF, 0x6E4, 0x6E7, 0x6E8, 0x6EA, 0x6ED, 0x711, 0x711,
+        0x730, 0x74A, 0x7EB, 0x7F3, 0x7FD, 0x7FD, 0x816, 0x819, 0x81B, 0x823, 0x825, 0x827, 0x829, 0x82D,
+        0x859, 0x85B, 0x898, 0x89F, 0x8CA, 0x8E1, 0x8E3, 0x8FF, 0x93C, 0x93C, 0x94D, 0x94D, 0x951, 0x954,
+        0x958, 0x95F, 0x9BC, 0x9BC, 0x9BE, 0x9BE, 0x9CD, 0x9CD, 0x9D7, 0x9DF, 0x9FE, 0x9FE, 0xA33, 0xA33,
+        0xA36, 0xA36, 0xA3C, 0xA3C, 0xA4D, 0xA4D, 0xA59, 0xA5B, 0xA5E, 0xA5E, 0xABC, 0xABC, 0xACD, 0xACD,
+        0xB3C, 0xB3C, 0xB3E, 0xB3E, 0xB4D, 0xB4D, 0xB56, 0xB5D, 0xBBE, 0xBBE, 0xBCD, 0xBCD, 0xBD7, 0xBD7,
+        0xC3C, 0xC3C, 0xC4D, 0xC56, 0xCBC, 0xCBC, 0xCC2, 0xCC2, 0xCCD, 0xCD6, 0xD3B, 0xD3C, 0xD3E, 0xD3E,
+        0xD4D, 0xD4D, 0xD57, 0xD57, 0xDCA, 0xDCF, 0xDDF, 0xDDF, 0xE33, 0xE33, 0xE38, 0xE3A, 0xE48, 0xE4B,
+        0xEB3, 0xEB3, 0xEB8, 0xEBA, 0xEC8, 0xECB, 0xEDC, 0xEDD, 0xF0C, 0xF0C, 0xF18, 0xF19, 0xF35, 0xF35,
+        0xF37, 0xF37, 0xF39, 0xF39, 0xF43, 0xF43, 0xF4D, 0xF4D, 0xF52, 0xF52, 0xF57, 0xF57, 0xF5C, 0xF5C,
+        0xF69, 0xF69, 0xF71, 0xF7D, 0xF80, 0xF84, 0xF86, 0xF87, 0xF93, 0xF93, 0xF9D, 0xF9D, 0xFA2, 0xFA2,
+        0xFA7, 0xFA7, 0xFAC, 0xFAC, 0xFB5, 0xFB5, 0xFB7, 0xFB7, 0xFB9, 0xFB9, 0xFC6, 0xFC6, 0x102E, 0x102E,
+        0x1037, 0x1037, 0x1039, 0x103A, 0x108D, 0x108D, 0x10FC, 0x10FC, 0x135D, 0x135F, 0x1714, 0x1715,
+        0x1734, 0x1734, 0x17D2, 0x17D2, 0x17DD, 0x17DD, 0x18A9, 0x18A9, 0x1939, 0x193B, 0x1A17, 0x1A18,
+        0x1A60, 0x1A60, 0x1A75, 0x1A7F, 0x1AB0, 0x1ABD, 0x1ABF, 0x1ACE, 0x1B34, 0x1B35, 0x1B44, 0x1B44,
+        0x1B6B, 0x1B73, 0x1BAA, 0x1BAB, 0x1BE6, 0x1BE6, 0x1BF2, 0x1BF3, 0x1C37, 0x1C37, 0x1CD0, 0x1CD2,
+        0x1CD4, 0x1CE0, 0x1CE2, 0x1CE8, 0x1CED, 0x1CED, 0x1CF4, 0x1CF4, 0x1CF8, 0x1CF9, 0x1D2C, 0x1D2E,
+        0x1D30, 0x1D3A, 0x1D3C, 0x1D4D, 0x1D4F, 0x1D6A, 0x1D78, 0x1D78, 0x1D9B, 0x1DFF, 0x1E9A, 0x1E9B,
+        0x1F71, 0x1F71, 0x1F73, 0x1F73, 0x1F75, 0x1F75, 0x1F77, 0x1F77, 0x1F79, 0x1F79, 0x1F7B, 0x1F7B,
+        0x1F7D, 0x1F7D, 0x1FBB, 0x1FBB, 0x1FBD, 0x1FC1, 0x1FC9, 0x1FC9, 0x1FCB, 0x1FCB, 0x1FCD, 0x1FCF,
+        0x1FD3, 0x1FD3, 0x1FDB, 0x1FDF, 0x1FE3, 0x1FE3, 0x1FEB, 0x1FEB, 0x1FED, 0x1FEF, 0x1FF9, 0x1FF9,
+        0x1FFB, 0x1FFB, 0x1FFD, 0x200A, 0x2011, 0x2011, 0x2017, 0x2017, 0x2024, 0x2026, 0x202F, 0x202F,
+        0x2033, 0x2034, 0x2036, 0x2037, 0x203C, 0x203C, 0x203E, 0x203E, 0x2047, 0x2049, 0x2057, 0x2057,
+        0x205F, 0x205F, 0x2070, 0x209C, 0x20A8, 0x20A8, 0x20D0, 0x20DC, 0x20E1, 0x20E1, 0x20E5, 0x2103,
+        0x2105, 0x2107, 0x2109, 0x2113, 0x2115, 0x2116, 0x2119, 0x211D, 0x2120, 0x2122, 0x2124, 0x2124,
+        0x2126, 0x2126, 0x2128, 0x2128, 0x212A, 0x212D, 0x212F, 0x2131, 0x2133, 0x2139, 0x213B, 0x2140,
+        0x2145, 0x2149, 0x2150, 0x217F, 0x2189, 0x2189, 0x222C, 0x222D, 0x222F, 0x2230, 0x2329, 0x232A,
+        0x2460, 0x24EA, 0x2A0C, 0x2A0C, 0x2A74, 0x2A76, 0x2ADC, 0x2ADC, 0x2C7C, 0x2C7D, 0x2CEF, 0x2CF1,
+        0x2D6F, 0x2D6F, 0x2D7F, 0x2D7F, 0x2DE0, 0x2DFF, 0x2E9F, 0x2E9F, 0x2EF3, 0x2FD5, 0x3000, 0x3000,
+        0x302A, 0x302F, 0x3036, 0x3036, 0x3038, 0x303A, 0x3099, 0x309C, 0x309F, 0x309F, 0x30FF, 0x30FF,
+        0x3131, 0x318E, 0x3192, 0x319F, 0x3200, 0x3247, 0x3250, 0x327E, 0x3280, 0x33FF, 0xA66F, 0xA66F,
+        0xA674, 0xA67D, 0xA69C, 0xA69F, 0xA6F0, 0xA6F1, 0xA770, 0xA770, 0xA7F2, 0xA7F4, 0xA7F8, 0xA7F9,
+        0xA806, 0xA806, 0xA82C, 0xA82C, 0xA8C4, 0xA8C4, 0xA8E0, 0xA8F1, 0xA92B, 0xA92D, 0xA953, 0xA953,
+        0xA9B3, 0xA9B3, 0xA9C0, 0xA9C0, 0xAAB0, 0xAAB0, 0xAAB2, 0xAAB4, 0xAAB7, 0xAAB8, 0xAABE, 0xAABF,
+        0xAAC1, 0xAAC1, 0xAAF6, 0xAAF6, 0xAB5C, 0xAB5F, 0xAB69, 0xAB69, 0xABED, 0xABED, 0xF900, 0xFA0D,
+        0xFA10, 0xFA10, 0xFA12, 0xFA12, 0xFA15, 0xFA1E, 0xFA20, 0xFA20, 0xFA22, 0xFA22, 0xFA25, 0xFA26,
+        0xFA2A, 0xFBB1, 0xFBD3, 0xFD3D, 0xFD50, 0xFDC7, 0xFDF0, 0xFDFC, 0xFE10, 0xFE44, 0xFE47, 0xFE72,
+        0xFE74, 0xFEFC, 0xFF01, 0xFFEE, 0x101FD, 0x101FD, 0x102E0, 0x102E0, 0x10376, 0x1037A,
+        0x10781, 0x107BA, 0x10A0D, 0x10A0D, 0x10A0F, 0x10A0F, 0x10A38, 0x10A3F, 0x10AE5, 0x10AE6,
+        0x10D24, 0x10D27, 0x10EAB, 0x10EAC, 0x10EFD, 0x10EFF, 0x10F46, 0x10F50, 0x10F82, 0x10F85,
+        0x11046, 0x11046, 0x11070, 0x11070, 0x1107F, 0x1107F, 0x110B9, 0x110BA, 0x11100, 0x11102,
+        0x11127, 0x11127, 0x11133, 0x11134, 0x11173, 0x11173, 0x111C0, 0x111C0, 0x111CA, 0x111CA,
+        0x11235, 0x11236, 0x112E9, 0x112EA, 0x1133B, 0x1133C, 0x1133E, 0x1133E, 0x1134D, 0x1134D,
+        0x11357, 0x11357, 0x11366, 0x11374, 0x11442, 0x11442, 0x11446, 0x11446, 0x1145E, 0x1145E,
+        0x114B0, 0x114B0, 0x114BA, 0x114BA, 0x114BD, 0x114BD, 0x114C2, 0x114C3, 0x115AF, 0x115AF,
+        0x115BF, 0x115C0, 0x1163F, 0x1163F, 0x116B6, 0x116B7, 0x1172B, 0x1172B, 0x11839, 0x1183A,
+        0x11930, 0x11930, 0x1193D, 0x1193E, 0x11943, 0x11943, 0x119E0, 0x119E0, 0x11A34, 0x11A34,
+        0x11A47, 0x11A47, 0x11A99, 0x11A99, 0x11C3F, 0x11C3F, 0x11D42, 0x11D42, 0x11D44, 0x11D45,
+        0x11D97, 0x11D97, 0x11F41, 0x11F42, 0x16AF0, 0x16AF4, 0x16B30, 0x16B36, 0x16FF0, 0x16FF1,
+        0x1BC9E, 0x1BC9E, 0x1D15E, 0x1D169, 0x1D16D, 0x1D172, 0x1D17B, 0x1D182, 0x1D185, 0x1D18B,
+        0x1D1AA, 0x1D1AD, 0x1D1BB, 0x1D1C0, 0x1D242, 0x1D244, 0x1D400, 0x1D7FF, 0x1E000, 0x1E08F,
+        0x1E130, 0x1E136, 0x1E2AE, 0x1E2AE, 0x1E2EC, 0x1E2EF, 0x1E4EC, 0x1E4EF, 0x1E8D0, 0x1E8D6,
+        0x1E944, 0x1E94A, 0x1EE00, 0x1EEBB, 0x1F100, 0x1F10A, 0x1F110, 0x1F12E, 0x1F130, 0x1F14F,
+        0x1F16A, 0x1F16C, 0x1F190, 0x1F190, 0x1F200, 0x1F251, 0x1FBF0, 0x1FBF9, 0x2F800, 0x2FA1D
+    ]
+end
+
+// The code points written right to left (RFC 3454 D.1: bidirectional R and AL), in ranges.
+function right_to_left() returns List<Integer>
+    return [
+        0x5BE, 0x5BE, 0x5C0, 0x5C0, 0x5C3, 0x5C3, 0x5C6, 0x5C6, 0x5D0, 0x5F4, 0x608, 0x608, 0x60B, 0x60B,
+        0x60D, 0x60D, 0x61B, 0x64A, 0x66D, 0x66F, 0x671, 0x6D5, 0x6E5, 0x6E6, 0x6EE, 0x6EF, 0x6FA, 0x710,
+        0x712, 0x72F, 0x74D, 0x7A5, 0x7B1, 0x7EA, 0x7F4, 0x7F5, 0x7FA, 0x7FA, 0x7FE, 0x815, 0x81A, 0x81A,
+        0x824, 0x824, 0x828, 0x828, 0x830, 0x858, 0x85E, 0x88E, 0x8A0, 0x8C9, 0x200F, 0x200F,
+        0xFB1D, 0xFB1D, 0xFB1F, 0xFB28, 0xFB2A, 0xFD3D, 0xFD50, 0xFDC7, 0xFDF0, 0xFDFC, 0xFE70, 0xFEFC,
+        0x10800, 0x1091B, 0x10920, 0x10A00, 0x10A10, 0x10A35, 0x10A40, 0x10AE4, 0x10AEB, 0x10B35,
+        0x10B40, 0x10D23, 0x10E80, 0x10EA9, 0x10EAD, 0x10EB1, 0x10F00, 0x10F45, 0x10F51, 0x10F81,
+        0x10F86, 0x10FF6, 0x1E800, 0x1E8CF, 0x1E900, 0x1E943, 0x1E94B, 0x1EEBB
+    ]
+end
+
+// The code points above ASCII written left to right (RFC 3454 D.2: bidirectional L), in ranges.
+function left_to_right() returns List<Integer>
+    return [
+        0xAA, 0xAA, 0xB5, 0xB5, 0xBA, 0xBA, 0xC0, 0xD6, 0xD8, 0xF6, 0xF8, 0x2B8, 0x2BB, 0x2C1,
+        0x2D0, 0x2D1, 0x2E0, 0x2E4, 0x2EE, 0x2EE, 0x370, 0x373, 0x376, 0x37D, 0x37F, 0x37F, 0x386, 0x386,
+        0x388, 0x3F5, 0x3F7, 0x482, 0x48A, 0x589, 0x903, 0x939, 0x93B, 0x93B, 0x93D, 0x940, 0x949, 0x94C,
+        0x94E, 0x950, 0x958, 0x961, 0x964, 0x980, 0x982, 0x9B9, 0x9BD, 0x9C0, 0x9C7, 0x9CC, 0x9CE, 0x9E1,
+        0x9E6, 0x9F1, 0x9F4, 0x9FA, 0x9FC, 0x9FD, 0xA03, 0xA39, 0xA3E, 0xA40, 0xA59, 0xA6F, 0xA72, 0xA74,
+        0xA76, 0xA76, 0xA83, 0xAB9, 0xABD, 0xAC0, 0xAC9, 0xACC, 0xAD0, 0xAE1, 0xAE6, 0xAF0, 0xAF9, 0xAF9,
+        0xB02, 0xB39, 0xB3D, 0xB3E, 0xB40, 0xB40, 0xB47, 0xB4C, 0xB57, 0xB61, 0xB66, 0xB77, 0xB83, 0xBBF,
+        0xBC1, 0xBCC, 0xBD0, 0xBF2, 0xC01, 0xC03, 0xC05, 0xC39, 0xC3D, 0xC3D, 0xC41, 0xC44, 0xC58, 0xC61,
+        0xC66, 0xC77, 0xC7F, 0xC80, 0xC82, 0xCB9, 0xCBD, 0xCCB, 0xCD5, 0xCE1, 0xCE6, 0xCF3, 0xD02, 0xD3A,
+        0xD3D, 0xD40, 0xD46, 0xD4C, 0xD4E, 0xD61, 0xD66, 0xD7F, 0xD82, 0xDC6, 0xDCF, 0xDD1, 0xDD8, 0xE30,
+        0xE32, 0xE33, 0xE40, 0xE46, 0xE4F, 0xEB0, 0xEB2, 0xEB3, 0xEBD, 0xEC6, 0xED0, 0xF17, 0xF1A, 0xF34,
+        0xF36, 0xF36, 0xF38, 0xF38, 0xF3E, 0xF6C, 0xF7F, 0xF7F, 0xF85, 0xF85, 0xF88, 0xF8C, 0xFBE, 0xFC5,
+        0xFC7, 0x102C, 0x1031, 0x1031, 0x1038, 0x1038, 0x103B, 0x103C, 0x103F, 0x1057, 0x105A, 0x105D,
+        0x1061, 0x1070, 0x1075, 0x1081, 0x1083, 0x1084, 0x1087, 0x108C, 0x108E, 0x109C, 0x109E, 0x135A,
+        0x1360, 0x138F, 0x13A0, 0x13FD, 0x1401, 0x167F, 0x1681, 0x169A, 0x16A0, 0x1711, 0x1715, 0x1731,
+        0x1734, 0x1751, 0x1760, 0x1770, 0x1780, 0x17B3, 0x17B6, 0x17B6, 0x17BE, 0x17C5, 0x17C7, 0x17C8,
+        0x17D4, 0x17DA, 0x17DC, 0x17DC, 0x17E0, 0x17E9, 0x1810, 0x1884, 0x1887, 0x18A8, 0x18AA, 0x191E,
+        0x1923, 0x1926, 0x1929, 0x1931, 0x1933, 0x1938, 0x1946, 0x19DA, 0x1A00, 0x1A16, 0x1A19, 0x1A1A,
+        0x1A1E, 0x1A55, 0x1A57, 0x1A57, 0x1A61, 0x1A61, 0x1A63, 0x1A64, 0x1A6D, 0x1A72, 0x1A80, 0x1AAD,
+        0x1B04, 0x1B33, 0x1B35, 0x1B35, 0x1B3B, 0x1B3B, 0x1B3D, 0x1B41, 0x1B43, 0x1B6A, 0x1B74, 0x1B7E,
+        0x1B82, 0x1BA1, 0x1BA6, 0x1BA7, 0x1BAA, 0x1BAA, 0x1BAE, 0x1BE5, 0x1BE7, 0x1BE7, 0x1BEA, 0x1BEC,
+        0x1BEE, 0x1BEE, 0x1BF2, 0x1C2B, 0x1C34, 0x1C35, 0x1C3B, 0x1CC7, 0x1CD3, 0x1CD3, 0x1CE1, 0x1CE1,
+        0x1CE9, 0x1CEC, 0x1CEE, 0x1CF3, 0x1CF5, 0x1CF7, 0x1CFA, 0x1DBF, 0x1E00, 0x1FBC, 0x1FBE, 0x1FBE,
+        0x1FC2, 0x1FCC, 0x1FD0, 0x1FDB, 0x1FE0, 0x1FEC, 0x1FF2, 0x1FFC, 0x200E, 0x200E, 0x2071, 0x2071,
+        0x207F, 0x207F, 0x2090, 0x209C, 0x2102, 0x2102, 0x2107, 0x2107, 0x210A, 0x2113, 0x2115, 0x2115,
+        0x2119, 0x211D, 0x2124, 0x2124, 0x2126, 0x2126, 0x2128, 0x2128, 0x212A, 0x212D, 0x212F, 0x2139,
+        0x213C, 0x213F, 0x2145, 0x2149, 0x214E, 0x214F, 0x2160, 0x2188, 0x2336, 0x237A, 0x2395, 0x2395,
+        0x249C, 0x24E9, 0x26AC, 0x26AC, 0x2800, 0x28FF, 0x2C00, 0x2CE4, 0x2CEB, 0x2CEE, 0x2CF2, 0x2CF3,
+        0x2D00, 0x2D70, 0x2D80, 0x2DDE, 0x3005, 0x3007, 0x3021, 0x3029, 0x302E, 0x302F, 0x3031, 0x3035,
+        0x3038, 0x303C, 0x3041, 0x3096, 0x309D, 0x309F, 0x30A1, 0x30FA, 0x30FC, 0x31BF, 0x31F0, 0x321C,
+        0x3220, 0x324F, 0x3260, 0x327B, 0x327F, 0x32B0, 0x32C0, 0x32CB, 0x32D0, 0x3376, 0x337B, 0x33DD,
+        0x33E0, 0x33FE, 0x3400, 0x4DBF, 0x4E00, 0xA48C, 0xA4D0, 0xA60C, 0xA610, 0xA66E, 0xA680, 0xA69D,
+        0xA6A0, 0xA6EF, 0xA6F2, 0xA6F7, 0xA722, 0xA787, 0xA789, 0xA801, 0xA803, 0xA805, 0xA807, 0xA80A,
+        0xA80C, 0xA824, 0xA827, 0xA827, 0xA830, 0xA837, 0xA840, 0xA873, 0xA880, 0xA8C3, 0xA8CE, 0xA8D9,
+        0xA8F2, 0xA8FE, 0xA900, 0xA925, 0xA92E, 0xA946, 0xA952, 0xA97C, 0xA983, 0xA9B2, 0xA9B4, 0xA9B5,
+        0xA9BA, 0xA9BB, 0xA9BE, 0xA9E4, 0xA9E6, 0xAA28, 0xAA2F, 0xAA30, 0xAA33, 0xAA34, 0xAA40, 0xAA42,
+        0xAA44, 0xAA4B, 0xAA4D, 0xAA7B, 0xAA7D, 0xAAAF, 0xAAB1, 0xAAB1, 0xAAB5, 0xAAB6, 0xAAB9, 0xAABD,
+        0xAAC0, 0xAAC0, 0xAAC2, 0xAAEB, 0xAAEE, 0xAAF5, 0xAB01, 0xAB69, 0xAB70, 0xABE4, 0xABE6, 0xABE7,
+        0xABE9, 0xABEC, 0xABF0, 0xFB17, 0xFF21, 0xFF3A, 0xFF41, 0xFF5A, 0xFF66, 0xFFDC, 0x10000, 0x10100,
+        0x10102, 0x1013F, 0x1018D, 0x1018E, 0x101D0, 0x101FC, 0x10280, 0x102D0, 0x10300, 0x10375,
+        0x10380, 0x107BA, 0x11000, 0x11000, 0x11002, 0x11037, 0x11047, 0x1104D, 0x11066, 0x1106F,
+        0x11071, 0x11072, 0x11075, 0x11075, 0x11082, 0x110B2, 0x110B7, 0x110B8, 0x110BB, 0x110C1,
+        0x110CD, 0x110F9, 0x11103, 0x11126, 0x1112C, 0x1112C, 0x11136, 0x11172, 0x11174, 0x11176,
+        0x11182, 0x111B5, 0x111BF, 0x111C8, 0x111CD, 0x111CE, 0x111D0, 0x1122E, 0x11232, 0x11233,
+        0x11235, 0x11235, 0x11238, 0x1123D, 0x1123F, 0x11240, 0x11280, 0x112DE, 0x112E0, 0x112E2,
+        0x112F0, 0x112F9, 0x11302, 0x11339, 0x1133D, 0x1133F, 0x11341, 0x11363, 0x11400, 0x11437,
+        0x11440, 0x11441, 0x11445, 0x11445, 0x11447, 0x1145D, 0x1145F, 0x114B2, 0x114B9, 0x114B9,
+        0x114BB, 0x114BE, 0x114C1, 0x114C1, 0x114C4, 0x115B1, 0x115B8, 0x115BB, 0x115BE, 0x115BE,
+        0x115C1, 0x115DB, 0x11600, 0x11632, 0x1163B, 0x1163C, 0x1163E, 0x1163E, 0x11641, 0x11659,
+        0x11680, 0x116AA, 0x116AC, 0x116AC, 0x116AE, 0x116AF, 0x116B6, 0x116B6, 0x116B8, 0x1171A,
+        0x11720, 0x11721, 0x11726, 0x11726, 0x11730, 0x1182E, 0x11838, 0x11838, 0x1183B, 0x11938,
+        0x1193D, 0x1193D, 0x1193F, 0x11942, 0x11944, 0x119D3, 0x119DC, 0x119DF, 0x119E1, 0x11A00,
+        0x11A07, 0x11A08, 0x11A0B, 0x11A32, 0x11A39, 0x11A3A, 0x11A3F, 0x11A46, 0x11A50, 0x11A50,
+        0x11A57, 0x11A58, 0x11A5C, 0x11A89, 0x11A97, 0x11A97, 0x11A9A, 0x11C2F, 0x11C3E, 0x11C8F,
+        0x11CA9, 0x11CA9, 0x11CB1, 0x11CB1, 0x11CB4, 0x11CB4, 0x11D00, 0x11D30, 0x11D46, 0x11D46,
+        0x11D50, 0x11D8E, 0x11D93, 0x11D94, 0x11D96, 0x11D96, 0x11D98, 0x11EF2, 0x11EF5, 0x11EF8,
+        0x11F02, 0x11F35, 0x11F3E, 0x11F3F, 0x11F41, 0x11F41, 0x11F43, 0x11FD4, 0x11FFF, 0x1343F,
+        0x13441, 0x13446, 0x14400, 0x16AED, 0x16AF5, 0x16B2F, 0x16B37, 0x16F4A, 0x16F50, 0x16F87,
+        0x16F93, 0x16FE1, 0x16FE3, 0x16FE3, 0x16FF0, 0x1BC9C, 0x1BC9F, 0x1BC9F, 0x1CF50, 0x1D166,
+        0x1D16A, 0x1D172, 0x1D183, 0x1D184, 0x1D18C, 0x1D1A9, 0x1D1AE, 0x1D1E8, 0x1D2C0, 0x1D2F3,
+        0x1D360, 0x1D6DA, 0x1D6DC, 0x1D714, 0x1D716, 0x1D74E, 0x1D750, 0x1D788, 0x1D78A, 0x1D7C2,
+        0x1D7C4, 0x1D7CB, 0x1D800, 0x1D9FF, 0x1DA37, 0x1DA3A, 0x1DA6D, 0x1DA74, 0x1DA76, 0x1DA83,
+        0x1DA85, 0x1DA8B, 0x1DF00, 0x1DF2A, 0x1E030, 0x1E06D, 0x1E100, 0x1E12C, 0x1E137, 0x1E2AD,
+        0x1E2C0, 0x1E2EB, 0x1E2F0, 0x1E2F9, 0x1E4D0, 0x1E4EB, 0x1E4F0, 0x1E7FE, 0x1F110, 0x1F12E,
+        0x1F130, 0x1F169, 0x1F170, 0x1F1AC, 0x1F1E6, 0x1F251, 0x20000, 0x323AF, 0xF0000, 0x10FFFD
+    ]
+end
+
+// The code points SASLprep prohibits (RFC 4013 2.3: RFC 3454 C.2.1 to C.9), in ranges.
+function prohibited() returns List<Integer>
+    return [
+        0x0, 0x1F, 0x7F, 0x9F, 0x340, 0x341, 0x6DD, 0x6DD, 0x70F, 0x70F, 0x180E, 0x180E, 0x200C, 0x200F,
+        0x2028, 0x202E, 0x2060, 0x2063, 0x206A, 0x206F, 0x2FF0, 0x2FFB, 0xD800, 0xF8FF, 0xFDD0, 0xFDEF,
+        0xFEFF, 0xFEFF, 0xFFF9, 0xFFFF, 0x1D173, 0x1D17A, 0x1FFFE, 0x1FFFF, 0x2FFFE, 0x2FFFF,
+        0x3FFFE, 0x3FFFF, 0x4FFFE, 0x4FFFF, 0x5FFFE, 0x5FFFF, 0x6FFFE, 0x6FFFF, 0x7FFFE, 0x7FFFF,
+        0x8FFFE, 0x8FFFF, 0x9FFFE, 0x9FFFF, 0xAFFFE, 0xAFFFF, 0xBFFFE, 0xBFFFF, 0xCFFFE, 0xCFFFF,
+        0xDFFFE, 0xDFFFF, 0xE0001, 0xE0001, 0xE0020, 0xE007F, 0xEFFFE, 0x10FFFF
+    ]
 end
 
 // ----- transport I/O (plaintext TCP or TLS 1.3) -----
@@ -397,28 +753,46 @@ record PgFrame
     body: Bytes
 end
 
+// The next message, if all of it has come already: nothing otherwise. What is read is not copied again:
+// `consumed` moves on, and the buffer is cut only when what is left is small beside what was read.
+function buffered_frame(change session: Session) returns PgFrame? fails PgError
+    const from = session.consumed
+    const available = session.incoming.length() - from
+    if available < 5
+        return nothing
+    end
+    const tag = session.incoming[from].to_integer()
+    const total_len = read_i32(session.incoming, at: from + 1)
+    if total_len < 4 or total_len > 67108864
+        fail PgError(message: "Invalid PostgreSQL message length ({total_len})", code: "", detail: "")
+    end
+    if available < 1 + total_len
+        return nothing
+    end
+    const body = session.incoming.slice(from + 5, length: total_len - 4)
+    session.consumed = from + 1 + total_len
+    if session.consumed == session.incoming.length()
+        session.incoming = []
+        session.consumed = 0
+    else if session.consumed > 65536 and session.consumed * 2 > session.incoming.length()
+        session.incoming = session.incoming.slice(session.consumed, length: session.incoming.length() - session.consumed)
+        session.consumed = 0
+    end
+    return PgFrame(tag: tag, body: move body)
+end
+
 function read_frame(change session: Session, connection: network.Connection) returns PgFrame fails PgError
-    while session.incoming.length() < 5
+    while true
+        const next = try buffered_frame(change session)
+        if const frame = next
+            return frame.copy()
+        end
         const got = try transport_read_more(change session, connection: connection)
         if not got
             fail PgError(message: "PostgreSQL server closed the connection unexpectedly", code: "", detail: "")
         end
     end
-    const tag = session.incoming[0].to_integer()
-    const total_len = read_i32(session.incoming, at: 1)
-    if total_len < 4 or total_len > 67108864
-        fail PgError(message: "Invalid PostgreSQL message length ({total_len})", code: "", detail: "")
-    end
-    const frame_bytes = 1 + total_len
-    while session.incoming.length() < frame_bytes
-        const got = try transport_read_more(change session, connection: connection)
-        if not got
-            fail PgError(message: "PostgreSQL server closed the connection mid-frame", code: "", detail: "")
-        end
-    end
-    const body = session.incoming.slice(5, length: total_len - 4)
-    session.incoming = session.incoming.slice(frame_bytes, length: session.incoming.length() - frame_bytes)
-    return PgFrame(tag: tag, body: move body)
+    fail PgError(message: "PostgreSQL server closed the connection unexpectedly", code: "", detail: "")
 end
 
 // Parses a PostgreSQL ErrorResponse ('E') body into a `PgError`.
@@ -458,6 +832,31 @@ end
 
 // ----- startup & authentication -----
 
+// The SASL mechanisms the server offers: names that each end with a zero byte, and a zero byte after them.
+function sasl_mechanisms(body: Bytes) returns List<Text>
+    example sasl_mechanisms(mechanism_list(["SCRAM-SHA-256-PLUS"])) == ["SCRAM-SHA-256-PLUS"]
+    example sasl_mechanisms(mechanism_list(["SCRAM-SHA-256-PLUS", "SCRAM-SHA-256"])) == ["SCRAM-SHA-256-PLUS", "SCRAM-SHA-256"]
+
+    var names: List<Text> = []
+    var pos = 0
+    while pos < body.length() and body[pos].to_integer() != 0
+        const name = read_cstring(body, at: pos)
+        names.add(name.value.copy())
+        pos = name.next
+    end
+    return names
+end
+
+// The list of SASL mechanisms as a server sends it.
+function mechanism_list(names: List<Text>) returns Bytes
+    var out: Bytes = []
+    for name in names
+        put_cstring(change out, text: name)
+    end
+    out.add(0)
+    return out
+end
+
 function build_startup(user: Text, database: Text) returns Bytes
     var body: Bytes = []
     put_i32(change body, value: 196608)  // Protocol 3.0 (0x00030000)
@@ -482,23 +881,33 @@ function complete_startup(change session: Session, connection: network.Connectio
     var scram_nonce = ""
     var scram_first_bare = ""
     var scram_expected_sig: Bytes = []
+    var scram = ""  // where SCRAM-SHA-256 is: "", "started", "continued" or "verified"
 
     while true
         const frame = try read_frame(change session, connection: connection)
         if frame.tag == 82  // 'R' Authentication
             const kind = read_i32(frame.body, at: 0)
             if kind == 0  // AuthenticationOk
+                if scram == "started" or scram == "continued"
+                    fail PgError(message: "The server said that authentication succeeded without proving that it knows the password: it sent no SCRAM-SHA-256 signature. It may not be the server it claims to be.", code: "", detail: "")
+                end
                 continue
             else if kind == 3  // AuthenticationCleartextPassword
+                if not session.use_tls
+                    fail PgError(message: "The server asked for the password in cleartext over a connection that is not encrypted, and it was not sent: whoever is in the middle could read it. Connect with TLS (`start_tls`), or have the server use scram-sha-256.", code: "", detail: "")
+                end
                 var pw_body: Bytes = []
                 put_cstring(change pw_body, text: password)
                 try transport_write(change session, connection: connection, data: frame_message(112, body: pw_body))
             else if kind == 10  // AuthenticationSASL
-                const mech_raw = frame.body.slice(4, length: frame.body.length() - 4)
-                const mech_text = mech_raw.to_text() else ""
-                if not mech_text.contains("SCRAM-SHA-256")
-                    fail PgError(message: "Server SASL mechanisms do not include SCRAM-SHA-256", code: "", detail: "")
+                if not scram.is_empty()
+                    fail PgError(message: "The server started SASL authentication a second time", code: "", detail: "")
                 end
+                const mechanisms = sasl_mechanisms(frame.body.slice(4, length: frame.body.length() - 4))
+                if not mechanisms.contains("SCRAM-SHA-256")
+                    fail PgError(message: "Server SASL mechanisms do not include SCRAM-SHA-256: {mechanisms.join(", ")}", code: "", detail: "")
+                end
+                scram = "started"
                 scram_nonce = encoding.to_base64(random.secure_bytes(18))
                 scram_first_bare = "n=,r={scram_nonce}"
                 const client_first = "n,,{scram_first_bare}".to_bytes()
@@ -508,11 +917,19 @@ function complete_startup(change session: Session, connection: network.Connectio
                 sasl_init.add_all(client_first)
                 try transport_write(change session, connection: connection, data: frame_message(112, body: sasl_init))
             else if kind == 11  // AuthenticationSASLContinue
+                if scram != "started"
+                    fail PgError(message: "The server sent a SCRAM-SHA-256 challenge out of turn", code: "", detail: "")
+                end
+                scram = "continued"
                 const server_first = frame.body.slice(4, length: frame.body.length() - 4).to_text() else ""
-                const proof = try scram_finish(password, client_nonce: scram_nonce, client_first_bare: scram_first_bare, server_first: server_first)
+                const prepared = try saslprep(password)
+                const proof = try scram_finish(prepared, client_nonce: scram_nonce, client_first_bare: scram_first_bare, server_first: server_first)
                 scram_expected_sig = proof.expected_server_sig.copy()
                 try transport_write(change session, connection: connection, data: frame_message(112, body: proof.client_final.to_bytes()))
             else if kind == 12  // AuthenticationSASLFinal
+                if scram != "continued"
+                    fail PgError(message: "The server sent a SCRAM-SHA-256 signature out of turn", code: "", detail: "")
+                end
                 const server_final = frame.body.slice(4, length: frame.body.length() - 4).to_text() else ""
                 var v_b64 = ""
                 for part in server_final.split(",")
@@ -523,9 +940,10 @@ function complete_startup(change session: Session, connection: network.Connectio
                 const got_sig = encoding.from_base64(v_b64) else
                     fail PgError(message: "Invalid SCRAM-SHA-256 server signature encoding", code: "", detail: "")
                 end
-                if not crypto.same(got_sig, b: scram_expected_sig)
+                if got_sig.is_empty() or not crypto.same(got_sig, b: scram_expected_sig)
                     fail PgError(message: "SCRAM-SHA-256 server signature verification failed", code: "", detail: "")
                 end
+                scram = "verified"
             else
                 fail PgError(message: "Unsupported PostgreSQL authentication method ({kind})", code: "", detail: "")
             end
@@ -560,6 +978,7 @@ public function start(connection: network.Connection, user: Text, password: Text
         use_tls: false,
         secure: empty_tls_session(),
         incoming: [],
+        consumed: 0,
         tx_status: "I",
         backend_pid: 0,
         backend_key: 0,
@@ -588,6 +1007,16 @@ end
 // Same as `start_tls`, trusting custom PEM CA `certificates` when non-empty.
 public function start_tls_trusting(connection: network.Connection, host: Text, user: Text, password: Text, database: Text, certificates: Text) returns Session fails PgError
     uses clock, network, random
+    if not try request_tls(connection)
+        fail PgError(message: "PostgreSQL server refused TLS upgrade", code: "", detail: "")
+    end
+    return try secured(connection, host: host, user: user, password: password, database: database, certificates: certificates)
+end
+
+// Asks the server for TLS (SSLRequest). True if it agreed ('S'), false if it refused ('N'). The answer
+// has to be that one byte: anything after it came before TLS began, where whoever is in the middle can
+// put it, so it is refused rather than dropped or read (CVE-2021-23222).
+function request_tls(connection: network.Connection) returns Boolean fails PgError
     var ssl_req: Bytes = []
     put_i32(change ssl_req, value: 8)
     put_i32(change ssl_req, value: 80877103)  // SSLRequest code 80877103 (0x04d2162f)
@@ -600,14 +1029,26 @@ public function start_tls_trusting(connection: network.Connection, host: Text, u
     const bytes = (move reply) else
         fail PgError(message: "PostgreSQL server closed connection during SSLRequest", code: "", detail: "")
     end
-    if bytes.is_empty() or bytes[0].to_integer() != 83  // 'S'
-        fail PgError(message: "PostgreSQL server refused TLS upgrade", code: "", detail: "")
+    if bytes.length() != 1
+        fail PgError(message: "PostgreSQL server sent {bytes.length()} bytes in answer to SSLRequest, where it sends one: what came after the first may have been put there by someone in the middle", code: "", detail: "")
     end
+    if bytes[0].to_integer() == 83  // 'S'
+        return true
+    else if bytes[0].to_integer() == 78  // 'N'
+        return false
+    end
+    fail PgError(message: "PostgreSQL server refused TLS upgrade", code: "", detail: "")
+end
+
+// TLS, after the server agreed to it, and the startup over it.
+function secured(connection: network.Connection, host: Text, user: Text, password: Text, database: Text, certificates: Text) returns Session fails PgError
+    uses clock, network, random
     var sec = try begin_tls(connection, host: host, certificates: certificates)
     var session = Session(
         use_tls: true,
         secure: move sec,
         incoming: [],
+        consumed: 0,
         tx_status: "I",
         backend_pid: 0,
         backend_key: 0,
@@ -617,6 +1058,26 @@ public function start_tls_trusting(connection: network.Connection, host: Text, u
     )
     try complete_startup(change session, connection: connection, user: user, password: password, database: database)
     return session
+end
+
+// Starts a session over `connection` as a URL's `config` says: its user, password and database, and its
+// `sslmode`. `disable` and `allow` start without TLS; `prefer` asks for TLS and starts without it if the
+// server refuses; `require`, `verify-ca` and `verify-full` fail if the server refuses. With TLS the
+// server's certificate is always checked against `config.host`, as `verify-full` does, also for `prefer`
+// and `require`, which libpq would not check: a certificate that does not hold fails, and the session does
+// not go on without TLS.
+public function start_with(connection: network.Connection, config: Config) returns Session fails PgError
+    uses clock, network, random
+    if config.sslmode == "disable" or config.sslmode == "allow"
+        return try start(connection, user: config.user, password: config.password, database: config.database)
+    end
+    if try request_tls(connection)
+        return try secured(connection, host: config.host, user: config.user, password: config.password, database: config.database, certificates: "")
+    end
+    if config.sslmode == "prefer"
+        return try start(connection, user: config.user, password: config.password, database: config.database)
+    end
+    fail PgError(message: "PostgreSQL server refused TLS upgrade, and sslmode `{config.sslmode}` asks for it", code: "", detail: "")
 end
 
 // ----- query execution -----
@@ -662,23 +1123,29 @@ function parse_data_row(body: Bytes) returns List<Text?>
     return row
 end
 
-function drain_query_response(change session: Session, connection: network.Connection) returns QueryResult fails PgError
+// Reads what the server answers until it is ready for the next query: the result of each statement, in
+// order. A statement that gives no rows (`CREATE TABLE`) has a result too, with no columns.
+function drain_results(change session: Session, connection: network.Connection) returns List<QueryResult> fails PgError
+    var results: List<QueryResult> = []
     var columns: List<Text> = []
     var rows: List<List<Text?>> = []
-    var command_tag = ""
-    var affected = 0
     var failed = false
     var err = PgError(message: "", code: "", detail: "")
+    var copied_out = false
 
     while true
         const frame = try read_frame(change session, connection: connection)
         if frame.tag == 84  // 'T' RowDescription
             columns = parse_row_description(frame.body)
+            rows = []
         else if frame.tag == 68  // 'D' DataRow
             rows.add(parse_data_row(frame.body))
         else if frame.tag == 67  // 'C' CommandComplete
-            command_tag = read_cstring(frame.body, at: 0).value
-            affected = parse_affected_rows(command_tag)
+            const command_tag = read_cstring(frame.body, at: 0).value
+            const affected = parse_affected_rows(command_tag)
+            results.add(QueryResult(columns: move columns, rows: move rows, command_tag: move command_tag, affected_rows: affected))
+            columns = []
+            rows = []
         else if frame.tag == 69  // 'E' ErrorResponse
             failed = true
             err = parse_error_body(frame.body)
@@ -688,19 +1155,40 @@ function drain_query_response(change session: Session, connection: network.Conne
             const k = read_cstring(frame.body, at: 0)
             const v = read_cstring(frame.body, at: k.next)
             session.server_params.set(k.value.copy(), value: v.value.copy())
+        else if frame.tag == 71  // 'G' CopyInResponse: the server waits for rows, which are not sent
+            var refusal: Bytes = []
+            put_cstring(change refusal, text: "COPY FROM STDIN is not supported by primer.postgres")
+            try transport_write(change session, connection: connection, data: frame_message(102, body: refusal))  // 'f' CopyFail
+        else if frame.tag == 72  // 'H' CopyOutResponse: its rows ('d') and its end ('c') are read and dropped
+            copied_out = true
+        else if frame.tag == 87  // 'W' CopyBothResponse: replication, which this client does not speak
+            session.closed = true
+            fail PgError(message: "The server began COPY BOTH (replication), which primer.postgres does not support. The session is closed.", code: "", detail: "")
         else if frame.tag == 90  // 'Z' ReadyForQuery
             if not frame.body.is_empty()
                 session.tx_status = frame.body.slice(0, length: 1).to_text() else "I"
             end
             break
         end
-        // Ignore '1' ParseComplete, '2' BindComplete, 'n' NoData, 'I' EmptyQueryResponse, 'N' NoticeResponse
+        // Ignore '1' ParseComplete, '2' BindComplete, 'n' NoData, 'I' EmptyQueryResponse, 'N' NoticeResponse,
+        // 'd' CopyData and 'c' CopyDone
     end
 
     if failed
         fail err
     end
-    return QueryResult(columns: move columns, rows: move rows, command_tag: move command_tag, affected_rows: affected)
+    if copied_out
+        fail PgError(message: "COPY TO STDOUT is not supported by primer.postgres: the rows the server sent were read and dropped", code: "", detail: "")
+    end
+    return results
+end
+
+// The result of the last statement, or an empty one.
+function last_of(change results: List<QueryResult>) returns QueryResult
+    if results.is_empty()
+        return QueryResult(columns: [], rows: [], command_tag: "", affected_rows: 0)
+    end
+    return results.take_at(results.length() - 1)
 end
 
 // Runs a parameterized SQL query using PostgreSQL's Extended Query Protocol ($1, $2, ...).
@@ -751,7 +1239,8 @@ public function query(change self: Session, connection: network.Connection, sql:
     wire.add_all(frame_message(83, body: sync_body))
 
     try transport_write(change self, connection: connection, data: wire)
-    return try drain_query_response(change self, connection: connection)
+    var results = try drain_results(change self, connection: connection)
+    return last_of(change results)
 end
 
 // Executes a parameterized write statement and returns the affected row count.
@@ -760,15 +1249,22 @@ public function execute(change self: Session, connection: network.Connection, sq
     return res.affected_rows
 end
 
-// Runs a simple SQL query ('Q' — supports multi-statement DDL scripts and migrations).
+// Runs a simple SQL query ('Q' — supports multi-statement DDL scripts and migrations), and gives the result
+// of its last statement, as libpq's PQexec does. `simple_query_all` gives the result of each.
 public function simple_query(change self: Session, connection: network.Connection, sql: Text) returns QueryResult fails PgError
+    var results = try self.simple_query_all(connection, sql: sql)
+    return last_of(change results)
+end
+
+// Runs a simple SQL query, and gives the result of each of its statements, in order.
+public function simple_query_all(change self: Session, connection: network.Connection, sql: Text) returns List<QueryResult> fails PgError
     if self.closed
         fail PgError(message: "PostgreSQL session is closed", code: "", detail: "")
     end
     var body: Bytes = []
     put_cstring(change body, text: sql)
     try transport_write(change self, connection: connection, data: frame_message(81, body: body))
-    return try drain_query_response(change self, connection: connection)
+    return try drain_results(change self, connection: connection)
 end
 
 public function begin(change self: Session, connection: network.Connection) fails PgError
@@ -812,6 +1308,68 @@ public function wait_notification(change self: Session, connection: network.Conn
         end
     end
     fail PgError(message: "PostgreSQL notification stream ended", code: "", detail: "")
+end
+
+// The same, waiting at most `seconds`: nothing if no notification came by then. The session can go on
+// after it. With TLS, a record that is not data (a session ticket or a key update) that comes on its own
+// is read in full, and the wait can last until something comes after it.
+public function wait_notification_within(change self: Session, connection: network.Connection, seconds: Float) returns Notification? fails PgError
+    uses clock
+    const ends = clock.monotonic() + seconds
+    while true
+        if not self.notifications.is_empty()
+            const first = self.notifications[0].copy()
+            self.notifications = self.notifications.slice(1, length: self.notifications.length() - 1)
+            return first
+        end
+        const next = try buffered_frame(change self)
+        if const frame = next
+            if frame.tag == 65  // 'A' NotificationResponse
+                return parse_notification_body(frame.body)
+            else if frame.tag == 69  // 'E' ErrorResponse
+                fail parse_error_body(frame.body)
+            end
+            continue
+        end
+        if self.use_tls and whole_record(self.secure.received)
+            const got = try transport_read_more(change self, connection: connection)
+            if not got
+                fail PgError(message: "PostgreSQL server closed the connection unexpectedly", code: "", detail: "")
+            end
+            continue
+        end
+        const left = ends - clock.monotonic()
+        if left <= 0.0
+            return nothing
+        end
+        var came: List<Bytes> = []
+        together within left
+            start read_raw(connection)
+        end into came else fail PgError(message: "Network read failed: {error.message}", code: "", detail: "") timeout return nothing
+        const raw = came.take_at(0)
+        if raw.is_empty()
+            fail PgError(message: "PostgreSQL server closed the connection unexpectedly", code: "", detail: "")
+        end
+        if self.use_tls
+            self.secure.received.add_all(raw)
+        else
+            self.incoming.add_all(raw)
+        end
+    end
+    return nothing
+end
+
+// What the connection gives next, as it came: empty once the other side has closed it.
+function read_raw(connection: network.Connection) returns Bytes fails NetError
+    const got = try connection.read()
+    return (move got) else []
+end
+
+// True if `data` begins with a whole TLS record: a header of 5 bytes, and as many as it says after it.
+function whole_record(data: Bytes) returns Boolean
+    example whole_record([23, 3, 3, 0, 1, 9])
+    example not whole_record([23, 3, 3, 0, 2, 9])
+    return data.length() >= 5 and data.length() >= 5 + read_u16(data, at: 3)
 end
 
 // Sends a clean PostgreSQL Terminate ('X') frame and closes any TLS session.
