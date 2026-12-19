@@ -282,7 +282,18 @@ function load_for(path: Text, library_folder: Text, warn: Boolean, kernel: Boole
             index = index + 1
         end
         if problems.is_empty()
+            const changed = fetched_problems(path, sources: sources, checked: checked)
+            if not changed.is_empty()
+                for one in changed
+                    said = said + plainly("{one.path}: error: {one.message}") + "\n"
+                end
+                said = said + "\n{changed.length()} error(s). The program was not run.\n"
+                return nothing
+            end
             if warn
+                for problem in open_to_packages(sources, checked: checked)
+                    warnings.add(problem.copy())
+                end
                 said = said + shown(warnings, kind: "warning")
             end
             return Loaded(sources: move sources, programs: move programs, checked: move checked)
@@ -290,6 +301,83 @@ function load_for(path: Text, library_folder: Text, warn: Boolean, kernel: Boole
     end
     said = said + shown(problems, kind: "error") + "\n{problems.length()} error(s). The program was not run.\n"
     return nothing
+end
+
+// The packages of the program that `primer add` or `primer get` fetched (`project.is_fetched`), each with
+// the whole names of its modules: `colors` -> `colors.palette`.
+function fetched_owners(sources: List<project.Source>) returns Map<Text, List<Text>>
+    uses files
+    var owners: Map<Text, List<Text>> = [:]
+    for source in sources
+        const owner = project.package_of(source.path)
+        if owner.is_empty() or not source.program.name.starts_with("{owner}.")
+            continue
+        end
+        var modules = owners.get(owner) else []
+        modules.add(source.program.name.copy())
+        owners.set(owner.copy(), value: move modules)
+    end
+    return owners
+end
+
+// What is wrong with the packages of the program that is loaded from `path`, against what its
+// `primer.lock` says was fetched: a file changed, added or taken away since (`packages.changed_since_fetched`).
+function fetched_problems(path: Text, sources: List<project.Source>, checked: checker.Checked) returns List<packages.Mismatch>
+    uses files
+    const owners = fetched_owners(sources)
+    if owners.is_empty()
+        return []
+    end
+    const folder = project.program_folder(path)
+    const file = paths.clean("{folder}/primer.lock")
+    const text = files.read(file) else return [packages.Mismatch(path: file.copy(), message: "{error.message}.")]
+    const lock = packages.read_lock(text, file: file) else return [packages.Mismatch(path: file.copy(), message: error.message.copy())]
+    return packages.changed_since_fetched(folder, lock: lock, owners: owners, reach: checked.reach)
+end
+
+// What a function with an effect and no scope can do.
+function reaches_all(effect: Text) returns Text
+    if effect == "files"
+        return "may read and write any file"
+    else if effect == "network"
+        return "may connect to any host"
+    else if effect == "process"
+        return "may run any program"
+    end
+    return "may read any environment variable"
+end
+
+// A warning for each function of the program itself that lets a package it calls touch any file, host,
+// program or variable: the package uses an effect with no scope of its own, and nothing on the way to it
+// gives one (`permissions.open_to_packages`). It is where a scope would keep the package to what the
+// program means it to touch.
+function open_to_packages(sources: List<project.Source>, checked: checker.Checked) returns List<project.FileProblem>
+    uses files
+    const owners = fetched_owners(sources)
+    if owners.is_empty() or sources[0].program.name.contains(".")  // a module of a package is checked on its own
+        return []
+    end
+    var found: List<project.FileProblem> = []
+    for open in permissions.open_to_packages(checked.reach, main: "f {sources[0].program.name} main", packages: owners.keys())
+        var at = project.FileProblem(path: sources[0].path.copy(), message: "", line: 1, column: 1)
+        var who = "`{open.caller}`"
+        for source in sources
+            if source.program.name != open.home
+                continue
+            end
+            at.path = source.path.copy()
+            for one in source.program.functions
+                if one.name == open.name
+                    at.line = one.line
+                    at.column = one.column
+                    who = "Function `{one.name}`"
+                end
+            end
+        end
+        at.message = "{who} lets the package `{open.owner}` use `{open.effect}` with no scope, so `{open.callee}` {reaches_all(open.effect)}. Give `uses {open.effect}` a scope, as `{scoped.sample_of(open.effect)}`, to keep the package to what the program needs."
+        found.add(move at)
+    end
+    return found
 end
 
 function has_main(loaded: Loaded) returns Boolean
@@ -1928,8 +2016,13 @@ function settle(setting: Setting, shelf: packages.Shelf, wanted: Map<Text, Text>
     for one in chosen
         const lines = reports.get(one.name) else []
         const key = packages.fingerprint_of(one.release.key)
+        // Each file as it was fetched, so that one changed in `packages` afterwards is noticed (load_for).
+        const fetched = packages.file_hashes("{stage}/packages/{one.name}") else
+            said = said + "{error.message}\n"
+            return false
+        end
         // What it needs is the package's own primer.toml: `gather` compared the two.
-        locked.add(packages.Locked(name: one.name.copy(), version: one.release.version.copy(), sha256: one.release.sha256.copy(), can_use: lines.copy(), key: key.copy(), needs: one.release.dependencies.copy(), says_needs: true))
+        locked.add(packages.Locked(name: one.name.copy(), version: one.release.version.copy(), sha256: one.release.sha256.copy(), can_use: lines.copy(), key: key.copy(), needs: one.release.dependencies.copy(), says_needs: true, files: fetched.copy()))
         var called = "{one.name} {one.release.version}"
         var before: List<Text> = []
         var known = false
@@ -1967,7 +2060,7 @@ function settle(setting: Setting, shelf: packages.Shelf, wanted: Map<Text, Text>
     end
     for name in lock.keys().sort()
         if not names.contains(name)
-            console.print(plainly("{name} {(lock.get(name) else packages.Locked(name: "", version: "", sha256: "", can_use: [], key: "", needs: [:], says_needs: false)).version} is not needed any more."))
+            console.print(plainly("{name} {(lock.get(name) else packages.nobody_locked()).version} is not needed any more."))
         end
     end
     if fresh > 0 and not agreed

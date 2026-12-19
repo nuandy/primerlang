@@ -76,6 +76,141 @@ public function report_of_modules(reach: checker.Reach, modules: List<Text>) ret
     return report_from(reach, starts: starts)
 end
 
+// A function of the program itself that lets a package touch anything with an effect: `caller` calls
+// `callee`, a function of `package`, which reaches `effect` with no scope of its own, and nothing between
+// `main` and the call gives it one.
+public record Open
+    caller: Text  // its key: `f main main`
+    home: Text    // the module it is in, and its name
+    name: Text
+    owner: Text   // the package
+    callee: Text  // as it is called: `beacon.send`
+    effect: Text
+end
+
+// The way a function was reached from `main`: with the scopes of its callers, and, once inside a
+// package, the function of the program that called into it and the function it called there.
+record Entered
+    key: Text
+    around: Map<Text, List<Text>>
+    caller: Text  // empty text until the way goes into a package
+    callee: Text
+    owner: Text
+end
+
+// The module of a function, by its key: `f colors.palette darker` and `m colors.palette.Color describe`
+// are in `colors.palette`.
+function module_of(key: Text) returns Text
+    example module_of("f colors.palette darker") == "colors.palette"
+    example module_of("m colors.palette.Color describe") == "colors.palette"
+    example module_of("m main.Color describe") == "main"
+    example module_of("i Shape area") == ""
+
+    const parts = key.split(" ")
+    if parts.length() < 3
+        return ""
+    end
+    if parts[0] == "f"
+        return parts[1].copy()
+    else if parts[0] == "m"
+        const names = parts[1].split(".")
+        return names.slice(0, length: names.length() - 1).join(".")
+    end
+    return ""
+end
+
+// The package a module is in, of `packages`, or empty text.
+function package_of(home: Text, packages: List<Text>) returns Text
+    const parts = home.split(".")
+    if parts.length() == 2 and packages.contains(parts[0])
+        return parts[0].copy()
+    end
+    return ""
+end
+
+// The function a key names, as it is called: `beacon.send` for `f widget.beacon send`.
+function called(key: Text) returns Text
+    example called("f widget.beacon send") == "beacon.send"
+    example called("m widget.beacon.Sender send") == "Sender.send"
+
+    const parts = key.split(" ")
+    const names = parts[1].split(".")
+    return "{names[names.length() - 1]}.{parts[parts.length() - 1]}"
+end
+
+// Where the program lets a package touch any file, host, program or variable: every function of a
+// package, reached from `main`, that uses `files`, `network`, `process` or `environment` with no scope,
+// neither its own nor one of the functions on the way to it. One for each function of the program that
+// calls into the package, the package and the effect. `packages` are the names of the packages.
+public function open_to_packages(reach: checker.Reach, main: Text, packages: List<Text>) returns List<Open>
+    if not reach.functions.contains(main)
+        return []
+    end
+    var todo = [Entered(key: main.copy(), around: [:], caller: "", callee: "", owner: "")]
+    var seen: Set<Text> = []
+    var found: List<Open> = []
+    var noted: Set<Text> = []
+    var position = 0
+    while position < todo.length()
+        const entered = todo[position].copy()
+        position = position + 1
+        const way = "{written(Reached(key: entered.key.copy(), around: entered.around.copy()))}|{entered.caller}"
+        if seen.contains(way)
+            continue
+        end
+        seen.add(way.copy())
+        var inside = entered.around.copy()
+        const own = reach.scopes.get(entered.key) else [:]
+        for effect in own.keys()
+            const scope = own.get(effect) else []
+            if inside.has(effect)
+                const outer = inside.get(effect) else []
+                inside.set(effect.copy(), value: narrowed(effect, outer: outer, inner: scope))
+            else
+                inside.set(effect.copy(), value: scope.copy())
+            end
+        end
+        if not entered.owner.is_empty()
+            for effect in reach.touches.get(entered.key) else []
+                if (effect == "files" or effect == "network" or effect == "process" or effect == "environment") and not inside.has(effect)
+                    const note = "{entered.caller} {entered.owner} {effect}"
+                    if not noted.contains(note)
+                        noted.add(note.copy())
+                        const parts = entered.caller.split(" ")
+                        found.add(Open(caller: entered.caller.copy(), home: module_of(entered.caller), name: parts[parts.length() - 1].copy(), owner: entered.owner.copy(), callee: entered.callee.copy(), effect: effect.copy()))
+                    end
+                end
+            end
+        end
+        var next: List<Text> = []
+        if entered.key.starts_with("i ")  // a function of an interface: any type's function of that name
+            const wanted = entered.key.slice(2, length: entered.key.length() - 2)
+            for method in reach.methods
+                const parts = method.split(" ")
+                if parts[parts.length() - 1] == wanted
+                    next.add("m {method}")
+                end
+            end
+        end
+        for callee in reach.calls.get(entered.key) else []
+            next.add(callee.copy())
+        end
+        for key in next
+            if not entered.owner.is_empty()
+                todo.add(Entered(key: key.copy(), around: inside.copy(), caller: entered.caller.copy(), callee: entered.callee.copy(), owner: entered.owner.copy()))
+                continue
+            end
+            const owner = package_of(module_of(key), packages: packages)
+            if owner.is_empty() or package_of(module_of(entered.key), packages: packages) == owner
+                todo.add(Entered(key: key.copy(), around: inside.copy(), caller: "", callee: "", owner: ""))
+            else  // into a package from the program
+                todo.add(Entered(key: key.copy(), around: inside.copy(), caller: entered.key.copy(), callee: called(key), owner: owner.copy()))
+            end
+        end
+    end
+    return found
+end
+
 // The functions of C that are part of the program: those that `main` can reach, which are the ones that
 // `uses foreign` is written for all the way up. `main` is the key of the function the program starts
 // with. None when `examples` are tried and not `main`, since an example cannot call a function that

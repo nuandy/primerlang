@@ -1021,6 +1021,17 @@ So a library function does not have to know the scopes of the programs that use 
 scope is a promise about everything that happens during its calls, not only about its own lines.
 Where several scopes are on the way to a call, every one of them holds.
 
+This is how a program keeps a [package](#packages) to what it means it to touch. A package that says
+`uses network` with no scope can connect to any host when nothing on the way to it gives a scope, so
+`primer check` and `primer build` warn at each function of the program that lets it:
+
+```
+main.primer:11:10: warning: Function `main` lets the package `tool` use `network` with no scope, so `work.ping` may connect to any host. Give `uses network` a scope, as `uses network to "api.example.com"`, to keep the package to what the program needs.
+```
+
+The warning is for `files`, `network`, `process` and `environment`, and not for a package whose own
+`uses` line has a scope, or one that is reached only through a function that has one.
+
 The path that is checked is where the file really is. `..` is worked out, and so is every symbolic
 link on the way, so a link inside `notes/` cannot lead out of it. And the file that is used is the one
 that was checked: the path is worked out once, and reached from the folder of the scope part by part
@@ -3039,7 +3050,8 @@ base 1.1.0, in place of 1.0.0, can use:
 |---|---|
 | `packages/colors/` | Where the code of a package is put: beside the main file, where it can be read. `import colors.palette` is the file `packages/colors/palette.primer`. |
 | `primer.toml` | What the program asks for. `primer add` and `primer remove` write it, and it can be written by hand. For a package it also says `name`, `version` and, if it likes, `about`. |
-| `primer.lock` | What was chosen: for each package its version, the SHA-256 hash of the archive that was fetched, the key that signed it, what it needs and what it can use. `primer get` refuses a package whose bytes are not the ones that were added. Keep it with the program. While it agrees with `primer.toml`, its versions are the ones that are fetched, and nothing a shelf says changes them: what a locked version needs is read from the file, and a shelf that says something else of it is refused. |
+| `primer.lock` | What was chosen: for each package its version, the SHA-256 hash of the archive that was fetched, the key that signed it, what it needs, what it can use, and each of its files with its SHA-256 hash. `primer get` refuses a package whose bytes are not the ones that were added. Keep it with the program. While it agrees with `primer.toml`, its versions are the ones that are fetched, and nothing a shelf says changes them: what a locked version needs is read from the file, and a shelf that says something else of it is refused. |
+| Changed after it was fetched | `primer check`, `run`, `test` and `build` compare the files in `packages/NAME` with the ones `primer.lock` keeps, and refuse a program whose package has a file that was changed, put there or taken away since, naming it: `packages/colors/palette.primer: error: This file is not the one that was fetched with the package colors 1.2.0: it was changed after it was fetched. Run `primer get` to fetch the package again.` A name that begins with `.`, such as `.DS_Store`, is left out. For a package that `primer.lock` keeps no files for, as a file from before they were kept, what its code can use is held to what `primer.lock` says it was seen to use; `primer get` writes the files in. |
 | Signed | Every version is signed by its author with ML-DSA-65. `primer add` and `primer get` refuse one that is not signed, whose signature does not hold, or that another key signed than the one the program met first, as SSH does with a host's key. A package that `primer.lock` has without a key, as a file from before signing does, is shown and asked about like a new one. |
 | Only what an archive says | What a shelf says a version needs is believed only when the archive of that version, which its author signed, says the same. That holds for a version that is taken, and for one that was asked for and passed over for a higher one. |
 | Never back without a word | `primer add colors` takes the highest version on the shelf. If that is lower than what the program has, the shelf has lost versions, and nothing is changed: an older version is taken only when it is named, `primer add colors 1.0.0`. |
