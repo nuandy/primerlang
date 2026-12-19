@@ -1,0 +1,845 @@
+// PostgreSQL wire protocol v3 client, written entirely in Primer with zero C dependencies.
+//
+//     import primer.network
+//     import primer.postgres
+//
+//     const conn = try network.connect("127.0.0.1", port: 5432)
+//     var pg = try postgres.start(conn, user: "postgres", password: "secret", database: "app")
+//     const res = try pg.query(conn, sql: "SELECT id, name FROM users WHERE active = $1", params: ["true"])
+//     for row in res.rows
+//         const name = row[1] else "(null)"
+//     end
+//     pg.close(conn)
+//
+// Supports plaintext TCP and TLS 1.3 (`start_tls` / `start_tls_trusting` via PostgreSQL SSLRequest +
+// `primer.tls`), SCRAM-SHA-256 (RFC 5802 / RFC 7677) and cleartext/trust authentication, the
+// parameterized Extended Query Protocol (`$1, $2, ...`), Simple Query Protocol (DDL / migrations),
+// transactions (`begin`, `commit`, `rollback`), and asynchronous `LISTEN` / `NOTIFY` notifications.
+module postgres
+
+import primer.clock
+import primer.crypto
+import primer.encoding
+import primer.network
+import primer.random
+import primer.tls
+import primer.url
+
+public record PgError
+    message: Text
+    code: Text
+    detail: Text
+end
+
+public record Config
+    host: Text
+    port: Integer
+    user: Text
+    password: Text
+    database: Text
+    sslmode: Text
+end
+
+public record Notification
+    pid: Integer
+    channel: Text
+    payload: Text
+end
+
+public record QueryResult
+    columns: List<Text>
+    rows: List<List<Text?>>
+    command_tag: Text
+    affected_rows: Integer
+end
+
+// A live PostgreSQL protocol v3 session over a `network.Connection`.
+public secret record Session
+    use_tls: Boolean
+    secure: tls.Session
+    incoming: Bytes
+    tx_status: Text
+    backend_pid: Integer
+    backend_key: Integer
+    server_params: Map<Text, Text>
+    notifications: List<Notification>
+    closed: Boolean
+end
+
+function empty_tls_session() returns tls.Session
+    const no_keys = tls.Keys(key: [], iv: [], count: 0, secret: [])
+    return tls.Session(suite: 0, group: 0, sending: move no_keys, receiving: tls.Keys(key: [], iv: [], count: 0, secret: []), received: [], pending: [], ended: true, closed: true)
+end
+
+// ----- URL parsing & parameter helpers -----
+
+// Parses `postgres://user:pass@host:5432/database?sslmode=require` into a `Config`.
+public function parse_url(address: Text) returns Config fails PgError
+    example (parse_url("postgres://alice:s3cr3t@db.example.com:5433/app?sslmode=require") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).port == 5433
+    example (parse_url("postgresql://localhost/mydb") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).database == "mydb"
+
+    var rest = address.trim()
+    if rest.starts_with("postgresql://")
+        rest = rest.slice(13, length: rest.length() - 13)
+    else if rest.starts_with("postgres://")
+        rest = rest.slice(11, length: rest.length() - 11)
+    else
+        fail PgError(message: "PostgreSQL URL must start with postgres:// or postgresql://", code: "", detail: "")
+    end
+
+    var query_part = ""
+    if const qpos = rest.index_of("?")
+        query_part = rest.slice(qpos + 1, length: rest.length() - qpos - 1)
+        rest = rest.slice(0, length: qpos)
+    end
+
+    var auth_part = ""
+    var host_and_path = rest.copy()
+    if const at_pos = rest.index_of("@")
+        auth_part = rest.slice(0, length: at_pos)
+        host_and_path = rest.slice(at_pos + 1, length: rest.length() - at_pos - 1)
+    end
+
+    var user = "postgres"
+    var password = ""
+    if not auth_part.is_empty()
+        if const colon = auth_part.index_of(":")
+            const raw_u = auth_part.slice(0, length: colon)
+            const raw_p = auth_part.slice(colon + 1, length: auth_part.length() - colon - 1)
+            user = url.decode(raw_u) else raw_u.copy()
+            password = url.decode(raw_p) else raw_p.copy()
+        else
+            user = url.decode(auth_part) else auth_part.copy()
+        end
+    end
+
+    var host_port = host_and_path.copy()
+    var database = user.copy()
+    if const slash = host_and_path.index_of("/")
+        host_port = host_and_path.slice(0, length: slash)
+        const raw_db = host_and_path.slice(slash + 1, length: host_and_path.length() - slash - 1)
+        if not raw_db.is_empty()
+            database = url.decode(raw_db) else raw_db.copy()
+        end
+    end
+
+    var host = "127.0.0.1"
+    var port = 5432
+    if not host_port.is_empty()
+        if const colon = host_port.index_of(":")
+            host = host_port.slice(0, length: colon)
+            const p_str = host_port.slice(colon + 1, length: host_port.length() - colon - 1)
+            const parsed_port = p_str.to_integer() else
+                fail PgError(message: "Invalid port `{p_str}` in PostgreSQL URL", code: "", detail: "")
+            end
+            port = parsed_port
+        else
+            host = host_port.copy()
+        end
+    end
+
+    var sslmode = "prefer"
+    if not query_part.is_empty()
+        for pair in query_part.split("&")
+            if pair.starts_with("sslmode=")
+                sslmode = pair.slice(8, length: pair.length() - 8)
+            end
+        end
+    end
+
+    return Config(host: move host, port: port, user: move user, password: move password, database: move database, sslmode: move sslmode)
+end
+
+public function param_text(value: Text) returns Text?
+    return value.copy()
+end
+
+public function param_integer(value: Integer) returns Text?
+    return "{value}"
+end
+
+public function param_float(value: Float) returns Text?
+    return "{value}"
+end
+
+public function param_boolean(value: Boolean) returns Text?
+    if value
+        return "true"
+    end
+    return "false"
+end
+
+public function param_null() returns Text?
+    return nothing
+end
+
+// Returns the 0-based index of column `name` in `self.columns`, or `nothing`.
+public function column_index(self: QueryResult, name: Text) returns Integer?
+    example QueryResult(columns: ["id", "email"], rows: [], command_tag: "", affected_rows: 0).column_index("email") == 1
+    var i = 0
+    while i < self.columns.length()
+        if self.columns[i] == name
+            return i
+        end
+        i = i + 1
+    end
+    return nothing
+end
+
+// Returns the value of column `name` in `row_index`, or `nothing` if NULL or missing.
+public function cell(self: QueryResult, row: Integer, column: Text) returns Text?
+    if row < 0 or row >= self.rows.length()
+        return nothing
+    end
+    const col = self.column_index(column) else return nothing
+    if col < 0 or col >= self.rows[row].length()
+        return nothing
+    end
+    return self.rows[row][col].copy()
+end
+
+// ----- binary wire helpers -----
+
+function put_i16(change buf: Bytes, value: Integer)
+    buf.add(value.shifted_right(8).bit_and(255).to_byte() else 0)
+    buf.add(value.bit_and(255).to_byte() else 0)
+end
+
+function put_i32(change buf: Bytes, value: Integer)
+    buf.add(value.shifted_right(24).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(16).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(8).bit_and(255).to_byte() else 0)
+    buf.add(value.bit_and(255).to_byte() else 0)
+end
+
+function put_cstring(change buf: Bytes, text: Text)
+    buf.add_all(text.to_bytes())
+    buf.add(0)
+end
+
+function read_u16(data: Bytes, at: Integer) returns Integer
+    return data[at].to_integer().shifted_left(8).bit_or(data[at + 1].to_integer())
+end
+
+function read_i32(data: Bytes, at: Integer) returns Integer
+    const b0 = data[at].to_integer().shifted_left(24)
+    const b1 = data[at + 1].to_integer().shifted_left(16)
+    const b2 = data[at + 2].to_integer().shifted_left(8)
+    const b3 = data[at + 3].to_integer()
+    const raw = b0.bit_or(b1).bit_or(b2).bit_or(b3)
+    if raw >= 2147483648
+        return raw - 4294967296
+    end
+    return raw
+end
+
+record ReadStr
+    value: Text
+    next: Integer
+end
+
+function read_cstring(data: Bytes, at: Integer) returns ReadStr
+    var end_pos = at
+    while end_pos < data.length() and data[end_pos].to_integer() != 0
+        end_pos = end_pos + 1
+    end
+    const raw = data.slice(at, length: end_pos - at)
+    const text = raw.to_text() else ""
+    var next_pos = end_pos
+    if next_pos < data.length()
+        next_pos = next_pos + 1
+    end
+    return ReadStr(value: move text, next: next_pos)
+end
+
+function frame_message(tag: Integer, body: Bytes) returns Bytes
+    var out: Bytes = []
+    out.add(tag.to_byte() else 0)
+    put_i32(change out, value: body.length() + 4)
+    out.add_all(body)
+    return out
+end
+
+// Parses the affected row count from a PostgreSQL CommandComplete tag ("INSERT 0 1" -> 1, "UPDATE 3" -> 3).
+function parse_affected_rows(tag: Text) returns Integer
+    example parse_affected_rows("INSERT 0 1") == 1
+    example parse_affected_rows("UPDATE 12") == 12
+    example parse_affected_rows("DELETE 0") == 0
+    example parse_affected_rows("CREATE TABLE") == 0
+
+    const parts = tag.trim().split(" ")
+    if parts.is_empty()
+        return 0
+    end
+    return parts[parts.length() - 1].to_integer() else 0
+end
+
+// ----- SCRAM-SHA-256 (RFC 5802 / RFC 7677) -----
+
+function xor_bytes(a: Bytes, b: Bytes) returns Bytes
+    var out: Bytes = []
+    var i = 0
+    while i < a.length() and i < b.length()
+        out.add(a[i].to_integer().bit_xor(b[i].to_integer()).to_byte() else 0)
+        i = i + 1
+    end
+    return out
+end
+
+// PBKDF2-HMAC-SHA256 (single 32-byte block, RFC 2898 / RFC 6070).
+function pbkdf2_sha256(password: Bytes, salt: Bytes, iterations: Integer) returns Bytes
+    example encoding.to_hex(pbkdf2_sha256("password".to_bytes(), salt: "salt".to_bytes(), iterations: 1)) == "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+    example encoding.to_hex(pbkdf2_sha256("password".to_bytes(), salt: "salt".to_bytes(), iterations: 2)) == "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43"
+
+    var block: Bytes = salt.copy()
+    put_i32(change block, value: 1)
+    var u = crypto.hmac_sha256(password, data: block)
+    var acc = u.copy()
+    var iter = 1
+    while iter < iterations
+        u = crypto.hmac_sha256(password, data: u)
+        acc = xor_bytes(acc, b: u)
+        iter = iter + 1
+    end
+    return acc
+end
+
+record ScramProof
+    client_final: Text
+    expected_server_sig: Bytes
+end
+
+// Computes the RFC 7677 SCRAM-SHA-256 client-final message and expected ServerSignature.
+function scram_finish(password: Text, client_nonce: Text, client_first_bare: Text, server_first: Text) returns ScramProof fails PgError
+    example (scram_finish("pencil", client_nonce: "rOprNGfwEbeRWgbNEkqO", client_first_bare: "n=user,r=rOprNGfwEbeRWgbNEkqO", server_first: "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096") else ScramProof(client_final: "", expected_server_sig: [])).client_final == "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ="
+
+    var server_nonce = ""
+    var salt_b64 = ""
+    var iterations = 0
+    for part in server_first.split(",")
+        if part.starts_with("r=")
+            server_nonce = part.slice(2, length: part.length() - 2)
+        else if part.starts_with("s=")
+            salt_b64 = part.slice(2, length: part.length() - 2)
+        else if part.starts_with("i=")
+            iterations = part.slice(2, length: part.length() - 2).to_integer() else 0
+        end
+    end
+    if not server_nonce.starts_with(client_nonce) or salt_b64.is_empty() or iterations < 1
+        fail PgError(message: "Invalid SCRAM-SHA-256 server-first-message", code: "", detail: server_first.copy())
+    end
+    if iterations > 1000000
+        fail PgError(message: "SCRAM-SHA-256 iteration count too high ({iterations})", code: "", detail: "")
+    end
+    const salt = encoding.from_base64(salt_b64) else
+        fail PgError(message: "Invalid base64 salt in SCRAM-SHA-256 challenge", code: "", detail: "")
+    end
+
+    const salted = pbkdf2_sha256(password.to_bytes(), salt: salt, iterations: iterations)
+    const client_key = crypto.hmac_sha256(salted, data: "Client Key".to_bytes())
+    const stored_key = crypto.sha256(client_key)
+    const without_proof = "c=biws,r={server_nonce}"
+    const auth_msg = "{client_first_bare},{server_first},{without_proof}"
+    const client_sig = crypto.hmac_sha256(stored_key, data: auth_msg.to_bytes())
+    const proof = xor_bytes(client_key, b: client_sig)
+    const server_key = crypto.hmac_sha256(salted, data: "Server Key".to_bytes())
+    const expected_sig = crypto.hmac_sha256(server_key, data: auth_msg.to_bytes())
+
+    return ScramProof(
+        client_final: "{without_proof},p={encoding.to_base64(proof)}",
+        expected_server_sig: move expected_sig
+    )
+end
+
+// ----- transport I/O (plaintext TCP or TLS 1.3) -----
+
+function transport_write(change session: Session, connection: network.Connection, data: Bytes) fails PgError
+    if session.use_tls
+        session.secure.write(data, over: connection) else
+            fail PgError(message: "TLS write failed: {error.message}", code: "", detail: "")
+        end
+        return
+    end
+    connection.write(data) else
+        fail PgError(message: "Network write failed: {error.message}", code: "", detail: "")
+    end
+end
+
+function transport_read_more(change session: Session, connection: network.Connection) returns Boolean fails PgError
+    if session.use_tls
+        const chunk = session.secure.read(connection) else
+            fail PgError(message: "TLS read failed: {error.message}", code: "", detail: "")
+        end
+        if const bytes = chunk
+            if bytes.is_empty()
+                return false
+            end
+            session.incoming.add_all(bytes)
+            return true
+        end
+        return false
+    end
+    const chunk = connection.read() else
+        fail PgError(message: "Network read failed: {error.message}", code: "", detail: "")
+    end
+    if const bytes = chunk
+        if bytes.is_empty()
+            return false
+        end
+        session.incoming.add_all(bytes)
+        return true
+    end
+    return false
+end
+
+record PgFrame
+    tag: Integer
+    body: Bytes
+end
+
+function read_frame(change session: Session, connection: network.Connection) returns PgFrame fails PgError
+    while session.incoming.length() < 5
+        const got = try transport_read_more(change session, connection: connection)
+        if not got
+            fail PgError(message: "PostgreSQL server closed the connection unexpectedly", code: "", detail: "")
+        end
+    end
+    const tag = session.incoming[0].to_integer()
+    const total_len = read_i32(session.incoming, at: 1)
+    if total_len < 4 or total_len > 67108864
+        fail PgError(message: "Invalid PostgreSQL message length ({total_len})", code: "", detail: "")
+    end
+    const frame_bytes = 1 + total_len
+    while session.incoming.length() < frame_bytes
+        const got = try transport_read_more(change session, connection: connection)
+        if not got
+            fail PgError(message: "PostgreSQL server closed the connection mid-frame", code: "", detail: "")
+        end
+    end
+    const body = session.incoming.slice(5, length: total_len - 4)
+    session.incoming = session.incoming.slice(frame_bytes, length: session.incoming.length() - frame_bytes)
+    return PgFrame(tag: tag, body: move body)
+end
+
+// Parses a PostgreSQL ErrorResponse ('E') body into a `PgError`.
+function parse_error_body(body: Bytes) returns PgError
+    var message = "PostgreSQL error"
+    var code = ""
+    var detail = ""
+    var pos = 0
+    while pos < body.length()
+        const field = body[pos].to_integer()
+        pos = pos + 1
+        if field == 0
+            break
+        end
+        const item = read_cstring(body, at: pos)
+        pos = item.next
+        if field == 77  // 'M' message
+            message = item.value.copy()
+        else if field == 67  // 'C' SQLSTATE code
+            code = item.value.copy()
+        else if field == 68  // 'D' detail
+            detail = item.value.copy()
+        end
+    end
+    return PgError(message: move message, code: move code, detail: move detail)
+end
+
+function parse_notification_body(body: Bytes) returns Notification
+    if body.length() < 6
+        return Notification(pid: 0, channel: "", payload: "")
+    end
+    const pid = read_i32(body, at: 0)
+    const ch = read_cstring(body, at: 4)
+    const pl = read_cstring(body, at: ch.next)
+    return Notification(pid: pid, channel: move ch.value, payload: move pl.value)
+end
+
+// ----- startup & authentication -----
+
+function build_startup(user: Text, database: Text) returns Bytes
+    var body: Bytes = []
+    put_i32(change body, value: 196608)  // Protocol 3.0 (0x00030000)
+    put_cstring(change body, text: "user")
+    put_cstring(change body, text: user)
+    put_cstring(change body, text: "database")
+    put_cstring(change body, text: database)
+    put_cstring(change body, text: "client_encoding")
+    put_cstring(change body, text: "UTF8")
+    body.add(0)
+    var out: Bytes = []
+    put_i32(change out, value: body.length() + 4)
+    out.add_all(body)
+    return out
+end
+
+function complete_startup(change session: Session, connection: network.Connection, user: Text, password: Text, database: Text) fails PgError
+    uses random
+    const startup = build_startup(user, database: database)
+    try transport_write(change session, connection: connection, data: startup)
+
+    var scram_nonce = ""
+    var scram_first_bare = ""
+    var scram_expected_sig: Bytes = []
+
+    while true
+        const frame = try read_frame(change session, connection: connection)
+        if frame.tag == 82  // 'R' Authentication
+            const kind = read_i32(frame.body, at: 0)
+            if kind == 0  // AuthenticationOk
+                continue
+            else if kind == 3  // AuthenticationCleartextPassword
+                var pw_body: Bytes = []
+                put_cstring(change pw_body, text: password)
+                try transport_write(change session, connection: connection, data: frame_message(112, body: pw_body))
+            else if kind == 10  // AuthenticationSASL
+                const mech_raw = frame.body.slice(4, length: frame.body.length() - 4)
+                const mech_text = mech_raw.to_text() else ""
+                if not mech_text.contains("SCRAM-SHA-256")
+                    fail PgError(message: "Server SASL mechanisms do not include SCRAM-SHA-256", code: "", detail: "")
+                end
+                scram_nonce = encoding.to_base64(random.secure_bytes(18))
+                scram_first_bare = "n=,r={scram_nonce}"
+                const client_first = "n,,{scram_first_bare}".to_bytes()
+                var sasl_init: Bytes = []
+                put_cstring(change sasl_init, text: "SCRAM-SHA-256")
+                put_i32(change sasl_init, value: client_first.length())
+                sasl_init.add_all(client_first)
+                try transport_write(change session, connection: connection, data: frame_message(112, body: sasl_init))
+            else if kind == 11  // AuthenticationSASLContinue
+                const server_first = frame.body.slice(4, length: frame.body.length() - 4).to_text() else ""
+                const proof = try scram_finish(password, client_nonce: scram_nonce, client_first_bare: scram_first_bare, server_first: server_first)
+                scram_expected_sig = proof.expected_server_sig.copy()
+                try transport_write(change session, connection: connection, data: frame_message(112, body: proof.client_final.to_bytes()))
+            else if kind == 12  // AuthenticationSASLFinal
+                const server_final = frame.body.slice(4, length: frame.body.length() - 4).to_text() else ""
+                var v_b64 = ""
+                for part in server_final.split(",")
+                    if part.starts_with("v=")
+                        v_b64 = part.slice(2, length: part.length() - 2)
+                    end
+                end
+                const got_sig = encoding.from_base64(v_b64) else
+                    fail PgError(message: "Invalid SCRAM-SHA-256 server signature encoding", code: "", detail: "")
+                end
+                if not crypto.same(got_sig, b: scram_expected_sig)
+                    fail PgError(message: "SCRAM-SHA-256 server signature verification failed", code: "", detail: "")
+                end
+            else
+                fail PgError(message: "Unsupported PostgreSQL authentication method ({kind})", code: "", detail: "")
+            end
+        else if frame.tag == 83  // 'S' ParameterStatus
+            const k = read_cstring(frame.body, at: 0)
+            const v = read_cstring(frame.body, at: k.next)
+            session.server_params.set(k.value.copy(), value: v.value.copy())
+        else if frame.tag == 75  // 'K' BackendKeyData
+            if frame.body.length() >= 8
+                session.backend_pid = read_i32(frame.body, at: 0)
+                session.backend_key = read_i32(frame.body, at: 4)
+            end
+        else if frame.tag == 65  // 'A' NotificationResponse
+            session.notifications.add(parse_notification_body(frame.body))
+        else if frame.tag == 78  // 'N' NoticeResponse
+            continue
+        else if frame.tag == 69  // 'E' ErrorResponse
+            fail parse_error_body(frame.body)
+        else if frame.tag == 90  // 'Z' ReadyForQuery
+            if not frame.body.is_empty()
+                session.tx_status = frame.body.slice(0, length: 1).to_text() else "I"
+            end
+            return
+        end
+    end
+end
+
+// Starts a plaintext PostgreSQL v3 session over an open TCP `connection`.
+public function start(connection: network.Connection, user: Text, password: Text, database: Text) returns Session fails PgError
+    uses random
+    var session = Session(
+        use_tls: false,
+        secure: empty_tls_session(),
+        incoming: [],
+        tx_status: "I",
+        backend_pid: 0,
+        backend_key: 0,
+        server_params: [:],
+        notifications: [],
+        closed: false
+    )
+    try complete_startup(change session, connection: connection, user: user, password: password, database: database)
+    return session
+end
+
+// Negotiates PostgreSQL SSLRequest + TLS 1.3 (`primer.tls`) and authenticates over `connection`.
+public function start_tls(connection: network.Connection, host: Text, user: Text, password: Text, database: Text) returns Session fails PgError
+    uses clock, network, random
+    return try start_tls_trusting(connection, host: host, user: user, password: password, database: database, certificates: "")
+end
+
+function begin_tls(connection: network.Connection, host: Text, certificates: Text) returns tls.Session fails PgError
+    uses clock, network, random
+    if certificates.is_empty()
+        return tls.start(connection, host: host) else fail PgError(message: "TLS handshake failed: {error.message}", code: "", detail: "")
+    end
+    return tls.start_trusting(connection, host: host, certificates: certificates) else fail PgError(message: "TLS handshake failed: {error.message}", code: "", detail: "")
+end
+
+// Same as `start_tls`, trusting custom PEM CA `certificates` when non-empty.
+public function start_tls_trusting(connection: network.Connection, host: Text, user: Text, password: Text, database: Text, certificates: Text) returns Session fails PgError
+    uses clock, network, random
+    var ssl_req: Bytes = []
+    put_i32(change ssl_req, value: 8)
+    put_i32(change ssl_req, value: 80877103)  // SSLRequest code 80877103 (0x04d2162f)
+    connection.write(ssl_req) else
+        fail PgError(message: "Failed to send SSLRequest: {error.message}", code: "", detail: "")
+    end
+    const reply = connection.read() else
+        fail PgError(message: "Failed to read SSLRequest reply: {error.message}", code: "", detail: "")
+    end
+    const bytes = (move reply) else
+        fail PgError(message: "PostgreSQL server closed connection during SSLRequest", code: "", detail: "")
+    end
+    if bytes.is_empty() or bytes[0].to_integer() != 83  // 'S'
+        fail PgError(message: "PostgreSQL server refused TLS upgrade", code: "", detail: "")
+    end
+    var sec = try begin_tls(connection, host: host, certificates: certificates)
+    var session = Session(
+        use_tls: true,
+        secure: move sec,
+        incoming: [],
+        tx_status: "I",
+        backend_pid: 0,
+        backend_key: 0,
+        server_params: [:],
+        notifications: [],
+        closed: false
+    )
+    try complete_startup(change session, connection: connection, user: user, password: password, database: database)
+    return session
+end
+
+// ----- query execution -----
+
+function parse_row_description(body: Bytes) returns List<Text>
+    var cols: List<Text> = []
+    if body.length() < 2
+        return cols
+    end
+    const count = read_u16(body, at: 0)
+    var pos = 2
+    var i = 0
+    while i < count and pos < body.length()
+        const name = read_cstring(body, at: pos)
+        cols.add(move name.value)
+        pos = name.next + 18  // table_oid(4) + attr(2) + type_oid(4) + size(2) + mod(4) + format(2)
+        i = i + 1
+    end
+    return cols
+end
+
+function parse_data_row(body: Bytes) returns List<Text?>
+    var row: List<Text?> = []
+    if body.length() < 2
+        return row
+    end
+    const count = read_u16(body, at: 0)
+    var pos = 2
+    var i = 0
+    while i < count and pos + 4 <= body.length()
+        const flen = read_i32(body, at: pos)
+        pos = pos + 4
+        if flen < 0
+            row.add(nothing)
+        else
+            const slice = body.slice(pos, length: flen)
+            const val = slice.to_text() else ""
+            row.add(move val)
+            pos = pos + flen
+        end
+        i = i + 1
+    end
+    return row
+end
+
+function drain_query_response(change session: Session, connection: network.Connection) returns QueryResult fails PgError
+    var columns: List<Text> = []
+    var rows: List<List<Text?>> = []
+    var command_tag = ""
+    var affected = 0
+    var failed = false
+    var err = PgError(message: "", code: "", detail: "")
+
+    while true
+        const frame = try read_frame(change session, connection: connection)
+        if frame.tag == 84  // 'T' RowDescription
+            columns = parse_row_description(frame.body)
+        else if frame.tag == 68  // 'D' DataRow
+            rows.add(parse_data_row(frame.body))
+        else if frame.tag == 67  // 'C' CommandComplete
+            command_tag = read_cstring(frame.body, at: 0).value
+            affected = parse_affected_rows(command_tag)
+        else if frame.tag == 69  // 'E' ErrorResponse
+            failed = true
+            err = parse_error_body(frame.body)
+        else if frame.tag == 65  // 'A' NotificationResponse
+            session.notifications.add(parse_notification_body(frame.body))
+        else if frame.tag == 83  // 'S' ParameterStatus
+            const k = read_cstring(frame.body, at: 0)
+            const v = read_cstring(frame.body, at: k.next)
+            session.server_params.set(k.value.copy(), value: v.value.copy())
+        else if frame.tag == 90  // 'Z' ReadyForQuery
+            if not frame.body.is_empty()
+                session.tx_status = frame.body.slice(0, length: 1).to_text() else "I"
+            end
+            break
+        end
+        // Ignore '1' ParseComplete, '2' BindComplete, 'n' NoData, 'I' EmptyQueryResponse, 'N' NoticeResponse
+    end
+
+    if failed
+        fail err
+    end
+    return QueryResult(columns: move columns, rows: move rows, command_tag: move command_tag, affected_rows: affected)
+end
+
+// Runs a parameterized SQL query using PostgreSQL's Extended Query Protocol ($1, $2, ...).
+public function query(change self: Session, connection: network.Connection, sql: Text, params: List<Text?>) returns QueryResult fails PgError
+    if self.closed
+        fail PgError(message: "PostgreSQL session is closed", code: "", detail: "")
+    end
+
+    // 1. Parse ('P')
+    var parse_body: Bytes = []
+    put_cstring(change parse_body, text: "")
+    put_cstring(change parse_body, text: sql)
+    put_i16(change parse_body, value: 0)
+
+    // 2. Bind ('B')
+    var bind_body: Bytes = []
+    put_cstring(change bind_body, text: "")
+    put_cstring(change bind_body, text: "")
+    put_i16(change bind_body, value: 0)  // all text parameter formats
+    put_i16(change bind_body, value: params.length())
+    for p in params
+        if const text_val = p
+            const raw = text_val.to_bytes()
+            put_i32(change bind_body, value: raw.length())
+            bind_body.add_all(raw)
+        else
+            put_i32(change bind_body, value: -1)  // SQL NULL
+        end
+    end
+    put_i16(change bind_body, value: 0)  // all text result formats
+
+    // 3. Describe Portal ('D')
+    var desc_body: Bytes = [80, 0]  // 'P', '\0'
+
+    // 4. Execute ('E')
+    var exec_body: Bytes = []
+    put_cstring(change exec_body, text: "")
+    put_i32(change exec_body, value: 0)  // unlimited rows
+
+    // 5. Sync ('S')
+    var sync_body: Bytes = []
+
+    var wire: Bytes = []
+    wire.add_all(frame_message(80, body: parse_body))
+    wire.add_all(frame_message(66, body: bind_body))
+    wire.add_all(frame_message(68, body: desc_body))
+    wire.add_all(frame_message(69, body: exec_body))
+    wire.add_all(frame_message(83, body: sync_body))
+
+    try transport_write(change self, connection: connection, data: wire)
+    return try drain_query_response(change self, connection: connection)
+end
+
+// Executes a parameterized write statement and returns the affected row count.
+public function execute(change self: Session, connection: network.Connection, sql: Text, params: List<Text?>) returns Integer fails PgError
+    const res = try self.query(connection, sql: sql, params: params)
+    return res.affected_rows
+end
+
+// Runs a simple SQL query ('Q' — supports multi-statement DDL scripts and migrations).
+public function simple_query(change self: Session, connection: network.Connection, sql: Text) returns QueryResult fails PgError
+    if self.closed
+        fail PgError(message: "PostgreSQL session is closed", code: "", detail: "")
+    end
+    var body: Bytes = []
+    put_cstring(change body, text: sql)
+    try transport_write(change self, connection: connection, data: frame_message(81, body: body))
+    return try drain_query_response(change self, connection: connection)
+end
+
+public function begin(change self: Session, connection: network.Connection) fails PgError
+    const _ = try self.simple_query(connection, sql: "BEGIN")
+end
+
+public function commit(change self: Session, connection: network.Connection) fails PgError
+    const _ = try self.simple_query(connection, sql: "COMMIT")
+end
+
+public function rollback(change self: Session, connection: network.Connection) fails PgError
+    const _ = try self.simple_query(connection, sql: "ROLLBACK")
+end
+
+// Subscribes to a PostgreSQL LISTEN channel.
+public function listen(change self: Session, connection: network.Connection, channel: Text) fails PgError
+    const safe = channel.replace('"', with: '""')
+    const _ = try self.simple_query(connection, sql: 'LISTEN "{safe}"')
+end
+
+// Drains any notifications already buffered on the session.
+public function take_notifications(change self: Session) returns List<Notification>
+    const out = self.notifications.copy()
+    self.notifications = []
+    return out
+end
+
+// Waits for the next asynchronous NotificationResponse ('A') from PostgreSQL.
+public function wait_notification(change self: Session, connection: network.Connection) returns Notification fails PgError
+    if not self.notifications.is_empty()
+        const first = self.notifications[0].copy()
+        self.notifications = self.notifications.slice(1, length: self.notifications.length() - 1)
+        return first
+    end
+    while true
+        const frame = try read_frame(change self, connection: connection)
+        if frame.tag == 65  // 'A' NotificationResponse
+            return parse_notification_body(frame.body)
+        else if frame.tag == 69  // 'E' ErrorResponse
+            fail parse_error_body(frame.body)
+        end
+    end
+    fail PgError(message: "PostgreSQL notification stream ended", code: "", detail: "")
+end
+
+// Sends a clean PostgreSQL Terminate ('X') frame and closes any TLS session.
+public function close(change self: Session, connection: network.Connection)
+    if self.closed
+        return
+    end
+    self.closed = true
+    const term = frame_message(88, body: [])
+    transport_write(change self, connection: connection, data: term) else
+        return
+    end
+    if self.use_tls
+        self.secure.close(connection)
+    end
+end
+
+// Returns the latest PostgreSQL transaction status indicator: "I" (idle), "T" (in transaction), or "E" (failed transaction).
+public function transaction_status(self: Session) returns Text
+    return self.tx_status.copy()
+end
+
+// Returns the PostgreSQL backend process ID reported in BackendKeyData.
+public function backend_process_id(self: Session) returns Integer
+    return self.backend_pid
+end
+
+// Returns a server runtime parameter reported in ParameterStatus (such as "server_version"), or `nothing`.
+public function server_parameter(self: Session, name: Text) returns Text?
+    return self.server_params.get(name)
+end
