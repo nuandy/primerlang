@@ -1231,12 +1231,13 @@ function drain_results(change session: Session, connection: network.Connection) 
     var columns: List<Text> = []
     var rows: List<List<Text?>> = []
     var failed = false
+    var server_error = false
     var err = PgError(message: "", code: "", detail: "")
     var copied_out = false
 
     while true
         const frame = read_frame(change session, connection: connection) else
-            if failed
+            if server_error
                 session.closed = true
                 fail err
             end
@@ -1270,15 +1271,20 @@ function drain_results(change session: Session, connection: network.Connection) 
                 failed = true
                 err = not_utf8("The value in column {name} of row {rows.length() + 1}")
             end
-            rows.add(one.values.copy())
+            if not failed
+                rows.add(one.values.copy())
+            end
         else if frame.tag == 67  // 'C' CommandComplete
-            const command_tag = read_cstring(frame.body, at: 0).value
-            const affected = parse_affected_rows(command_tag)
-            results.add(QueryResult(columns: move columns, rows: move rows, command_tag: move command_tag, affected_rows: affected))
+            if not failed
+                const command_tag = read_cstring(frame.body, at: 0).value
+                const affected = parse_affected_rows(command_tag)
+                results.add(QueryResult(columns: move columns, rows: move rows, command_tag: move command_tag, affected_rows: affected))
+            end
             columns = []
             rows = []
         else if frame.tag == 69  // 'E' ErrorResponse
             failed = true
+            server_error = true
             err = parse_error_body(frame.body)
         else if frame.tag == 65  // 'A' NotificationResponse
             session.notifications.add(parse_notification_body(frame.body))
