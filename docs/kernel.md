@@ -1,0 +1,99 @@
+# Bare-Metal Kernels and OS Development (ARM64)
+
+Primer's native ARM64 backend builds freestanding EL1 kernels and EL0 user-space programs directly to machine code — no C compiler, no linker, and no external runtime required.
+
+See [`examples/os/`](../examples/os/README.md) for a complete, runnable 2-core SMP + W^X MMU + ELF64 loader + EL0 user-space OS written entirely in Primer.
+
+## Build Commands
+
+### EL1 Kernel (`--kernel`)
+
+```sh
+primer build kernel.primer --kernel [-o OUTPUT] [--load-address ADDR] [--format elf|bin|image] [--check-encoding]
+```
+
+- `--load-address ADDR`: Page-aligned (4 KB) load address in hexadecimal (`0x40200000`, `0x4020_0000`, including 64-bit higher-half addresses like `0xffff000040080000`) or decimal. Defaults to `0x40080000`.
+- `--format elf` (default): 64-bit ARM64 ELF executable with two 4 KB-aligned **W^X** `PT_LOAD` segments (`PF_R | PF_X` for executable code up to `code_end()`, `PF_R | PF_W` for data and stacks).
+- `--format bin`: Raw flat position-independent ARM64 machine code starting at `_start`.
+- `--format image`: 4 KB-padded ARM64 Linux boot protocol image (`ARM\x64` magic + `b #4096`), bootable directly by QEMU `-kernel` (passing the live Device Tree Blob pointer in `x0`), U-Boot `booti`, and Raspberry Pi firmware while preserving 2 KB `VBAR_EL1` and 4 KB page alignment.
+- `--check-encoding`: Assembles the emitted listing with `clang --target=aarch64-none-elf` and verifies byte-for-byte identity with Primer's encoder.
+
+### Freestanding EL0 User Program (`--target user-arm64`)
+
+```sh
+primer build app.primer --target user-arm64 [-o OUTPUT] [--load-address ADDR] [--format elf|bin] [--check-encoding]
+```
+
+- Emits pure EL0-safe ARM64 machine code (zero privileged EL1 instructions, runs on kernel-supplied `SP_EL0`).
+- Defaults to `--load-address 0x40400000` and `--format elf` (2-segment W^X ELF64: `PF_R | PF_X` code + `PF_R | PF_W` data).
+- Saves initial `x0` into `hardware.boot_info()`. When `main` returns, invokes the optional `exited(status: Integer)` hook and falls back to `svc #0` with `x8 = 93` (exit syscall).
+
+## Kernel & User Hooks
+
+A freestanding program defines hooks in its main module by exact signature:
+
+| Hook | Purpose |
+| --- | --- |
+| `function allocate(size: Integer) returns Integer` | Heap allocator (required if using `Text`, `List`, records, etc.) |
+| `function free(address: Integer)` | Frees a block returned by `allocate` |
+| `function print(text: Text)` | Destination for `console.print` |
+| `function stopped(line: Integer, message: Text)` | Runtime stop handler (overflow, out-of-bounds, etc.) |
+| `function faulted(entry: Integer, syndrome: Integer, address: Integer, at: Integer)` | Unhandled exception handler (`ESR_EL1`, `FAR_EL1`, `ELR_EL1`) on a dedicated 8 KB fault stack |
+| `function interrupted(frame: Integer) returns Integer` | IRQ handler (EL1 entry `5` and EL0 entry `9`); returns the 528-byte frame to resume |
+| `function trapped(frame: Integer, entry: Integer, syndrome: Integer, address: Integer) returns Integer` | EL0 synchronous trap handler (entry `8`: `svc` syscalls and EL0 faults); returns the frame to resume |
+| `function core_started(context: Integer)` | Secondary CPU core entry point invoked via PSCI `CPU_ON` + `hardware.secondary_entry()` |
+| `function exited(status: Integer)` | Optional exit handler for `--target user-arm64` programs |
+
+## 528-Byte Exception Frame Layout
+
+Used by `interrupted`, `trapped`, `kernel.task_frame`, `kernel.user_frame`, and `hardware.enter_user`:
+
+| Offset | Contents |
+| --- | --- |
+| `0..240` | `x0` through `x30` (8 bytes each) |
+| `248` | `ELR_EL1` (program counter) |
+| `256` | `SPSR_EL1` (`0` for EL0t with IRQs enabled, `5` for EL1h with IRQs enabled) |
+| `264` | `SP_EL0` (EL0 user stack pointer) |
+| `272..527` | `d0` through `d31` (floating-point/SIMD registers) |
+
+`primer.kernel` provides two frame constructors:
+- `kernel.task_frame(stack, size:, code:, first:, second:, third:) returns Integer`
+- `kernel.user_frame(stack, size:, code:, user_stack:, first:, second:, third:) returns Integer`
+
+## `primer.hardware` Reference
+
+All calls require `uses hardware`.
+
+### Memory, MMIO, and User Access
+- `hardware.at(LayoutRecord, address:)` → typed volatile MMIO `hardware.Place<T>` (with atomic methods on aligned 32/64-bit little-endian fields)
+- `hardware.read_byte(address)` / `read_word32(address)` / `read_word(address)`
+- `hardware.write_byte(address, value:)` / `write_word32(address, value:)` / `write_word(address, value:)`
+- `hardware.copy_from_user(to, from:, length:) returns Integer` — EL0-permission (`ldtrb`) fault-safe copy from user memory; returns bytes copied before any fault
+- `hardware.copy_to_user(to, from:, length:) returns Integer` — EL0-permission (`sttrb`) fault-safe copy to user memory; returns bytes copied before any fault
+
+### Boot Info, Image Layout, and Execution Control
+- `hardware.boot_info() returns Integer` — initial `x0` passed at `_start` (e.g., DTB pointer)
+- `hardware.image_start() returns Integer` — address of `_start`
+- `hardware.code_end() returns Integer` — 4 KB-aligned end of executable code
+- `hardware.image_end() returns Integer` — 4 KB-aligned end of the image
+- `hardware.secondary_entry() returns Integer` — trampoline address for PSCI `CPU_ON` (expects `[stack_top, context]` in `x0`, sets up `VBAR_EL1`, `CPACR_EL1`, `SP_EL1`, and calls `core_started(context)`)
+- `hardware.enter_user(frame, stack:)` — sets `SP_EL1 = stack`, loads the 528-byte frame, and executes `eret`
+- `hardware.enable_interrupts()` / `hardware.disable_interrupts()` — `msr daifclr/daifset, #2`
+- `hardware.wait()` (`wfi`), `hardware.wait_event()` (`wfe`), `hardware.send_event()` (`sev`)
+
+### Firmware, Hypervisor, and Syscall Traps
+- `hardware.hvc(call, first:, second:, third:) returns Integer` — `hvc #0` (`x0..x3 -> x0`, e.g. PSCI)
+- `hardware.smc(call, first:, second:, third:) returns Integer` — `smc #0` (`x0..x3 -> x0`)
+- `hardware.svc(call, first:, second:, third:) returns Integer` — `svc #0` (`x8, x0..x2 -> x0`)
+- `hardware.svc6(call, first:, second:, third:, fourth:, fifth:, sixth:) returns Integer` — `svc #0` (`x8, x0..x5 -> x0`)
+
+### Barriers, Cache, and TLB Maintenance
+- `hardware.barrier()` (`dsb sy`), `hardware.memory_barrier()` (`dmb ish`), `hardware.instruction_barrier()` (`isb`)
+- `hardware.forget_translations()` (`tlbi vmalle1`), `hardware.forget_all_translations()` (`tlbi vmalle1is`)
+- `hardware.forget_translation(address)` (`tlbi vaae1is`), `hardware.forget_asid(asid)` (`tlbi aside1is`), `hardware.forget_translation_asid(address, asid:)` (`tlbi vae1is`)
+- `hardware.clean_data_cache(address)` (`dc cvau`), `hardware.flush_data_cache(address)` (`dc civac`), `hardware.invalidate_data_cache(address)` (`dc ivac`), `hardware.zero_cache_line(address)` (`dc zva`)
+- `hardware.invalidate_instruction_cache()` (`ic iallu`), `hardware.invalidate_instruction_cache_at(address)` (`ic ivau`)
+
+### System Registers (`read_system` / `write_system`)
+- **Read/Write**: `cntv_tval_el0`, `cntv_ctl_el0`, `cntp_tval_el0`, `cntp_ctl_el0`, `daif`, `mair_el1`, `tcr_el1`, `ttbr0_el1`, `ttbr1_el1`, `sctlr_el1`, `sp_el0`, `elr_el1`, `spsr_el1`, `esr_el1`, `far_el1`, `vbar_el1`, `tpidr_el0`, `tpidrro_el0`, `tpidr_el1`, `cpacr_el1`, `contextidr_el1`
+- **Read-Only** (writes rejected at compile time): `cntfrq_el0`, `cntvct_el0`, `cntpct_el0`, `mpidr_el1`, `currentel`, `id_aa64mmfr0_el1`, `ctr_el0`

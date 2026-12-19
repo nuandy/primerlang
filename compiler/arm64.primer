@@ -41,8 +41,8 @@ end
 // The code of a kernel: where the machine starts, which gives it a stack and calls `main`, then the
 // functions, then the bytes of the texts written in the program, then the stack.
 public function kernel(unit: ir.Unit) returns List<Op>
-    // The machine starts here: the table of exceptions, a stack, and `main`. When `main` ends, it waits.
-    var ops = [Op.label(name: "_start"), to_label("adr", register: 9, target: "exceptions"), plain(3575169033, text: "msr vbar_el1, x9"), plain(3573759967, text: "isb")]
+    // The machine starts here: save bootloader x0 (DTB pointer), set up exceptions, FP, stack, and call `main`.
+    var ops = [Op.label(name: "_start"), Op.label(name: "primer_image_start"), to_label("adr", register: 9, target: "primer_boot_info"), store(8, register: 0, base: 9, offset: 0), to_label("adr", register: 9, target: "exceptions"), plain(3575169033, text: "msr vbar_el1, x9"), plain(3573759967, text: "isb")]
     // the floating point unit, which is off when the machine starts: a Float's instructions would fault
     ops.add(plain(3533702665, text: "mov x9, #3145728"))
     ops.add(plain(3575124041, text: "msr cpacr_el1, x9"))
@@ -67,11 +67,21 @@ public function kernel(unit: ir.Unit) returns List<Op>
     ops.add(move_wide(3531603968, register: 3, piece: 0, shift: 0, name: "movz"))
     ops.add(to_label("bl", register: 0, target: "f_primer_kernel_stop"))
     ops.add(to_label("b", register: 0, target: "halt"))
-    exception_table(change ops, faulted: unit.hooks.get("faulted") else "halt")
+    const trapped = unit.hooks.get("trapped") else "f_primer_kernel_trapped"
+    const has_trapped = trapped != "f_primer_kernel_trapped"
+    exception_table(change ops, faulted: unit.hooks.get("faulted") else "halt", has_trapped: has_trapped)
     interrupt_entry(change ops, interrupted: unit.hooks.get("interrupted") else "halt")
+    if has_trapped
+        trap_entry(change ops, trapped: trapped)
+    end
+    enter_user_entry(change ops)
+    secondary_start_entry(change ops, core_started: unit.hooks.get("core_started") else "halt")
+    user_copy_entries(change ops)
     for position, routine in unit.functions
         function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: false)
     end
+    ops.add(Op.align(to: 4096))
+    ops.add(Op.label(name: "primer_code_end"))
     for position, text in unit.texts
         var bytes: List<Integer> = []
         for byte in text.bytes()
@@ -94,6 +104,67 @@ public function kernel(unit: ir.Unit) returns List<Op>
     ops.add(Op.space(count: 4096))
     ops.add(Op.label(name: "primer_state"))    // `memory.state()`
     ops.add(Op.space(count: 4096))
+    ops.add(Op.label(name: "primer_boot_info"))  // initial x0 passed by bootloader (e.g. DTB pointer)
+    ops.add(Op.space(count: 8))
+    ops.add(Op.align(to: 4096))
+    ops.add(Op.label(name: "primer_image_end"))
+    return far_addresses(ops)
+end
+
+// A freestanding EL0 user-space program for ARM64 (`primer build --target user-arm64`): contains no
+// privileged EL1 instructions and runs on whatever SP_EL0 the kernel provides.
+public function user(unit: ir.Unit) returns List<Op>
+    var ops = [Op.label(name: "_start"), Op.label(name: "primer_image_start"), to_label("adr", register: 9, target: "primer_boot_info"), store(8, register: 0, base: 9, offset: 0)]
+    ops.add(to_label("bl", register: 0, target: unit.main.copy()))
+    if not unit.main_gives
+        ops.add(move_wide(3531603968, register: 0, piece: 0, shift: 0, name: "movz"))
+    end
+    const exited = unit.hooks.get("exited") else "f_primer_kernel_exited"
+    if exited != "f_primer_kernel_exited"
+        ops.add(to_label("bl", register: 0, target: exited.copy()))
+    end
+    ops.add(Op.label(name: "halt"))
+    ops.add(plain(3531606952, text: "mov x8, #93"))
+    ops.add(plain(3556769793, text: "svc #0"))
+    ops.add(to_label("b", register: 0, target: "halt"))
+    const reasons = ["primer_stop_overflow", "primer_stop_division", "primer_stop_ended", "primer_stop_shift", "", "", "primer_stop_float", "", "primer_stop_root", "primer_stop_float_integer"]
+    for position, reason in reasons
+        if not reason.is_empty()
+            ops.add(Op.label(name: reason.copy()))
+            constant(change ops, register: 1, number: position + 1)
+            ops.add(to_label("b", register: 0, target: "primer_stop"))
+        end
+    end
+    ops.add(Op.label(name: "primer_stop"))
+    ops.add(move_wide(3531603968, register: 3, piece: 0, shift: 0, name: "movz"))
+    ops.add(to_label("bl", register: 0, target: "f_primer_kernel_stop"))
+    ops.add(to_label("b", register: 0, target: "halt"))
+    for position, routine in unit.functions
+        function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: false)
+    end
+    ops.add(Op.align(to: 4096))
+    ops.add(Op.label(name: "primer_code_end"))
+    for position, text in unit.texts
+        var bytes: List<Integer> = []
+        for byte in text.bytes()
+            bytes.add(byte)
+        end
+        bytes.add(0)
+        ops.add(Op.align(to: 8))
+        ops.add(Op.label(name: "text_{position}"))
+        ops.add(Op.data(values: move bytes))
+    end
+    tables(change ops, unit: unit)
+    text_headers(change ops, unit: unit)
+    ops.add(Op.align(to: 16))
+    ops.add(Op.label(name: "primer_scratch"))
+    ops.add(Op.space(count: 4096))
+    ops.add(Op.label(name: "primer_state"))
+    ops.add(Op.space(count: 4096))
+    ops.add(Op.label(name: "primer_boot_info"))
+    ops.add(Op.space(count: 8))
+    ops.add(Op.align(to: 4096))
+    ops.add(Op.label(name: "primer_image_end"))
     return far_addresses(ops)
 end
 
@@ -709,20 +780,43 @@ end
 // exception, an interrupt, a fast interrupt, an error of the machine) and from where. Each says which
 // entry it is, and the kernel's `faulted` reports it with why (ESR_EL1), what was accessed
 // (FAR_EL1) and where (ELR_EL1), on a stack of its own. The machine then waits: nothing is handled yet.
-function exception_table(change ops: List<Op>, faulted: Text)
+function exception_table(change ops: List<Op>, faulted: Text, has_trapped: Boolean)
     ops.add(Op.align(to: 2048))
     ops.add(Op.label(name: "exceptions"))
     var entry = 0
     while entry < 16
         ops.add(Op.align(to: 128))
-        if entry == 5  // an interrupt, while the kernel runs on its own stacks: see `interrupt_entry`
+        if entry == 4  // synchronous exception in EL1 (SPx): check uaccess fixup before reporting fault
+            ops.add(to_label("b", register: 0, target: "el1_sync_entry"))
+        else if entry == 5 or entry == 9  // an interrupt, while the kernel or an EL0 user process runs: see `interrupt_entry`
             ops.add(to_label("b", register: 0, target: "interrupt_entry"))
+        else if entry == 8 and has_trapped  // a synchronous trap from EL0 (syscall or fault): see `trap_entry`
+            ops.add(to_label("b", register: 0, target: "trap_entry"))
         else
             constant(change ops, register: 0, number: entry)
             ops.add(to_label("b", register: 0, target: "exception_report"))
         end
         entry = entry + 1
     end
+    ops.add(Op.align(to: 128))
+    ops.add(Op.label(name: "el1_sync_entry"))
+    ops.add(plain(3577233449, text: "mrs x9, elr_el1"))
+    ops.add(to_label("adr", register: 10, target: "primer_user_copy_from_fault"))
+    ops.add(plain(3943301439, text: "cmp x9, x10"))
+    ops.add(branch_if(condition_of("ne"), target: "el1_sync_check_to"))
+    ops.add(to_label("adr", register: 10, target: "primer_user_copy_from_done"))
+    ops.add(plain(3575136298, text: "msr elr_el1, x10"))
+    ops.add(plain(3600745440, text: "eret"))
+    ops.add(Op.label(name: "el1_sync_check_to"))
+    ops.add(to_label("adr", register: 10, target: "primer_user_copy_to_fault"))
+    ops.add(plain(3943301439, text: "cmp x9, x10"))
+    ops.add(branch_if(condition_of("ne"), target: "el1_sync_fault"))
+    ops.add(to_label("adr", register: 10, target: "primer_user_copy_to_done"))
+    ops.add(plain(3575136298, text: "msr elr_el1, x10"))
+    ops.add(plain(3600745440, text: "eret"))
+    ops.add(Op.label(name: "el1_sync_fault"))
+    constant(change ops, register: 0, number: 4)
+    ops.add(to_label("b", register: 0, target: "exception_report"))
     ops.add(Op.align(to: 128))
     ops.add(Op.label(name: "exception_report"))
     ops.add(plain(3577238017, text: "mrs x1, esr_el1"))
@@ -903,6 +997,10 @@ function cold_blocks(routine: ir.Function, endless: List<Text>, change cold: Lis
                                 clean = false
                             case system_call(into, n, arguments)
                                 clean = false
+                            case firmware_call(into, kind, arguments)
+                                clean = false
+                            case enter_user(frame, stack)
+                                clean = false
                             case atomic(into, op, a, v, o, b, s, k, l)
                                 clean = false
                             case give(v)
@@ -1046,6 +1144,8 @@ function float_homes(routine: ir.Function, change homes: List<Integer>, pinned: 
                 calls.add(position)
             case system_call(into, call_number, arguments)
                 calls.add(position)
+            case firmware_call(into, kind, arguments)
+                calls.add(position)
             case atomic(into, operation, address, value, other, bits, signed, kind, line)
                 calls.add(position)
             case arithmetic(into, operator, left, right, line)
@@ -1156,6 +1256,12 @@ function float_homes(routine: ir.Function, change homes: List<Integer>, pinned: 
                     end
                 end
             case system_call(into, call_number, arguments)
+                for given in step_values(one)
+                    if given >= 0 and given < homes.length()
+                        in_calls[given] = true
+                    end
+                end
+            case firmware_call(into, kind, arguments)
                 for given in step_values(one)
                     if given >= 0 and given < homes.length()
                         in_calls[given] = true
@@ -1362,6 +1468,14 @@ function step_reads(one: ir.Step) returns List<Integer>
             return made
         case system_write(register, value)
             return [value]
+        case hardware_address_op(name, address)
+            return [address]
+        case hardware_pair_op(name, first, second)
+            return [first, second]
+        case firmware_call(into, kind, arguments)
+            return arguments.copy()
+        case enter_user(frame, stack)
+            return [frame, stack]
         case atomic(into, operation, address, value, other, bits, signed, kind, line)
             return [address, value, other]
         case system_call(into, call_number, arguments)
@@ -1416,6 +1530,8 @@ function step_writes(one: ir.Step) returns List<Integer>
         case atomic(into, operation, address, value, other, bits, signed, kind, line)
             return [into]
         case system_call(into, call_number, arguments)
+            return [into]
+        case firmware_call(into, kind, arguments)
             return [into]
         else
             return []
@@ -1472,6 +1588,16 @@ function step_values(one: ir.Step) returns List<Integer>
             return [into]
         case system_write(register, value)
             return [value]
+        case hardware_address_op(name, address)
+            return [address]
+        case hardware_pair_op(name, first, second)
+            return [first, second]
+        case firmware_call(into, kind, arguments)
+            var made = arguments.copy()
+            made.add(into)
+            return made
+        case enter_user(frame, stack)
+            return [frame, stack]
         case atomic(into, operation, address, value, other, bits, signed, kind, line)
             return [into, address, value, other]
         case system_call(into, call_number, arguments)
@@ -2900,6 +3026,72 @@ function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, numb
             ops.add(plain(3573759967, text: "isb"))
         case forget_translations
             ops.add(plain(3574105887, text: "tlbi vmalle1"))
+        case hardware_op(name)
+            if name == "forget_all_translations"
+                ops.add(plain(3574104863, text: "tlbi vmalle1is"))
+            else if name == "invalidate_instruction_cache"
+                ops.add(plain(3574101279, text: "ic iallu"))
+            else if name == "wait_event"
+                ops.add(plain(3573751903, text: "wfe"))
+            else if name == "send_event"
+                ops.add(plain(3573751967, text: "sev"))
+            else if name == "memory_barrier"
+                ops.add(plain(3573758911, text: "dmb ish"))
+            end
+        case hardware_address_op(name, address)
+            ops.add(value_in(homes, value: address, register: 9))
+            if name == "forget_translation"
+                ops.add(plain(3545029929, text: "ubfx x9, x9, #12, #44"))
+                ops.add(plain(3574104937, text: "tlbi vaae1is, x9"))
+            else if name == "forget_asid"
+                ops.add(plain(3545251113, text: "lsl x9, x9, #48"))
+                ops.add(plain(3574104905, text: "tlbi aside1is, x9"))
+            else if name == "clean_data_cache"
+                ops.add(plain(3574299433, text: "dc cvau, x9"))
+            else if name == "flush_data_cache"
+                ops.add(plain(3574300201, text: "dc civac, x9"))
+            else if name == "invalidate_data_cache"
+                ops.add(plain(3574101545, text: "dc ivac, x9"))
+            else if name == "invalidate_instruction_cache_at"
+                ops.add(plain(3574297897, text: "ic ivau, x9"))
+            else if name == "zero_cache_line"
+                ops.add(plain(3574297641, text: "dc zva, x9"))
+            end
+        case hardware_pair_op(name, first, second)
+            ops.add(value_in(homes, value: first, register: 9))
+            ops.add(value_in(homes, value: second, register: 10))
+            if name == "forget_translation_asid"
+                ops.add(plain(3545029929, text: "ubfx x9, x9, #12, #44"))
+                ops.add(plain(2852831529, text: "orr x9, x9, x10, lsl #48"))
+                ops.add(plain(3574104873, text: "tlbi vae1is, x9"))
+            end
+        case firmware_call(into, kind, arguments)
+            if kind == "svc"
+                for place, argument in arguments
+                    if place == 0
+                        ops.add(value_in(homes, value: argument, register: 8))
+                    else
+                        ops.add(value_in(homes, value: argument, register: place - 1))
+                    end
+                end
+                ops.add(plain(3556769793, text: "svc #0"))
+            else
+                for place, argument in arguments
+                    ops.add(value_in(homes, value: argument, register: place))
+                end
+                if kind == "hvc"
+                    ops.add(plain(3556769794, text: "hvc #0"))
+                else
+                    ops.add(plain(3556769795, text: "smc #0"))
+                end
+            end
+            if into >= 0
+                ops.add(value_out(homes, value: into, register: 0))
+            end
+        case enter_user(frame, stack)
+            ops.add(value_in(homes, value: frame, register: 9))
+            ops.add(value_in(homes, value: stack, register: 10))
+            ops.add(to_label("b", register: 0, target: "enter_user_entry"))
         case system_call(into, call_number, arguments)
             for place, argument in arguments
                 ops.add(value_in(homes, value: argument, register: place))
@@ -2934,13 +3126,9 @@ function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, numb
     end
 end
 
-// An interrupt: every register of the code it came in, with where that code was (ELR_EL1) and its state
-// (SPSR_EL1), is kept in a frame of 272 bytes on that code's stack, and the kernel's `interrupted` is given
-// where the frame is. It gives back the frame to go on with: the same one, or that of another
-// task, which is how the kernel goes from one task to another. The registers are taken from that frame,
-// and the code it belongs to goes on.
-function interrupt_entry(change ops: List<Op>, interrupted: Text)
-    ops.add(Op.label(name: "interrupt_entry"))
+// Save a 528-byte exception frame on the current EL1 stack: x0..x30 at 0..240, ELR_EL1 at 248,
+// SPSR_EL1 at 256, SP_EL0 at 264, and d0..d31 from 272.
+function save_frame(change ops: List<Op>)
     ops.add(plain(3506438144 + 528 * 1024 + 31 * 32 + 31, text: "sub sp, sp, #528"))
     var register = 0
     while register < 30
@@ -2955,17 +3143,29 @@ function interrupt_entry(change ops: List<Op>, interrupted: Text)
     end
     ops.add(plain(3577233440, text: "mrs x0, elr_el1"))
     ops.add(plain(3577233408 + 1, text: "mrs x1, spsr_el1"))
+    ops.add(plain(3577233664 + 2, text: "mrs x2, sp_el0"))
     ops.add(pair(2835349504, first: 30, second: 0, base: 31, offset: 240, form: "stp"))
-    ops.add(store(8, register: 1, base: 31, offset: 256))
+    ops.add(pair(2835349504, first: 1, second: 2, base: 31, offset: 256, form: "stp"))
+end
+
+// An interrupt: every register of the code it came in, with where that code was (ELR_EL1), its state
+// (SPSR_EL1), and SP_EL0, is kept in a frame of 528 bytes on that code's stack, and the kernel's
+// `interrupted` is given where the frame is. It gives back the frame to go on with: the same one, or that
+// of another task or user process, which is how the kernel switches contexts.
+function interrupt_entry(change ops: List<Op>, interrupted: Text)
+    ops.add(Op.label(name: "interrupt_entry"))
+    save_frame(change ops)
     ops.add(add_immediate(0, from: 31, number: 0))
     ops.add(to_label("bl", register: 0, target: interrupted.copy()))
+    ops.add(Op.label(name: "frame_restore"))
     ops.add(add_immediate(31, from: 0, number: 0))
-    ops.add(load(8, register: 1, base: 31, offset: 256))
+    ops.add(pair(2839543808, first: 1, second: 2, base: 31, offset: 256, form: "ldp"))
     ops.add(pair(2839543808, first: 30, second: 0, base: 31, offset: 240, form: "ldp"))
     ops.add(plain(3575136288, text: "msr elr_el1, x0"))
     ops.add(plain(3575136256 + 1, text: "msr spsr_el1, x1"))
+    ops.add(plain(3575136512 + 2, text: "msr sp_el0, x2"))
     ops.add(add_immediate(9, from: 31, number: 272))
-    register = 0
+    var register = 0
     while register < 32
         ops.add(plain(1832910848 + register * 32768 + (register + 1) * 1024 + 9 * 32 + register, text: "ldp d{register}, d{register + 1}, [x9, #{register * 8}]"))
         register = register + 2
@@ -2979,6 +3179,104 @@ function interrupt_entry(change ops: List<Op>, interrupted: Text)
     ops.add(plain(3600745440, text: "eret"))
 end
 
+// A synchronous trap from EL0 (e.g. `svc` syscall or EL0 fault): saves the 528-byte frame on the EL1
+// kernel stack, calls `trapped(frame, entry: 8, syndrome: esr_el1, address: far_el1)`, and restores the
+// returned frame via `frame_restore`.
+function trap_entry(change ops: List<Op>, trapped: Text)
+    ops.add(Op.label(name: "trap_entry"))
+    save_frame(change ops)
+    ops.add(add_immediate(0, from: 31, number: 0))
+    constant(change ops, register: 1, number: 8)
+    ops.add(plain(3577238018, text: "mrs x2, esr_el1"))
+    ops.add(plain(3577241603, text: "mrs x3, far_el1"))
+    ops.add(to_label("bl", register: 0, target: trapped.copy()))
+    ops.add(to_label("b", register: 0, target: "frame_restore"))
+end
+
+// Direct transition to EL0 (or any exception state in SPSR_EL1) via `hardware.enter_user(frame, stack:)`:
+// x9 holds the 528-byte frame address, x10 holds the EL1 kernel stack top for future traps.
+function enter_user_entry(change ops: List<Op>)
+    ops.add(Op.label(name: "enter_user_entry"))
+    ops.add(add_immediate(31, from: 10, number: 0))
+    ops.add(load(8, register: 0, base: 9, offset: 248))
+    ops.add(load(8, register: 1, base: 9, offset: 256))
+    ops.add(load(8, register: 2, base: 9, offset: 264))
+    ops.add(plain(3575136288, text: "msr elr_el1, x0"))
+    ops.add(plain(3575136256 + 1, text: "msr spsr_el1, x1"))
+    ops.add(plain(3575136512 + 2, text: "msr sp_el0, x2"))
+    ops.add(add_immediate(10, from: 9, number: 272))
+    var register = 0
+    while register < 32
+        ops.add(plain(1832910848 + register * 32768 + (register + 1) * 1024 + 10 * 32 + register, text: "ldp d{register}, d{register + 1}, [x10, #{register * 8}]"))
+        register = register + 2
+    end
+    ops.add(load(8, register: 30, base: 9, offset: 240))
+    register = 0
+    while register < 30
+        if register != 8
+            ops.add(pair(2839543808, first: register, second: register + 1, base: 9, offset: register * 8, form: "ldp"))
+        end
+        register = register + 2
+    end
+    ops.add(pair(2839543808, first: 8, second: 9, base: 9, offset: 64, form: "ldp"))
+    ops.add(plain(3600745440, text: "eret"))
+end
+
+// Entry trampoline for secondary CPU cores started via PSCI CPU_ON (with `hardware.secondary_entry()`
+// as entry_point and a 2-word boot block `[stack_top, context]` in x0): installs VBAR_EL1 and FP/SIMD,
+// switches SP_EL1 to `stack_top`, and calls the kernel's `core_started(context)`.
+function secondary_start_entry(change ops: List<Op>, core_started: Text)
+    ops.add(Op.label(name: "primer_secondary_start"))
+    ops.add(to_label("adr", register: 9, target: "exceptions"))
+    ops.add(plain(3575169033, text: "msr vbar_el1, x9"))
+    ops.add(plain(3573759967, text: "isb"))
+    ops.add(plain(3533702665, text: "mov x9, #3145728"))
+    ops.add(plain(3575124041, text: "msr cpacr_el1, x9"))
+    ops.add(plain(3573759967, text: "isb"))
+    ops.add(load(8, register: 9, base: 0, offset: 0))
+    ops.add(load(8, register: 0, base: 0, offset: 8))
+    ops.add(add_immediate(31, from: 9, number: 0))
+    ops.add(to_label("bl", register: 0, target: core_started.copy()))
+    ops.add(to_label("b", register: 0, target: "halt"))
+end
+
+// Fault-safe user-memory copy helpers using ARM64 unprivileged EL0 loads/stores (`ldtrb`/`sttrb`).
+// Hardware enforces EL0 permissions; any fault at the marked PC is caught by `el1_sync_entry` and
+// redirected to `*_done`, returning the number of bytes successfully copied before the fault.
+function user_copy_entries(change ops: List<Op>)
+    ops.add(Op.label(name: "primer_user_copy_from"))
+    ops.add(plain(3531603971, text: "mov x3, #0"))
+    ops.add(Op.label(name: "primer_user_copy_from_loop"))
+    ops.add(plain(3942776959, text: "cmp x3, x2"))
+    ops.add(branch_if(condition_of("ge"), target: "primer_user_copy_from_done"))
+    ops.add(Op.label(name: "primer_user_copy_from_fault"))
+    ops.add(plain(943720484, text: "ldtrb w4, [x1]"))
+    ops.add(plain(956301316, text: "strb w4, [x0]"))
+    ops.add(plain(2432697344, text: "add x0, x0, #1"))
+    ops.add(plain(2432697377, text: "add x1, x1, #1"))
+    ops.add(plain(2432697443, text: "add x3, x3, #1"))
+    ops.add(to_label("b", register: 0, target: "primer_user_copy_from_loop"))
+    ops.add(Op.label(name: "primer_user_copy_from_done"))
+    ops.add(plain(2852324320, text: "mov x0, x3"))
+    ops.add(plain(3596551104, text: "ret"))
+
+    ops.add(Op.label(name: "primer_user_copy_to"))
+    ops.add(plain(3531603971, text: "mov x3, #0"))
+    ops.add(Op.label(name: "primer_user_copy_to_loop"))
+    ops.add(plain(3942776959, text: "cmp x3, x2"))
+    ops.add(branch_if(condition_of("ge"), target: "primer_user_copy_to_done"))
+    ops.add(plain(960495652, text: "ldrb w4, [x1]"))
+    ops.add(Op.label(name: "primer_user_copy_to_fault"))
+    ops.add(plain(939526148, text: "sttrb w4, [x0]"))
+    ops.add(plain(2432697344, text: "add x0, x0, #1"))
+    ops.add(plain(2432697377, text: "add x1, x1, #1"))
+    ops.add(plain(2432697443, text: "add x3, x3, #1"))
+    ops.add(to_label("b", register: 0, target: "primer_user_copy_to_loop"))
+    ops.add(Op.label(name: "primer_user_copy_to_done"))
+    ops.add(plain(2852324320, text: "mov x0, x3"))
+    ops.add(plain(3596551104, text: "ret"))
+end
+
 // The registers of the processor that `primer.hardware` reads and writes by name, with what MRS gives
 // for each, which MSR is 2,097,152 less than. 0 for a name it does not have.
 function system_register(name: Text) returns Integer
@@ -2990,20 +3288,54 @@ function system_register(name: Text) returns Integer
         return 3577471744
     else if name == "cntv_ctl_el0"  // whether the timer is on
         return 3577471776
+    else if name == "cntpct_el0"  // physical timer counter
+        return 3577471008
+    else if name == "cntp_tval_el0"  // physical timer value
+        return 3577471488
+    else if name == "cntp_ctl_el0"  // physical timer control
+        return 3577471520
     else if name == "daif"  // which kinds of interrupt the processor does not take now
         return 3577430560
     else if name == "mair_el1"  // the kinds of memory that the page tables name by number
         return 3577258496
     else if name == "tcr_el1"  // how addresses are translated
         return 3577225280
-    else if name == "ttbr0_el1"  // where the first page table is
+    else if name == "ttbr0_el1"  // where the lower-half page table is
         return 3577225216
+    else if name == "ttbr1_el1"  // where the upper-half page table is
+        return 3577225248
     else if name == "sctlr_el1"  // whether the MMU and the caches are on
         return 3577221120
+    else if name == "sp_el0"  // EL0 user stack pointer
+        return 3577233664
+    else if name == "elr_el1"  // exception link register
+        return 3577233440
+    else if name == "spsr_el1"  // saved program status register
+        return 3577233408
+    else if name == "esr_el1"  // exception syndrome register
+        return 3577238016
+    else if name == "far_el1"  // fault address register
+        return 3577241600
+    else if name == "vbar_el1"  // vector base address register
+        return 3577266176
     else if name == "tpidrro_el0"  // macOS: where the thread's own data of libSystem is, the low 3 bits aside
         return 3577466976
     else if name == "tpidr_el0"  // a word for a thread of its own: a program's task
         return 3577466944
+    else if name == "tpidr_el1"  // kernel per-CPU / thread pointer
+        return 3577270400
+    else if name == "mpidr_el1"  // multiprocessor affinity / CPU ID
+        return 3577217184
+    else if name == "currentel"  // current exception level (bits [3:2])
+        return 3577233984
+    else if name == "id_aa64mmfr0_el1"  // memory model feature register 0
+        return 3577218816
+    else if name == "ctr_el0"  // cache type register (cache line sizes)
+        return 3577413664
+    else if name == "cpacr_el1"  // architectural feature access control (FP/SIMD)
+        return 3577221184
+    else if name == "contextidr_el1"  // context ID register
+        return 3577270304
     end
     return 0
 end
@@ -3480,6 +3812,22 @@ public function label_at(ops: List<Op>, name: Text) returns Integer
         end
     end
     return -1
+end
+
+// Byte offset of a label inside `ops`, or 0 if not present.
+public function label_offset(ops: List<Op>, name: Text) returns Integer
+    var at = 0
+    for one in ops
+        match one
+            case label(found)
+                if found == name
+                    return at
+                end
+            else
+                at = at + size_of(one, at: at)
+        end
+    end
+    return 0
 end
 
 public function code(ops: List<Op>) returns Bytes fails Problem

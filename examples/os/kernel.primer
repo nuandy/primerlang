@@ -1,0 +1,381 @@
+// A minimal ARM64 operating system kernel written in Primer.
+//
+// Features:
+//   - Live Device Tree Blob (DTB) check via `hardware.boot_info()`
+//   - 4 KB-granule L1->L2->L3 page tables with hardware W^X for both EL1 kernel and EL0 user space
+//   - In-kernel ELF64 PT_LOAD loader for `--target user-arm64` binaries
+//   - 2-core SMP boot via PSCI CPU_ON (`hardware.hvc`) and `core_started(context)`
+//   - Fault-safe EL1<->EL0 user memory access (`hardware.copy_from_user`, `hardware.copy_to_user`)
+//   - Clean QEMU shutdown via PSCI SYSTEM_OFF
+module main
+
+import primer.hardware
+import primer.kernel
+
+record Shared layout little_endian
+    core1_ready: UInt64
+end
+
+function uart() returns Integer
+    return 0x0900_0000
+end
+
+function shared_addr() returns Integer
+    return 0x4108_0000
+end
+
+function user_elf_addr() returns Integer
+    return 0x4120_0000
+end
+
+function put_byte(value: Integer)
+    uses hardware
+    while hardware.read_word32(uart() + 0x18).bit_and(32) != 0
+    end
+    hardware.write_byte(uart(), value: value)
+end
+
+function put_line(text: Text)
+    uses hardware
+    for byte in text.bytes()
+        put_byte(byte)
+    end
+    put_byte(10)
+end
+
+function power_off()
+    uses hardware
+    const _ = hardware.hvc(0x8400_0008, first: 0, second: 0, third: 0)
+    hardware.disable_interrupts()
+    while true
+        hardware.wait()
+    end
+end
+
+function allocate(size: Integer) returns Integer
+    uses hardware
+    var next = hardware.read_word(0x410f_fff0)
+    if next == 0
+        next = 0x4110_0000
+    end
+    const aligned = (size + 15).divided_by(16) * 16
+    hardware.write_word(0x410f_fff0, value: next + aligned)
+    return next
+end
+
+function free(address: Integer)
+end
+
+function faulted(entry: Integer, syndrome: Integer, address: Integer, at: Integer)
+    uses hardware
+    put_line("kernel: unexpected fault!")
+    power_off()
+end
+
+// Secondary CPU core entry point invoked by PSCI CPU_ON via `hardware.secondary_entry()`.
+function core_started(context: Integer)
+    uses hardware
+    const core_id = hardware.read_system("mpidr_el1").bit_and(255)
+    if core_id == 1 and context == 0x5150_C0DE
+        const shared = hardware.at(Shared, address: shared_addr())
+        shared.core1_ready.store(0x5150_C0DE)
+        hardware.flush_data_cache(shared_addr())
+        hardware.barrier()
+        hardware.send_event()
+    end
+    while true
+        hardware.wait_event()
+    end
+end
+
+// EL0 synchronous trap handler (syscalls via `svc #0`).
+function trapped(frame: Integer, entry: Integer, syndrome: Integer, address: Integer) returns Integer
+    uses hardware
+    const ec = syndrome.shifted_right(26).bit_and(63)
+    if entry == 8 and ec == 21
+        const num = hardware.read_word(frame + 64)  // x8
+        const a0 = hardware.read_word(frame + 0)
+        const a1 = hardware.read_word(frame + 8)
+        const a2 = hardware.read_word(frame + 16)
+        const a3 = hardware.read_word(frame + 24)
+        const a4 = hardware.read_word(frame + 32)
+        const a5 = hardware.read_word(frame + 40)
+        if num == 1  // write(user_ptr, length)
+            const kbuf = 0x4105_0000
+            var limit = a1
+            if limit > 256
+                limit = 256
+            end
+            const copied = hardware.copy_from_user(kbuf, from: a0, length: limit)
+            var i = 0
+            while i < copied
+                put_byte(hardware.read_byte(kbuf + i))
+                i = i + 1
+            end
+            hardware.write_word(frame, value: copied)
+            return frame
+        else if num == 2  // copy_to_user("OK!")
+            const ksrc = 0x4105_1000
+            hardware.write_byte(ksrc + 0, value: 79)
+            hardware.write_byte(ksrc + 1, value: 75)
+            hardware.write_byte(ksrc + 2, value: 33)
+            const written = hardware.copy_to_user(a0, from: ksrc, length: a1)
+            hardware.write_word(frame, value: written)
+            return frame
+        else if num == 3  // isolation test against an untrusted pointer
+            const kbuf = 0x4105_2000
+            const r1 = hardware.copy_from_user(kbuf, from: a0, length: a1)
+            const r2 = hardware.copy_to_user(a0, from: kbuf, length: a1)
+            hardware.write_word(frame, value: r1 + r2)
+            return frame
+        else if num == 4  // 6-argument sum
+            hardware.write_word(frame, value: a0 + a1 + a2 + a3 + a4 + a5)
+            return frame
+        else if num == 93  // exit(status)
+            if a0 == 21
+                put_line("kernel: user exited cleanly with status 21")
+            else
+                put_line("kernel: user exited with unexpected status")
+            end
+            power_off()
+        end
+    end
+    put_line("kernel: unhandled EL0 trap")
+    power_off()
+    return frame
+end
+
+function read_u16(address: Integer) returns Integer
+    uses hardware
+    return hardware.read_byte(address) + hardware.read_byte(address + 1).shifted_left(8)
+end
+
+// Maps a 4 KB page inside the EL0 user L3 table (covering 0x4040_0000..0x405F_FFFF).
+function map_user_page(l3_user: Integer, va: Integer, flags: Integer)
+    uses hardware
+    if va < 0x4040_0000 or va >= 0x4060_0000
+        return
+    end
+    const index = (va - 0x4040_0000).shifted_right(12)
+    hardware.write_word(l3_user + index * 8, value: va.bit_or(flags))
+end
+
+// Parses a W^X ELF64 image staged at `elf_base`, copies its PT_LOAD segments into memory,
+// maps each segment with strict W^X EL0 permissions (RX code vs RW data), and returns e_entry.
+function load_user_elf(elf_base: Integer, l3_user: Integer) returns Integer
+    uses hardware
+    // Verify ELF64 magic: 0x7f 'E' 'L' 'F'
+    if hardware.read_word32(elf_base) != 0x464c_457f
+        return 0
+    end
+    const entry = hardware.read_word(elf_base + 24)
+    const phoff = hardware.read_word(elf_base + 32)
+    const phentsize = read_u16(elf_base + 54)
+    const phnum = read_u16(elf_base + 56)
+
+    const uxn = 1.shifted_left(54)
+    const pxn = 1.shifted_left(53)
+    const el1_rw = 0x707.bit_or(uxn).bit_or(pxn)  // temporary kernel write mapping while loading
+    const el0_rx = 0x7c7.bit_or(pxn)              // EL0 RO + Execute, PXN=1, UXN=0
+    const el0_rw = 0x747.bit_or(pxn).bit_or(uxn)  // EL0 RW + No-Execute, PXN=1, UXN=1
+
+    var seg = 0
+    var rx_segments = 0
+    var rw_segments = 0
+    while seg < phnum
+        const ph = elf_base + phoff + seg * phentsize
+        const p_type = hardware.read_word32(ph)
+        if p_type == 1  // PT_LOAD
+            const p_flags = hardware.read_word32(ph + 4)
+            const p_offset = hardware.read_word(ph + 8)
+            const p_vaddr = hardware.read_word(ph + 16)
+            const p_filesz = hardware.read_word(ph + 32)
+            const p_memsz = hardware.read_word(ph + 40)
+
+            var flags = el0_rw
+            if p_flags.bit_and(1) != 0 and p_flags.bit_and(2) == 0  // PF_X and not PF_W -> strict W^X RX
+                flags = el0_rx
+                rx_segments = rx_segments + 1
+            else
+                rw_segments = rw_segments + 1
+            end
+
+            // Map pages writable for kernel copy first
+            var page = p_vaddr.bit_and(0x7fff_ffff_f000)
+            const end_va = p_vaddr + p_memsz
+            while page < end_va
+                map_user_page(l3_user, va: page, flags: el1_rw)
+                page = page + 4096
+            end
+            hardware.barrier()
+            hardware.forget_all_translations()
+            hardware.barrier()
+            hardware.instruction_barrier()
+
+            var i = 0
+            while i < p_filesz
+                hardware.write_byte(p_vaddr + i, value: hardware.read_byte(elf_base + p_offset + i))
+                i = i + 1
+            end
+            while i < p_memsz
+                hardware.write_byte(p_vaddr + i, value: 0)
+                i = i + 1
+            end
+
+            // Lock down pages to final W^X EL0 permissions (RX or RW+NX) and sync caches
+            page = p_vaddr.bit_and(0x7fff_ffff_f000)
+            while page < end_va
+                var line = page
+                while line < page + 4096
+                    hardware.clean_data_cache(line)
+                    if flags == el0_rx
+                        hardware.invalidate_instruction_cache_at(line)
+                    end
+                    line = line + 64
+                end
+                map_user_page(l3_user, va: page, flags: flags)
+                page = page + 4096
+            end
+        end
+        seg = seg + 1
+    end
+
+    // Map EL0 user IPC buffers, heap, and stack (0x4048_0000..0x4050_0000) as RW+NX
+    var extra = 0x4048_0000
+    while extra < 0x4050_0000
+        map_user_page(l3_user, va: extra, flags: el0_rw)
+        extra = extra + 4096
+    end
+
+    if rx_segments == 1 and rw_segments == 1
+        put_line("kernel: loaded W^X ELF64 user image (1 RX + 1 RW PT_LOAD)")
+    end
+    return entry
+end
+
+function setup_wx_mmu(l3_user: Integer)
+    uses hardware
+    const l1 = 0x4100_0000
+    const l2 = 0x4100_1000
+    const l3_kern = 0x4100_2000
+
+    // Clear L1, L2, L3_kern, L3_user (4 x 4 KB = 16 KB)
+    var at = 0
+    while at < 16384
+        hardware.write_word(l1 + at, value: 0)
+        at = at + 8
+    end
+
+    const uxn = 1.shifted_left(54)
+    const pxn = 1.shifted_left(53)
+    const el1_rx = 0x787.bit_or(uxn)              // EL1 RO + Execute, UXN=1, PXN=0
+    const el1_rw = 0x707.bit_or(uxn).bit_or(pxn)  // EL1 RW + No-Execute, UXN=1, PXN=1
+
+    // L1[0]: Device MMIO (0x0000_0000..0x3FFF_FFFF)
+    hardware.write_word(l1, value: 0x0000_0401.bit_or(uxn).bit_or(pxn))
+    // L1[1]: Table -> L2 (0x4000_0000..0x7FFF_FFFF)
+    hardware.write_word(l1 + 8, value: l2.bit_or(3))
+
+    // L2[0]: 0x4000_0000..0x401F_FFFF (DTB / early RAM, EL1 RW+NX)
+    hardware.write_word(l2 + 0, value: 0x4000_0705.bit_or(uxn).bit_or(pxn))
+
+    // L2[1]: 0x4020_0000..0x403F_FFFF -> L3_kern (4 KB pages, strict W^X for kernel!)
+    hardware.write_word(l2 + 8, value: l3_kern.bit_or(3))
+    const kstart = hardware.image_start()
+    const kcode_end = hardware.code_end()
+    var kpage = 0
+    while kpage < 512
+        const pa = 0x4020_0000 + kpage * 4096
+        if pa >= kstart and pa < kcode_end
+            hardware.write_word(l3_kern + kpage * 8, value: pa.bit_or(el1_rx))
+        else
+            hardware.write_word(l3_kern + kpage * 8, value: pa.bit_or(el1_rw))
+        end
+        kpage = kpage + 1
+    end
+
+    // L2[2]: 0x4040_0000..0x405F_FFFF -> L3_user (populated by load_user_elf)
+    hardware.write_word(l2 + 16, value: l3_user.bit_or(3))
+
+    // L2[3..15]: 0x4060_0000..0x41FF_FFFF (kernel heap, stacks, page tables, staged ELF: EL1 RW+NX)
+    var idx = 3
+    while idx < 16
+        const base = 0x4000_0000 + idx * 0x20_0000
+        hardware.write_word(l2 + idx * 8, value: base.bit_or(0x705).bit_or(uxn).bit_or(pxn))
+        idx = idx + 1
+    end
+
+    hardware.write_system("mair_el1", value: 0xFF00)
+    hardware.write_system("tcr_el1", value: 8598336793)
+    hardware.write_system("ttbr0_el1", value: l1)
+    hardware.barrier()
+    hardware.forget_all_translations()
+    hardware.barrier()
+    hardware.instruction_barrier()
+
+    const control = hardware.read_system("sctlr_el1")
+    hardware.write_system("sctlr_el1", value: control.bit_or(4103).bit_xor(2))
+    hardware.instruction_barrier()
+end
+
+function main()
+    uses hardware
+    put_line("kernel: booting Primer ARM64 mini-OS")
+
+    // 1. Verify live Device Tree Blob pointer passed by bootloader in x0
+    const dtb = hardware.boot_info()
+    if dtb != 0 and hardware.read_word32(dtb) == 0xedfe_0dd0
+        put_line("kernel: DTB verified via hardware.boot_info()")
+    end
+
+    // 2. Enable 4 KB-granule W^X MMU and load the user ELF64 executable
+    const l3_user = 0x4100_3000
+    setup_wx_mmu(l3_user)
+    put_line("kernel: W^X MMU active (kernel code RO+X, data RW+NX)")
+
+    // 3. Boot Core 1 via PSCI CPU_ON
+    const shared = hardware.at(Shared, address: shared_addr())
+    shared.core1_ready.store(0)
+    hardware.flush_data_cache(shared_addr())
+    const boot_block = 0x4108_1000
+    hardware.write_word(boot_block, value: 0x4107_0000)      // Core 1 SP_EL1
+    hardware.write_word(boot_block + 8, value: 0x5150_C0DE)  // context
+    hardware.flush_data_cache(boot_block)
+    hardware.barrier()
+
+    if hardware.hvc(0xc400_0003, first: 1, second: hardware.secondary_entry(), third: boot_block) == 0
+        while true
+            hardware.invalidate_data_cache(shared_addr())
+            hardware.memory_barrier()
+            if shared.core1_ready.load() == 0x5150_C0DE
+                break
+            end
+            hardware.wait_event()
+        end
+        put_line("kernel: SMP core 1 online via PSCI")
+    end
+
+    // 4. Load the W^X user ELF64 binary into EL0 user memory and flush caches/TLB
+    const user_entry = load_user_elf(user_elf_addr(), l3_user: l3_user)
+    if user_entry == 0
+        put_line("kernel: failed to load user ELF64")
+        power_off()
+    end
+    hardware.barrier()
+    hardware.forget_all_translations()
+    hardware.invalidate_instruction_cache()
+    hardware.barrier()
+    hardware.instruction_barrier()
+
+    // 5. Verify fault-safe recovery on unmapped user pointer before entering EL0
+    if hardware.copy_from_user(0x4105_3000, from: 0x7000_0000, length: 16) == 0
+        put_line("kernel: unmapped copy_from_user recovered safely")
+    end
+
+    // 6. Drop into EL0 at the ELF64 entry point!
+    const kstack = 0x4102_0000
+    const kstack_size = 65536
+    const ustack_top = 0x4050_0000
+    const frame = kernel.user_frame(kstack, size: kstack_size, code: user_entry, user_stack: ustack_top, first: 42, second: 0, third: 0)
+    hardware.enter_user(frame, stack: kstack + kstack_size)
+end
