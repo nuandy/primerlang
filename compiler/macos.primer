@@ -6062,6 +6062,8 @@ function close_owned(task: Integer)
         memory.write_integer(memory.as_address(connection), at: 0, value: -1)
         if memory.read_integer(memory.as_address(connection), at: 40) == 2
             child_cleanup(connection)
+        else if memory.read_integer(memory.as_address(connection), at: 40) == 3
+            vm_cleanup(connection)
         end
         position = position + 1
     end
@@ -6111,6 +6113,8 @@ public function connection_drop(connection: Integer)
     memory.write_integer(memory.as_address(connection), at: 0, value: -1)
     if memory.read_integer(memory.as_address(connection), at: 40) == 2
         child_cleanup(connection)
+    else if memory.read_integer(memory.as_address(connection), at: 40) == 3
+        vm_cleanup(connection)
     end
     kernel.text_free(memory.read_address(memory.as_address(connection), at: 16))
     free(connection)
@@ -8286,4 +8290,347 @@ function remove_held()
         end
         position = position + 1
     end
+end
+
+// ----- hardware hypervisor (`primer.hypervisor` via Apple Hypervisor.framework) -----
+
+function hv_call0(fn: Integer) returns Integer
+    return memory.system_call(1000099, first: fn, second: 0, third: 0, fourth: 0, fifth: 0, sixth: 0)
+end
+
+function hv_call1(fn: Integer, a0: Integer) returns Integer
+    return memory.system_call(1000099, first: fn, second: a0, third: 0, fourth: 0, fifth: 0, sixth: 0)
+end
+
+function hv_call2(fn: Integer, a0: Integer, a1: Integer) returns Integer
+    return memory.system_call(1000099, first: fn, second: a0, third: a1, fourth: 0, fifth: 0, sixth: 0)
+end
+
+function hv_call3(fn: Integer, a0: Integer, a1: Integer, a2: Integer) returns Integer
+    return memory.system_call(1000099, first: fn, second: a0, third: a1, fourth: a2, fifth: 0, sixth: 0)
+end
+
+function hv_call4(fn: Integer, a0: Integer, a1: Integer, a2: Integer, a3: Integer) returns Integer
+    return memory.system_call(1000099, first: fn, second: a0, third: a1, fourth: a2, fifth: a3, sixth: 0)
+end
+
+function hv_sym(lib: Integer, name: Text) returns Integer
+    return memory.system_call(1000010, first: lib, second: path_bytes(name), third: 0, fourth: 0, fifth: 0, sixth: 0)
+end
+
+function hv_failed(code: Integer) returns Boolean
+    return code.bit_and(4294967295) != 0
+end
+
+function vm_cleanup(vm: Integer)
+    if vm == 0
+        return
+    end
+    const active = memory.read_integer(memory.as_address(vm), at: 88)
+    if active == 0
+        return
+    end
+    memory.write_integer(memory.as_address(vm), at: 88, value: 0)
+    const vcpu = memory.read_integer(memory.as_address(vm), at: 72)
+    const fn_vcpu_destroy = memory.read_integer(memory.as_address(vm), at: 112)
+    if fn_vcpu_destroy != 0 and vcpu != -1
+        const r1 = hv_call1(fn_vcpu_destroy, a0: vcpu)
+        memory.write_integer(memory.as_address(vm), at: 72, value: -1)
+    end
+    const ram = memory.read_integer(memory.as_address(vm), at: 48)
+    const ram_size = memory.read_integer(memory.as_address(vm), at: 56)
+    const ram_base = memory.read_integer(memory.as_address(vm), at: 64)
+    const fn_unmap = memory.read_integer(memory.as_address(vm), at: 104)
+    if ram != 0
+        if fn_unmap != 0
+            const r2 = hv_call2(fn_unmap, a0: ram_base, a1: ram_size)
+        end
+        const r3 = call(73, first: ram, second: ram_size, third: 0)  // munmap
+        memory.write_integer(memory.as_address(vm), at: 48, value: 0)
+    end
+    const fn_vm_destroy = memory.read_integer(memory.as_address(vm), at: 96)
+    if fn_vm_destroy != 0
+        const r4 = hv_call0(fn_vm_destroy)
+    end
+end
+
+public function hypervisor_create(memory_mb: Integer, line: Integer) returns Integer fails HypervisorError
+    uses hardware
+    atomic_refuse(line, what: "`hypervisor.create`")
+    checkpoint()
+    if memory_mb < 4 or memory_mb > 1024
+        fail HypervisorError(message: "VM memory must be between 4 and 1024 MB.")
+    end
+    const lib = memory.system_call(1000009, first: path_bytes("/System/Library/Frameworks/Hypervisor.framework/Hypervisor"), second: 1, third: 0, fourth: 0, fifth: 0, sixth: 0)
+    if lib == 0
+        fail HypervisorError(message: "Cannot load macOS Hypervisor.framework.")
+    end
+    const fn_vm_create = hv_sym(lib, name: "hv_vm_create")
+    const fn_vm_destroy = hv_sym(lib, name: "hv_vm_destroy")
+    const fn_vm_map = hv_sym(lib, name: "hv_vm_map")
+    const fn_vm_unmap = hv_sym(lib, name: "hv_vm_unmap")
+    const fn_vcpu_create = hv_sym(lib, name: "hv_vcpu_create")
+    const fn_vcpu_destroy = hv_sym(lib, name: "hv_vcpu_destroy")
+    const fn_vcpu_run = hv_sym(lib, name: "hv_vcpu_run")
+    const fn_vcpu_get_reg = hv_sym(lib, name: "hv_vcpu_get_reg")
+    const fn_vcpu_set_reg = hv_sym(lib, name: "hv_vcpu_set_reg")
+    const fn_vcpu_get_sys = hv_sym(lib, name: "hv_vcpu_get_sys_reg")
+    const fn_vcpu_set_sys = hv_sym(lib, name: "hv_vcpu_set_sys_reg")
+    const fn_vcpu_irq = hv_sym(lib, name: "hv_vcpu_set_pending_interrupt")
+    const fn_vcpu_vtimer = hv_sym(lib, name: "hv_vcpu_set_vtimer_mask")
+    if fn_vm_create == 0 or fn_vcpu_create == 0 or fn_vcpu_run == 0
+        fail HypervisorError(message: "Hypervisor.framework is missing ARM64 symbols.")
+    end
+
+    const rc_vm = hv_call1(fn_vm_create, a0: 0)
+    if hv_failed(rc_vm)
+        fail HypervisorError(message: "hv_vm_create failed (code {rc_vm.bit_and(4294967295)}). Ensure the binary is signed with com.apple.security.hypervisor entitlement.")
+    end
+
+    const ram_size = memory_mb * 1048576
+    const ram_base = 1073741824  // 0x4000_0000
+    const ram = memory.system_call(197, first: 0, second: ram_size, third: 3, fourth: 4098, fifth: -1, sixth: 0)
+    if ram < 0 and ram > -4096
+        const r_d1 = hv_call0(fn_vm_destroy)
+        fail HypervisorError(message: "Cannot allocate {memory_mb} MB guest RAM.")
+    end
+
+    const rc_map = hv_call4(fn_vm_map, a0: ram, a1: ram_base, a2: ram_size, a3: 7)
+    if hv_failed(rc_map)
+        const r_u = call(73, first: ram, second: ram_size, third: 0)
+        const r_d2 = hv_call0(fn_vm_destroy)
+        fail HypervisorError(message: "hv_vm_map failed (code {rc_map.bit_and(4294967295)}).")
+    end
+
+    const vm = allocate(208)
+    var z = 0
+    while z < 208
+        memory.write_integer(memory.as_address(vm), at: z, value: 0)
+        z = z + 8
+    end
+    memory.write_integer(memory.as_address(vm), at: 0, value: -1)
+    memory.write_integer(memory.as_address(vm), at: 40, value: 3)
+    memory.write_integer(memory.as_address(vm), at: 48, value: ram)
+    memory.write_integer(memory.as_address(vm), at: 56, value: ram_size)
+    memory.write_integer(memory.as_address(vm), at: 64, value: ram_base)
+    memory.write_integer(memory.as_address(vm), at: 72, value: -1)
+    memory.write_integer(memory.as_address(vm), at: 88, value: 1)
+    memory.write_integer(memory.as_address(vm), at: 96, value: fn_vm_destroy)
+    memory.write_integer(memory.as_address(vm), at: 104, value: fn_vm_unmap)
+    memory.write_integer(memory.as_address(vm), at: 112, value: fn_vcpu_destroy)
+    memory.write_integer(memory.as_address(vm), at: 120, value: fn_vcpu_run)
+    memory.write_integer(memory.as_address(vm), at: 128, value: fn_vcpu_get_reg)
+    memory.write_integer(memory.as_address(vm), at: 136, value: fn_vcpu_set_reg)
+    memory.write_integer(memory.as_address(vm), at: 144, value: fn_vcpu_get_sys)
+    memory.write_integer(memory.as_address(vm), at: 152, value: fn_vcpu_set_sys)
+    memory.write_integer(memory.as_address(vm), at: 160, value: fn_vcpu_irq)
+    memory.write_integer(memory.as_address(vm), at: 168, value: fn_vcpu_vtimer)
+
+    const rc_vcpu = hv_call3(fn_vcpu_create, a0: vm + 176, a1: vm + 184, a2: 0)
+    if hv_failed(rc_vcpu)
+        vm_cleanup(vm)
+        free(vm)
+        fail HypervisorError(message: "hv_vcpu_create failed (code {rc_vcpu.bit_and(4294967295)}).")
+    end
+    const vcpu = memory.read_integer(memory.as_address(vm), at: 176)
+    const exit_ptr = memory.read_integer(memory.as_address(vm), at: 184)
+    memory.write_integer(memory.as_address(vm), at: 72, value: vcpu)
+    memory.write_integer(memory.as_address(vm), at: 80, value: exit_ptr)
+
+    // Initialize ARM64 EL1h state (CPSR = 0x3c5, DAIF masked)
+    const _ = hv_call3(fn_vcpu_set_reg, a0: vcpu, a1: 34, a2: 965)
+    const task = current_task()
+    memory.write_integer(memory.as_address(vm), at: 24, value: task)
+    if memory.read_integer(memory.as_address(task + 584), at: 0) == 0
+        memory.write_address(memory.as_address(task + 584), at: 0, value: kernel.list_new(2))
+    end
+    kernel.list_add(memory.read_address(memory.as_address(task + 584), at: 0), value: vm)
+    return vm
+end
+
+public function vm_write_memory(vm: Integer, address: Integer, data: Bytes, line: Integer) fails HypervisorError
+    uses hardware
+    atomic_refuse(line, what: "`vm.write_memory`")
+    const ram = memory.read_integer(memory.as_address(vm), at: 48)
+    const ram_size = memory.read_integer(memory.as_address(vm), at: 56)
+    const ram_base = memory.read_integer(memory.as_address(vm), at: 64)
+    const len = bytes_size(data)
+    if ram == 0
+        fail HypervisorError(message: "VM is closed.")
+    end
+    if address < ram_base or len < 0 or address - ram_base + len > ram_size
+        fail HypervisorError(message: "Guest memory write out of bounds at {address}.")
+    end
+    const src = bytes_data(data)
+    const dst = ram + (address - ram_base)
+    var i = 0
+    while i + 8 <= len
+        memory.write_integer(memory.as_address(dst), at: i, value: memory.read_integer(memory.as_address(src), at: i))
+        i = i + 8
+    end
+    while i < len
+        memory.write_byte(memory.as_address(dst), at: i, value: memory.read_byte(memory.as_address(src), at: i))
+        i = i + 1
+    end
+end
+
+public function vm_read_memory(vm: Integer, address: Integer, length: Integer, line: Integer) returns Bytes fails HypervisorError
+    uses hardware
+    atomic_refuse(line, what: "`vm.read_memory`")
+    const ram = memory.read_integer(memory.as_address(vm), at: 48)
+    const ram_size = memory.read_integer(memory.as_address(vm), at: 56)
+    const ram_base = memory.read_integer(memory.as_address(vm), at: 64)
+    if ram == 0
+        fail HypervisorError(message: "VM is closed.")
+    end
+    if length < 0 or address < ram_base or address - ram_base + length > ram_size
+        fail HypervisorError(message: "Guest memory read out of bounds at {address}.")
+    end
+    const made = kernel.bytes_new(length + 1)
+    const src = ram + (address - ram_base)
+    var i = 0
+    while i < length
+        kernel.bytes_add(made, byte: memory.read_byte(memory.as_address(src), at: i).to_integer())
+        i = i + 1
+    end
+    return memory.owned_bytes(made)
+end
+
+public function vm_set_reg(vm: Integer, reg: Integer, value: Integer)
+    if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
+        return
+    end
+    const vcpu = memory.read_integer(memory.as_address(vm), at: 72)
+    if reg >= 0 and reg <= 30
+        const fn_set = memory.read_integer(memory.as_address(vm), at: 136)
+        const _ = hv_call3(fn_set, a0: vcpu, a1: reg, a2: value)
+    else if reg == 31
+        const fn_set_sys = memory.read_integer(memory.as_address(vm), at: 152)
+        const _ = hv_call3(fn_set_sys, a0: vcpu, a1: 57864, a2: value)  // HV_SYS_REG_SP_EL1 = 0xe208
+    else if reg == 32
+        const fn_set = memory.read_integer(memory.as_address(vm), at: 136)
+        const _ = hv_call3(fn_set, a0: vcpu, a1: 31, a2: value)  // HV_REG_PC = 31
+    else if reg == 33
+        const fn_set = memory.read_integer(memory.as_address(vm), at: 136)
+        const _ = hv_call3(fn_set, a0: vcpu, a1: 34, a2: value)  // HV_REG_CPSR = 34
+    end
+end
+
+public function vm_get_reg(vm: Integer, reg: Integer) returns Integer
+    if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
+        return 0
+    end
+    const vcpu = memory.read_integer(memory.as_address(vm), at: 72)
+    memory.write_integer(memory.as_address(vm), at: 176, value: 0)
+    if reg >= 0 and reg <= 30
+        const fn_get = memory.read_integer(memory.as_address(vm), at: 128)
+        const _ = hv_call3(fn_get, a0: vcpu, a1: reg, a2: vm + 176)
+    else if reg == 31
+        const fn_get_sys = memory.read_integer(memory.as_address(vm), at: 144)
+        const _ = hv_call3(fn_get_sys, a0: vcpu, a1: 57864, a2: vm + 176)
+    else if reg == 32
+        const fn_get = memory.read_integer(memory.as_address(vm), at: 128)
+        const _ = hv_call3(fn_get, a0: vcpu, a1: 31, a2: vm + 176)
+    else if reg == 33
+        const fn_get = memory.read_integer(memory.as_address(vm), at: 128)
+        const _ = hv_call3(fn_get, a0: vcpu, a1: 34, a2: vm + 176)
+    end
+    return memory.read_integer(memory.as_address(vm), at: 176)
+end
+
+public function vm_set_irq(vm: Integer, pending: Boolean)
+    if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
+        return
+    end
+    const vcpu = memory.read_integer(memory.as_address(vm), at: 72)
+    const fn_irq = memory.read_integer(memory.as_address(vm), at: 160)
+    var flag = 0
+    if pending
+        flag = 1
+    end
+    const _ = hv_call3(fn_irq, a0: vcpu, a1: 0, a2: flag)
+end
+
+public function vm_unmask_vtimer(vm: Integer)
+    if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
+        return
+    end
+    const vcpu = memory.read_integer(memory.as_address(vm), at: 72)
+    const fn_vt = memory.read_integer(memory.as_address(vm), at: 168)
+    const _ = hv_call2(fn_vt, a0: vcpu, a1: 0)
+end
+
+public function vm_mmio_reply(vm: Integer, value: Integer)
+    if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
+        return
+    end
+    const srt = memory.read_integer(memory.as_address(vm), at: 192)
+    const pc = memory.read_integer(memory.as_address(vm), at: 200)
+    if srt >= 0 and srt < 31
+        vm_set_reg(vm, reg: srt, value: value)
+    end
+    vm_set_reg(vm, reg: 32, value: pc + 4)
+end
+
+public function vm_close(vm: Integer)
+    vm_cleanup(vm)
+end
+
+public function vm_run(vm: Integer, line: Integer) returns VmExit fails HypervisorError
+    uses hardware
+    atomic_refuse(line, what: "`vm.run`")
+    checkpoint()
+    if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
+        fail HypervisorError(message: "VM is closed.")
+    end
+    const vcpu = memory.read_integer(memory.as_address(vm), at: 72)
+    const exit_ptr = memory.read_integer(memory.as_address(vm), at: 80)
+    const fn_run = memory.read_integer(memory.as_address(vm), at: 120)
+    const rc = hv_call1(fn_run, a0: vcpu)
+    if hv_failed(rc)
+        fail HypervisorError(message: "hv_vcpu_run failed (code {rc.bit_and(4294967295)}).")
+    end
+    const reason = memory.read_integer(memory.as_address(exit_ptr), at: 0).bit_and(4294967295)
+    const pc = vm_get_reg(vm, reg: 32)
+    if reason == 2  // HV_EXIT_REASON_VTIMER_ACTIVATED
+        return VmExit(kind: 4, address: 0, size: 0, reg: 0, value: 27, pc: pc)
+    end
+    if reason == 1  // HV_EXIT_REASON_EXCEPTION
+        const syndrome = memory.read_integer(memory.as_address(exit_ptr), at: 8)
+        const ipa = memory.read_integer(memory.as_address(exit_ptr), at: 24)
+        const ec = syndrome.shifted_right(26).bit_and(63)
+        if ec == 36  // 0x24 Data Abort -> MMIO
+            const sas = syndrome.shifted_right(22).bit_and(3)
+            var width = 1
+            if sas == 1
+                width = 2
+            else if sas == 2
+                width = 4
+            else if sas == 3
+                width = 8
+            end
+            const srt = syndrome.shifted_right(16).bit_and(31)
+            const wnr = syndrome.shifted_right(6).bit_and(1)
+            if wnr == 1
+                var wval = 0
+                if srt < 31
+                    wval = vm_get_reg(vm, reg: srt)
+                end
+                vm_set_reg(vm, reg: 32, value: pc + 4)
+                return VmExit(kind: 2, address: ipa, size: width, reg: srt, value: wval, pc: pc)
+            end
+            memory.write_integer(memory.as_address(vm), at: 192, value: srt)
+            memory.write_integer(memory.as_address(vm), at: 200, value: pc)
+            return VmExit(kind: 1, address: ipa, size: width, reg: srt, value: 0, pc: pc)
+        end
+        if ec == 22  // 0x16 HVC from AArch64
+            const x0 = vm_get_reg(vm, reg: 0)
+            if x0 == 2214592520  // 0x8400_0008 PSCI SYSTEM_OFF
+                return VmExit(kind: 5, address: 0, size: 0, reg: 0, value: x0, pc: pc)
+            end
+            return VmExit(kind: 3, address: 0, size: 0, reg: 0, value: x0, pc: pc)
+        end
+        return VmExit(kind: 6, address: ipa, size: ec, reg: 0, value: syndrome, pc: pc)
+    end
+    return VmExit(kind: 6, address: 0, size: reason, reg: 0, value: 0, pc: pc)
 end

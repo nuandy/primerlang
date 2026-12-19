@@ -1520,7 +1520,7 @@ end
 // Whether a call of a standard module is one that the platform of a program built natively does: in
 // `primer.linux`, as `files_read` for `files.read`. One that it does not is refused here, with its line.
 function is_platform_call(change state: Lowering, fact: checker.CallFact, e: tree.Expr) returns Boolean
-    if state.platform.is_empty() or not ["files", "environment", "clock", "process", "console", "random", "network"].contains(fact.module) or (fact.module == "console" and fact.name == "print")
+    if state.platform.is_empty() or not ["files", "environment", "clock", "process", "console", "random", "network", "hypervisor"].contains(fact.module) or (fact.module == "console" and fact.name == "print")
         return false
     end
     const target = checker.find_function(state.context.world, module_name: state.platform, name: "{fact.module}_{fact.name}", receiver: "")
@@ -9564,6 +9564,34 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
     end
     if opened_kind == "child" and name == "kill"
         step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "child_kill", line: e.line), arguments: [borrow(change state, e: receiver)]))
+        return plain(-1)
+    end
+    if opened_kind == "vm" and name == "set_reg"
+        const reg_v = borrow(change state, e: arguments[0].value)
+        const val_v = borrow(change state, e: arguments[1].value)
+        step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "vm_set_reg", line: e.line), arguments: [borrow(change state, e: receiver), reg_v, val_v]))
+        return plain(-1)
+    end
+    if opened_kind == "vm" and name == "get_reg"
+        const reg_v = borrow(change state, e: arguments[0].value)
+        return plain(called(change state, name: platform_function(change state, name: "vm_get_reg", line: e.line), arguments: [borrow(change state, e: receiver), reg_v]))
+    end
+    if opened_kind == "vm" and name == "set_irq"
+        const pend_v = borrow(change state, e: arguments[0].value)
+        step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "vm_set_irq", line: e.line), arguments: [borrow(change state, e: receiver), pend_v]))
+        return plain(-1)
+    end
+    if opened_kind == "vm" and name == "unmask_vtimer"
+        step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "vm_unmask_vtimer", line: e.line), arguments: [borrow(change state, e: receiver)]))
+        return plain(-1)
+    end
+    if opened_kind == "vm" and name == "mmio_reply"
+        const val_v = borrow(change state, e: arguments[0].value)
+        step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "vm_mmio_reply", line: e.line), arguments: [borrow(change state, e: receiver), val_v]))
+        return plain(-1)
+    end
+    if opened_kind == "vm" and name == "close"
+        step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "vm_close", line: e.line), arguments: [borrow(change state, e: receiver)]))
         return plain(-1)
     end
     if name == "to_integer" and (receiver_type == types.Type.byte or (types.is_small(receiver_type) and not types.is_uint64(receiver_type) and not types.is_wide(receiver_type)))

@@ -98,11 +98,11 @@ public function kernel(unit: ir.Unit) returns List<Op>
     ops.add(Op.label(name: "stack_bottom"))
     ops.add(Op.space(count: 65536))
     ops.add(Op.label(name: "stack_top"))
-    ops.add(Op.space(count: 8192))             // the stack an exception is reported on: the kernel's own may be what went wrong
+    ops.add(Op.space(count: 8192))               // the stack an exception is reported on: the kernel's own may be what went wrong
     ops.add(Op.label(name: "exception_stack_top"))
-    ops.add(Op.label(name: "primer_scratch"))  // `memory.scratch()`: where a message is made when memory may be wrong
+    ops.add(Op.label(name: "primer_scratch"))    // `memory.scratch()`: where a message is made when memory may be wrong
     ops.add(Op.space(count: 4096))
-    ops.add(Op.label(name: "primer_state"))    // `memory.state()`
+    ops.add(Op.label(name: "primer_state"))      // `memory.state()`
     ops.add(Op.space(count: 4096))
     ops.add(Op.label(name: "primer_boot_info"))  // initial x0 passed by bootloader (e.g. DTB pointer)
     ops.add(Op.space(count: 8))
@@ -561,7 +561,7 @@ end
 // code, `memory.system_call` with the number 1000000 + N calls the Nth, as a function of C
 // (compiler/lower.primer), by way of `primer_import_N`.
 public function macos_imports() returns List<Text>
-    return ["_pthread_create", "_pthread_exit", "_pthread_attr_init", "_pthread_attr_setstacksize", "_pthread_attr_setdetachstate", "_pthread_key_create", "_sigaction", "_free"]
+    return ["_pthread_create", "_pthread_exit", "_pthread_attr_init", "_pthread_attr_setstacksize", "_pthread_attr_setdetachstate", "_pthread_key_create", "_sigaction", "_free", "_pthread_setspecific", "_dlopen", "_dlsym"]
 end
 
 // The code of a program for macOS on ARM64 (compiler/macho.primer puts it in a file). dyld calls it as a C
@@ -748,6 +748,15 @@ function import_stubs(change ops: List<Op>)
         ops.add(load(8, register: 16, base: 16, offset: 0))
         ops.add(plain(3592356352, text: "br x16"))
     end
+    // Indirect C function call: primer_import_99(fn_ptr, a0, a1, a2, a3, a4)
+    ops.add(Op.label(name: "primer_import_99"))
+    ops.add(moved(16, from: 0))
+    ops.add(moved(0, from: 1))
+    ops.add(moved(1, from: 2))
+    ops.add(moved(2, from: 3))
+    ops.add(moved(3, from: 4))
+    ops.add(moved(4, from: 5))
+    ops.add(plain(3592356352, text: "br x16"))
 end
 
 // The places of the imports, at the start of the writable part. Linked by the system's linker, each is

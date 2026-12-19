@@ -18,11 +18,11 @@ public record Signature
 end
 
 public function effects() returns List<Text>
-    return ["clock", "console", "environment", "files", "foreign", "hardware", "log", "network", "process", "random"]
+    return ["clock", "console", "environment", "files", "foreign", "hardware", "hypervisor", "log", "network", "process", "random"]
 end
 
 public function module_names() returns List<Text>
-    return ["clock", "console", "environment", "files", "hardware", "log", "network", "process", "random"]
+    return ["clock", "console", "environment", "files", "hardware", "hypervisor", "log", "network", "process", "random"]
 end
 
 // The levels of `primer.log`, the lowest first. Each is a function of the module.
@@ -45,6 +45,11 @@ public function process_types() returns List<Text>
     return ["Child"]
 end
 
+// The types of `primer.hypervisor`, as they are written after `hypervisor.`.
+public function hypervisor_types() returns List<Text>
+    return ["Vm"]
+end
+
 // The standard modules that are written in Primer. Each is a file in the `library` folder, and is found
 // there when it is imported. This list is for messages.
 public function written_in_primer() returns List<Text>
@@ -57,6 +62,8 @@ public function builtin_record(name: Text) returns List<Parameter>
         return [Parameter(name: "exit_code", type: types.Type.integer), Parameter(name: "output", type: types.Type.bytes), Parameter(name: "errors", type: types.Type.bytes)]
     else if name == "Datagram"
         return [Parameter(name: "data", type: types.Type.bytes), Parameter(name: "host", type: types.Type.text), Parameter(name: "port", type: types.Type.integer)]
+    else if name == "VmExit"
+        return [Parameter(name: "kind", type: types.Type.integer), Parameter(name: "address", type: types.Type.integer), Parameter(name: "size", type: types.Type.integer), Parameter(name: "reg", type: types.Type.integer), Parameter(name: "value", type: types.Type.integer), Parameter(name: "pc", type: types.Type.integer)]
     else if name == "Stopped"  // what `error` is in the `stopped` clause of a `together` block
         return [Parameter(name: "message", type: types.Type.text), Parameter(name: "line", type: types.Type.integer)]
     else if is_builtin_record(name)
@@ -67,7 +74,7 @@ end
 
 // The records that the language defines, in the order the checker comes to know them.
 public function builtin_records() returns List<Text>
-    return ["FileError", "ConversionError", "NetError", "ProcessError", "ProcessResult", "Datagram", "Stopped", "Failure"]
+    return ["FileError", "ConversionError", "NetError", "ProcessError", "ProcessResult", "Datagram", "HypervisorError", "VmExit", "Stopped", "Failure"]
 end
 
 public function is_builtin_record(name: Text) returns Boolean
@@ -116,6 +123,8 @@ public function module_functions(module_name: Text) returns List<Text>
         return ["exit", "run", "run_in", "run_with_input", "start", "take_signal", "wait_signal", "watch_signals"]
     else if module_name == "log"
         return ["debug", "error", "info", "warning"]
+    else if module_name == "hypervisor"
+        return ["create"]
     else if module_name == "hardware"
         return ["at", "barrier", "boot_info", "clean_data_cache", "code_end", "copy_from_user", "copy_to_user", "disable_interrupts", "enable_interrupts", "enter_user", "flush_data_cache", "forget_all_translations", "forget_asid", "forget_translation", "forget_translation_asid", "forget_translations", "hvc", "image_end", "image_start", "instruction_barrier", "invalidate_data_cache", "invalidate_instruction_cache", "invalidate_instruction_cache_at", "memory_barrier", "read_byte", "read_system", "read_word", "read_word32", "secondary_entry", "send_event", "smc", "svc", "svc6", "wait", "wait_event", "write_byte", "write_system", "write_word", "write_word32", "zero_cache_line"]
     else if module_name == "memory"
@@ -407,6 +416,8 @@ public function module_function(module_name: Text, name: Text) returns Signature
         return plain([], result: types.Type.map(key: types.Type.text, value: types.Type.text))
     else if full == "environment.variable"
         return plain([takes("name", type: types.Type.text)], result: types.Type.optional(inner: types.Type.text))
+    else if full == "hypervisor.create"
+        return failing([takes("memory_mb", type: types.Type.integer)], result: types.vm_type(), problem: "HypervisorError")
     end
     return nothing
 end
@@ -938,6 +949,24 @@ function opened_method(receiver: types.Type, name: Text) returns Signature?
     else if word == "child" and name == "wait"
         return failing([], result: types.Type.integer, problem: "ProcessError")
     else if word == "child" and name == "kill"
+        return plain([], result: types.Type.no_value)
+    else if word == "vm" and name == "write_memory"
+        return failing([takes("address", type: types.Type.integer), takes("data", type: types.Type.bytes)], result: types.Type.no_value, problem: "HypervisorError")
+    else if word == "vm" and name == "read_memory"
+        return failing([takes("address", type: types.Type.integer), takes("length", type: types.Type.integer)], result: types.Type.bytes, problem: "HypervisorError")
+    else if word == "vm" and name == "set_reg"
+        return plain([takes("reg", type: types.Type.integer), takes("value", type: types.Type.integer)], result: types.Type.no_value)
+    else if word == "vm" and name == "get_reg"
+        return plain([takes("reg", type: types.Type.integer)], result: types.Type.integer)
+    else if word == "vm" and name == "set_irq"
+        return plain([takes("pending", type: types.Type.boolean)], result: types.Type.no_value)
+    else if word == "vm" and name == "unmask_vtimer"
+        return plain([], result: types.Type.no_value)
+    else if word == "vm" and name == "run"
+        return failing([], result: types.plain("VmExit"), problem: "HypervisorError")
+    else if word == "vm" and name == "mmio_reply"
+        return plain([takes("value", type: types.Type.integer)], result: types.Type.no_value)
+    else if word == "vm" and name == "close"
         return plain([], result: types.Type.no_value)
     end
     return nothing

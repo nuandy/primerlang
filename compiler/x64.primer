@@ -2606,7 +2606,7 @@ end
 // The imports of a program for macOS, as arm64.primer has them: `memory.system_call` with the number
 // 1000000 + N calls the Nth, as a function of C.
 public function macos_imports() returns List<Text>
-    return ["_pthread_create", "_pthread_exit", "_pthread_attr_init", "_pthread_attr_setstacksize", "_pthread_attr_setdetachstate", "_pthread_key_create", "_sigaction", "_free", "_pthread_setspecific"]
+    return ["_pthread_create", "_pthread_exit", "_pthread_attr_init", "_pthread_attr_setstacksize", "_pthread_attr_setdetachstate", "_pthread_key_create", "_sigaction", "_free", "_pthread_setspecific", "_dlopen", "_dlsym"]
 end
 
 // The code of a program for macOS on x86-64 (compiler/macho.primer puts it in a file), as arm64.primer's
@@ -2690,6 +2690,15 @@ public function macos_program_with(unit: ir.Unit, prebuilt: Prebuilt, linked: Bo
         ops.add(Op.label(name: "primer_import_{position}"))
         ops.add(jump_through("primer_import_slot_{position}"))
     end
+    // Indirect C function call: primer_import_99(fn_ptr, a0, a1, a2, a3, a4)
+    ops.add(Op.label(name: "primer_import_99"))
+    ops.add(moved(11, from: 7))  // r11 = rdi (fn_ptr)
+    ops.add(moved(7, from: 6))   // rdi = rsi (a0)
+    ops.add(moved(6, from: 2))   // rsi = rdx (a1)
+    ops.add(moved(2, from: 1))   // rdx = rcx (a2)
+    ops.add(moved(1, from: 8))   // rcx = r8  (a3)
+    ops.add(moved(8, from: 9))   // r8  = r9  (a4)
+    ops.add(Op.instruction(values: [65, 255, 227], text: "jmp r11"))
     foreign_stubs(change ops, unit: unit, prefix: "_")
     // SIGINT, SIGTERM and SIGHUP (compiler/macos.primer), by way of libSystem's `sigaction`: a function of C
     // with the signal in rdi

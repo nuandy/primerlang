@@ -1,0 +1,93 @@
+=== hypervisor: typecheck, effects, and native ARM64 build for macOS and Linux
+--- file main.primer
+module main
+
+import primer.console
+import primer.hypervisor
+
+function step_vm(vm: hypervisor.Vm) returns Integer
+    uses console
+    vm.set_reg(32, value: 0x4020_0000)
+    vm.set_reg(33, value: 0x3c5)
+    vm.set_irq(false)
+    vm.unmask_vtimer()
+    const pc = vm.get_reg(32)
+    const ev = vm.run() else
+        console.print(error.message)
+        return 1
+    end
+    if ev.kind == 1
+        vm.mmio_reply(0)
+    end
+    return pc + ev.address + ev.size + ev.reg + ev.value + ev.pc
+end
+
+function main() returns Integer
+    uses console, hypervisor
+    const vm = hypervisor.create(64) else
+        console.print(error.message)
+        return 1
+    end
+    vm.write_memory(0x4020_0000, data: "hi".to_bytes()) else
+        return 1
+    end
+    const got = vm.read_memory(0x4020_0000, length: 2) else
+        return 1
+    end
+    const n = step_vm(vm) + got.length()
+    vm.close()
+    return n
+end
+--- check
+--- prints
+main.primer: no errors.
+--- primer check --effects main.primer
+--- prints
+console
+hypervisor
+--- primer build main.primer --target macos-arm64 -o hv_macos
+--- prints
+Built hv_macos, a program for macOS on ARM64.
+--- primer build main.primer --target linux-arm64 -o hv_linux
+--- prints
+Built hv_linux, a program for Linux on ARM64.
+=== hypervisor: missing uses hypervisor effect is rejected
+--- file main.primer
+module main
+
+import primer.hypervisor
+
+function main() returns Integer
+    const vm = hypervisor.create(64) else return 1
+    vm.close()
+    return 0
+end
+--- primer check main.primer
+--- status 1
+--- says
+main.primer:6:27: error: `hypervisor.create` uses `hypervisor`, but function `main` does not declare it. Add `uses hypervisor` under its signature.
+        const vm = hypervisor.create(64) else return 1
+                              ^
+
+1 error(s). The program was not run.
+=== hypervisor: Vm handle cannot be copied
+--- file main.primer
+module main
+
+import primer.hypervisor
+
+function main() returns Integer
+    uses hypervisor
+    const vm = hypervisor.create(64) else return 1
+    const other = vm.copy()
+    other.close()
+    return 0
+end
+--- primer check main.primer
+--- status 1
+--- says
+main.primer:8:22: error: A vm cannot be copied. It has one owner: lend it to the functions that use it, or give it away with `move`.
+        const other = vm.copy()
+                         ^
+
+1 error(s). The program was not run.
