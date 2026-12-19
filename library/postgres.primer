@@ -781,7 +781,8 @@ function buffered_frame(change session: Session) returns PgFrame? fails PgError
     end
     const tag = session.incoming[from].to_integer()
     const total_len = read_i32(session.incoming, at: from + 1)
-    if total_len < 4 or total_len > 67108864
+    if total_len < 4 or total_len > 67108864  // where the next message begins is lost: so is the session
+        session.closed = true
         fail PgError(message: "Invalid PostgreSQL message length ({total_len})", code: "", detail: "")
     end
     if available < 1 + total_len
@@ -805,8 +806,12 @@ function read_frame(change session: Session, connection: network.Connection) ret
         if const frame = next
             return frame.copy()
         end
-        const got = try transport_read_more(change session, connection: connection)
+        const got = transport_read_more(change session, connection: connection) else
+            session.closed = true
+            fail error
+        end
         if not got
+            session.closed = true
             fail PgError(message: "PostgreSQL server closed the connection unexpectedly", code: "", detail: "")
         end
     end
@@ -1193,10 +1198,19 @@ function drain_results(change session: Session, connection: network.Connection) 
             fail error
         end
         if frame.tag == 84  // 'T' RowDescription
-            columns = try parse_row_description(frame.body)
+            // A message that does not hold together leaves the rest of the answer unread, and the next
+            // query would read it: the session cannot go on.
+            columns = parse_row_description(frame.body) else
+                session.closed = true
+                fail error
+            end
             rows = []
         else if frame.tag == 68  // 'D' DataRow
-            rows.add(try parse_data_row(frame.body))
+            const one = parse_data_row(frame.body) else
+                session.closed = true
+                fail error
+            end
+            rows.add(move one)
         else if frame.tag == 67  // 'C' CommandComplete
             const command_tag = read_cstring(frame.body, at: 0).value
             const affected = parse_affected_rows(command_tag)
