@@ -290,6 +290,7 @@ end
 record ReadStr
     value: Text
     next: Integer
+    is_text: Boolean  // false when the bytes are not UTF-8: `value` is then empty
 end
 
 function read_cstring(data: Bytes, at: Integer) returns ReadStr
@@ -298,12 +299,12 @@ function read_cstring(data: Bytes, at: Integer) returns ReadStr
         end_pos = end_pos + 1
     end
     const raw = data.slice(at, length: end_pos - at)
-    const text = raw.to_text() else ""
     var next_pos = end_pos
     if next_pos < data.length()
         next_pos = next_pos + 1
     end
-    return ReadStr(value: move text, next: next_pos)
+    const text = raw.to_text() else return ReadStr(value: "", next: next_pos, is_text: false)
+    return ReadStr(value: move text, next: next_pos, is_text: true)
 end
 
 function frame_message(tag: Integer, body: Bytes) returns Bytes
@@ -840,11 +841,13 @@ function parse_error_body(body: Bytes) returns PgError
         end
         const item = read_cstring(body, at: pos)
         pos = item.next
-        if field == 77  // 'M' message
+        if field == 77 and item.is_text  // 'M' message
             message = item.value.copy()
-        else if field == 67  // 'C' SQLSTATE code
+        else if field == 77
+            message = "PostgreSQL error (the server's message is not UTF-8 text)"
+        else if field == 67 and item.is_text  // 'C' SQLSTATE code
             code = item.value.copy()
-        else if field == 68  // 'D' detail
+        else if field == 68 and item.is_text  // 'D' detail
             detail = item.value.copy()
         end
     end
@@ -1135,11 +1138,24 @@ end
 
 // ----- query execution -----
 
-function parse_row_description(body: Bytes) returns List<Text> fails PgError
+// The names of the columns, and the position of the first that is not UTF-8 text, or -1.
+record Header
+    names: List<Text>
+    not_text: Integer
+end
+
+// The values of a row, and the position of the first that is not UTF-8 text, or -1.
+record Row
+    values: List<Text?>
+    not_text: Integer
+end
+
+function parse_row_description(body: Bytes) returns Header fails PgError
     if body.length() < 2
         fail PgError(message: "Malformed PostgreSQL RowDescription message", code: "", detail: "")
     end
     var cols: List<Text> = []
+    var not_text = -1
     const count = read_u16(body, at: 0)
     var pos = 2
     var i = 0
@@ -1151,18 +1167,22 @@ function parse_row_description(body: Bytes) returns List<Text> fails PgError
         if name.next + 18 > body.length()
             fail PgError(message: "Truncated PostgreSQL RowDescription column metadata", code: "", detail: "")
         end
+        if not name.is_text and not_text < 0
+            not_text = i
+        end
         cols.add(move name.value)
         pos = name.next + 18  // table_oid(4) + attr(2) + type_oid(4) + size(2) + mod(4) + format(2)
         i = i + 1
     end
-    return cols
+    return Header(names: move cols, not_text: not_text)
 end
 
-function parse_data_row(body: Bytes) returns List<Text?> fails PgError
+function parse_data_row(body: Bytes) returns Row fails PgError
     if body.length() < 2
         fail PgError(message: "Malformed PostgreSQL DataRow message", code: "", detail: "")
     end
     var row: List<Text?> = []
+    var not_text = -1
     const count = read_u16(body, at: 0)
     var pos = 2
     var i = 0
@@ -1178,13 +1198,30 @@ function parse_data_row(body: Bytes) returns List<Text?> fails PgError
             fail PgError(message: "Invalid PostgreSQL DataRow field length ({flen})", code: "", detail: "")
         else
             const slice = body.slice(pos, length: flen)
-            const val = slice.to_text() else ""
-            row.add(move val)
+            if const val = text_or_nothing(slice)
+                row.add(val.copy())
+            else
+                row.add("")
+                if not_text < 0
+                    not_text = i
+                end
+            end
             pos = pos + flen
         end
         i = i + 1
     end
-    return row
+    return Row(values: move row, not_text: not_text)
+end
+
+// The bytes as text, or nothing if they are not UTF-8.
+function text_or_nothing(bytes: Bytes) returns Text?
+    const text = bytes.to_text() else return nothing
+    return text
+end
+
+// What a query fails with when the server sent bytes that are not UTF-8 text where text should be.
+function not_utf8(what: Text) returns PgError
+    return PgError(message: "{what} is not UTF-8 text: the database may be SQL_ASCII, or client_encoding may have been changed from UTF8. The rest of the answer was read, and the session can go on.", code: "22021", detail: "")
 end
 
 // Reads what the server answers until it is ready for the next query: the result of each statement, in
@@ -1208,17 +1245,32 @@ function drain_results(change session: Session, connection: network.Connection) 
         if frame.tag == 84  // 'T' RowDescription
             // A message that does not hold together leaves the rest of the answer unread, and the next
             // query would read it: the session cannot go on.
-            columns = parse_row_description(frame.body) else
+            const header = parse_row_description(frame.body) else
                 session.closed = true
                 fail error
             end
+            // Text that is not UTF-8 fails the query, never becomes empty text unseen. The message held
+            // together, so the rest of the answer is read and the session goes on.
+            if header.not_text >= 0 and not failed
+                failed = true
+                err = not_utf8("The name of column {header.not_text + 1}")
+            end
+            columns = header.names.copy()
             rows = []
         else if frame.tag == 68  // 'D' DataRow
             const one = parse_data_row(frame.body) else
                 session.closed = true
                 fail error
             end
-            rows.add(move one)
+            if one.not_text >= 0 and not failed
+                var name = "{one.not_text + 1}"
+                if one.not_text < columns.length()
+                    name = "`{columns[one.not_text]}`"
+                end
+                failed = true
+                err = not_utf8("The value in column {name} of row {rows.length() + 1}")
+            end
+            rows.add(one.values.copy())
         else if frame.tag == 67  // 'C' CommandComplete
             const command_tag = read_cstring(frame.body, at: 0).value
             const affected = parse_affected_rows(command_tag)
@@ -1401,7 +1453,8 @@ public function wait_notification(change self: Session, connection: network.Conn
             const k = read_cstring(frame.body, at: 0)
             const v = read_cstring(frame.body, at: k.next)
             self.server_params.set(k.value.copy(), value: v.value.copy())
-        else if frame.tag == 69  // 'E' ErrorResponse
+        else if frame.tag == 69  // 'E' ErrorResponse: outside a query it is FATAL, and the server goes
+            self.closed = true
             fail parse_error_body(frame.body)
         end
     end
@@ -1431,7 +1484,8 @@ public function wait_notification_within(change self: Session, connection: netwo
                 const k = read_cstring(frame.body, at: 0)
                 const v = read_cstring(frame.body, at: k.next)
                 self.server_params.set(k.value.copy(), value: v.value.copy())
-            else if frame.tag == 69  // 'E' ErrorResponse
+            else if frame.tag == 69  // 'E' ErrorResponse: outside a query it is FATAL, and the server goes
+                self.closed = true
                 fail parse_error_body(frame.body)
             end
             continue
