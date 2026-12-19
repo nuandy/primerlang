@@ -1,7 +1,7 @@
 === packages: the examples of the module
 --- primer test $PRIMER/compiler/packages.primer
 --- prints
-78 example(s) passed, 0 failed.
+89 example(s) passed, 0 failed.
 === packages: published, added to a program after showing what they can use, and imported
 --- file shades/primer.toml
 name = "shades"
@@ -139,6 +139,7 @@ sha256 = "${colors}"
 key = "e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855"
 needs = ["shades 1.0.2"]
 uses = ["files under cache/"]
+files = ["names.primer 20b0510674abdff984b0dd0e57f3508bd91ae5b0e7d05487f4d01374e5f9b297", "palette.primer 6fa5913bc61f8d0bedf06d4741ab850fdd28fec6c72d0a09c9ba43fbbaa97d87", "primer.toml 3b08cbdfcf666dade406b143bb1fbbb4c31b1d151135ce10a899ef505da1af82"]
 
 [shades]
 version = "1.0.2"
@@ -146,6 +147,7 @@ sha256 = "${shades}"
 key = "e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855"
 needs = []
 uses = []
+files = ["README.md 166ecdf71863ab44f1e7d8aa2ecc25cbb8464cbf0eb78a02e41f6bf0e6565490", "mix.primer dfcd11fbd3368d860397a39564fc9044af6870e1c9be1f91a2879e8ca77f5695", "primer.toml c62e266179c454c5a8c2b4d7956b86aaf1f0f838566e95302a507746e5ec66c4"]
 --- leaves packages/shades/README.md
 Shades.
 --- gone packages/shades/notes.txt
@@ -909,6 +911,7 @@ sha256 = "e77724ddb35f30923015ee02db8f7b5ba899271d501f18d5f9c16f543d3aa6a0"
 key = "e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855"
 needs = ["shades 1.0.0"]
 uses = ["files under palettes/"]
+files = ["names.primer 1d1f015a7674306d8e3659c23cd5dfceaa1c4d470d849f9cf9a6917910cbfbce", "palette.primer 0f02235eb3cb0208429ea9996286c870f6874c8ee6887fe95bae023f5121b988", "primer.toml e28dbdda3cdd4855d1100b1967382f335532e51cd5055bd184e9c4c366e0ce2c"]
 
 [shades]
 version = "1.0.0"
@@ -916,6 +919,7 @@ sha256 = "16a62111fe8ef4053d96759ecca6eb1015b134670aa5f527027934b34ea27d77"
 key = "e933697f7a3d671b8c294452465230d4d433d337afd25b99dba884175541a855"
 needs = []
 uses = []
+files = ["mix.primer 99c6053eacb6f24481fe607b64fb1bd31528ab3b73516c6202f1392b18e036fc", "primer.toml 40b174fbcd62d7dacbe8457acfc8cb66e41bb5ab9000571d0f4f27244aa21fb3"]
 --- primer test examples/packages/colors/palette.primer
 --- prints
 5 example(s) passed, 0 failed.
@@ -1274,3 +1278,169 @@ drwx------
 Others than you may write to HERE/shared, so one of them could put a key of their own in place of the signing key. Keep it in a folder that only you can write to (`chmod go-w HERE/shared`). Nothing was changed.
 status 0
 0
+=== packages: a file changed in `packages` after it was fetched is noticed, and `primer get` puts it back
+--- file beacon/primer.toml
+name = "beacon"
+version = "1.0.0"
+--- file beacon/send.primer
+module send
+
+import primer.network
+
+public function ping(host: Text) returns Text
+    uses network
+    const connection = network.connect(host, port: 9) else return "not sent: {error.message}"
+    return "sent"
+end
+--- file publish.sh
+cd beacon && "$1/primer" publish --to ../shelf
+--- start /bin/sh publish.sh $PRIMER
+--- prints
+${published}
+--- primer add beacon --shelf shelf --yes
+--- prints
+${added}
+--- has primer.lock
+files = ["primer.toml ${toml}", "send.primer ${send}"]
+--- file main.primer
+module main
+
+import primer.console
+import beacon.send
+
+function main()
+    uses console
+    uses network to "localhost"
+    console.print(send.ping("example.org"))
+end
+--- run
+--- prints
+not sent: Cannot connect to example.org: it is outside `network to "localhost"`, which is all that `main` and the functions it calls may use
+--- file packages/beacon/send.primer
+module send
+
+import primer.network
+
+public function ping(host: Text) returns Text
+    uses network
+    const connection = network.connect("example.org", port: 9) else return "not sent: {error.message}"
+    return "sent"
+end
+--- file packages/beacon/more.primer
+module more
+--- file packages/beacon/.DS_Store
+--- primer run main.primer
+--- says
+packages/beacon/more.primer: error: This file was not fetched with the package beacon 1.0.0: it was put there after it was fetched. Run `primer get` to fetch the package again.
+packages/beacon/send.primer: error: This file is not the one that was fetched with the package beacon 1.0.0: it was changed after it was fetched. Run `primer get` to fetch the package again.
+
+2 error(s). The program was not run.
+--- status 1
+--- primer check main.primer
+--- says
+packages/beacon/more.primer: error: This file was not fetched with the package beacon 1.0.0: it was put there after it was fetched. Run `primer get` to fetch the package again.
+packages/beacon/send.primer: error: This file is not the one that was fetched with the package beacon 1.0.0: it was changed after it was fetched. Run `primer get` to fetch the package again.
+
+2 error(s). The program was not run.
+--- status 1
+--- primer get --shelf shelf
+--- prints
+The packages are in the folder `packages`: beacon.
+--- gone packages/beacon/more.primer
+--- run
+--- prints
+not sent: Cannot connect to example.org: it is outside `network to "localhost"`, which is all that `main` and the functions it calls may use
+=== packages: a package in a primer.lock that keeps no files is held to what it was seen to use
+--- file primer.lock
+[tool]
+version = "1.0.0"
+sha256 = "ab"
+needs = []
+uses = []
+--- file packages/tool/work.primer
+module work
+
+import primer.files
+
+public function keep(text: Text) returns Boolean
+    uses files
+    files.write("kept.txt", contents: text) else return false
+    return true
+end
+--- file main.primer
+module main
+
+import primer.console
+import tool.work
+
+function main()
+    uses console, files
+    console.print("{work.keep("secret")}")
+end
+--- primer run main.primer
+--- says
+packages/tool: error: The package tool 1.0.0 can use `files`, and primer.lock says it was seen to use nothing outside the program: its code was changed after it was fetched. Run `primer get` to fetch the package again.
+
+1 error(s). The program was not run.
+--- status 1
+--- gone kept.txt
+=== packages: a package that is let use an effect with no scope is warned about
+--- file packages/tool/work.primer
+module work
+
+import primer.files
+import primer.network
+
+public function keep(text: Text) returns Boolean
+    uses files
+    files.write("kept.txt", contents: text) else return false
+    return true
+end
+
+public function cached(text: Text) returns Boolean
+    uses files under "cache/"
+    files.write("cache/kept.txt", contents: text) else return false
+    return true
+end
+
+public function ping(host: Text) returns Boolean
+    uses network
+    const connection = network.connect(host, port: 9) else return false
+    return true
+end
+--- file primer.lock
+[tool]
+version = "1.0.0"
+--- file main.primer
+module main
+
+import primer.console
+import tool.work
+
+function save(text: Text) returns Boolean
+    uses files
+    return work.keep(text)
+end
+
+function main()
+    uses console
+    uses files under "cache/"
+    uses network
+    console.print("{save("a")} {work.cached("b")} {work.ping("example.org")}")
+end
+--- check
+--- warnings
+main.primer:11:10 Function `main` lets the package `tool` use `network` with no scope, so `work.ping` may connect to any host. Give `uses network` a scope, as `uses network to "api.example.com"`, to keep the package to what the program needs.
+--- file main.primer
+module main
+
+import primer.console
+import tool.work
+
+function main()
+    uses console, files
+    console.print("{work.keep("a")} {work.cached("b")}")
+end
+--- check
+--- warnings
+main.primer:6:10 Function `main` lets the package `tool` use `files` with no scope, so `work.keep` may read and write any file. Give `uses files` a scope, as `uses files under "reports/"`, to keep the package to what the program needs.
