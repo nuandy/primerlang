@@ -21,6 +21,7 @@
 - [`options`](options.md): The options a program is started with: `--verbose`, `-o out.txt`, and the arguments after them.
 - [`paths`](paths.md): Paths: the names of files and folders, taken apart and put together.
 - [`pattern`](pattern.md): Patterns: saying what shape a piece of text has, and finding the pieces of that shape.
+- [`postgres`](postgres.md): PostgreSQL wire protocol v3 client, written entirely in Primer with zero C dependencies.
 - [`rng`](rng.md): Deterministic seeded pseudo-random number generator (xoshiro256** seeded via SplitMix64).
 - [`rsa`](rsa.md): Checking RSA signatures (RFC 8017): what most certificates on the web are still signed with. Only
 - [`secrets`](secrets.md): Secrets from outside the program: a key, a token or a password, read straight into a secret record.
