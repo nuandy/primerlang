@@ -1,0 +1,352 @@
+=== postgres: parse_url, SCRAM-SHA-256 handshake, parameterized query, error recovery, and NOTIFY over loopback TCP
+--- file main.primer
+module main
+
+import primer.console
+import primer.crypto
+import primer.encoding
+import primer.network
+import primer.postgres
+
+function put_u32(change buf: Bytes, value: Integer)
+    buf.add(value.shifted_right(24).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(16).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(8).bit_and(255).to_byte() else 0)
+    buf.add(value.bit_and(255).to_byte() else 0)
+end
+
+function put_u16(change buf: Bytes, value: Integer)
+    buf.add(value.shifted_right(8).bit_and(255).to_byte() else 0)
+    buf.add(value.bit_and(255).to_byte() else 0)
+end
+
+function put_cstr(change buf: Bytes, text: Text)
+    buf.add_all(text.to_bytes())
+    buf.add(0)
+end
+
+function put_zeros(change buf: Bytes, count: Integer)
+    var i = 0
+    while i < count
+        buf.add(0)
+        i = i + 1
+    end
+end
+
+function msg(tag: Integer, body: Bytes) returns Bytes
+    var out: Bytes = []
+    out.add(tag.to_byte() else 0)
+    put_u32(change out, value: body.length() + 4)
+    out.add_all(body)
+    return out
+end
+
+function xor_b(a: Bytes, b: Bytes) returns Bytes
+    var out: Bytes = []
+    var i = 0
+    while i < a.length() and i < b.length()
+        out.add(a[i].to_integer().bit_xor(b[i].to_integer()).to_byte() else 0)
+        i = i + 1
+    end
+    return out
+end
+
+function pbkdf2_1(password: Bytes, salt: Bytes, iterations: Integer) returns Bytes
+    var block = salt.copy()
+    put_u32(change block, value: 1)
+    var u = crypto.hmac_sha256(password, data: block)
+    var acc = u.copy()
+    var iter = 1
+    while iter < iterations
+        u = crypto.hmac_sha256(password, data: u)
+        acc = xor_b(acc, b: u)
+        iter = iter + 1
+    end
+    return acc
+end
+
+function mock_pg_server(listener: network.Listener) returns Integer
+    const conn = listener.accept() else return 1
+    // 1. Read StartupMessage
+    const _startup = conn.read() else return 1
+
+    // 2. Send AuthenticationSASL (type 10, SCRAM-SHA-256)
+    var auth_sasl: Bytes = []
+    put_u32(change auth_sasl, value: 10)
+    put_cstr(change auth_sasl, text: "SCRAM-SHA-256")
+    auth_sasl.add(0)
+    conn.write(msg(82, body: auth_sasl)) else return 1
+
+    // 3. Read SASLInitialResponse ('p') and extract client nonce
+    const sasl1_raw = conn.read() else return 1
+    const sasl1 = move sasl1_raw else return 1
+    // Skip 'p'(1) + len(4) + "SCRAM-SHA-256\0"(14) + client_first_len(4) = 23
+    const client_first = sasl1.slice(23, length: sasl1.length() - 23).to_text() else ""
+    const client_first_bare = client_first.slice(3, length: client_first.length() - 3)
+    const c_nonce = client_first_bare.slice(5, length: client_first_bare.length() - 5)
+    const server_nonce = "{c_nonce}SRV999"
+    const salt = "0123456789abcdef".to_bytes()
+    const server_first = "r={server_nonce},s={encoding.to_base64(salt)},i=4"
+
+    var cont_body: Bytes = []
+    put_u32(change cont_body, value: 11)
+    cont_body.add_all(server_first.to_bytes())
+    conn.write(msg(82, body: cont_body)) else return 1
+
+    // 4. Read SASLResponse ('p') and reply AuthenticationSASLFinal + AuthenticationOk + ReadyForQuery
+    const _sasl2 = conn.read() else return 1
+    const salted = pbkdf2_1("s3cr3t".to_bytes(), salt: salt, iterations: 4)
+    const server_key = crypto.hmac_sha256(salted, data: "Server Key".to_bytes())
+    const auth_msg = "{client_first_bare},{server_first},c=biws,r={server_nonce}"
+    const server_sig = crypto.hmac_sha256(server_key, data: auth_msg.to_bytes())
+
+    var final_body: Bytes = []
+    put_u32(change final_body, value: 12)
+    final_body.add_all("v={encoding.to_base64(server_sig)}".to_bytes())
+    var ok_body: Bytes = []
+    put_u32(change ok_body, value: 0)
+    var ready_body: Bytes = [73]  // 'I' idle
+
+    var auth_done: Bytes = []
+    auth_done.add_all(msg(82, body: final_body))
+    auth_done.add_all(msg(82, body: ok_body))
+    auth_done.add_all(msg(90, body: ready_body))
+    conn.write(auth_done) else return 1
+
+    // 5. Read Extended Query #1 -> return RowDescription + DataRow (with NULL!) + Notification + CommandComplete + ReadyForQuery
+    const _q1 = conn.read() else return 1
+    var row_desc: Bytes = []
+    put_u16(change row_desc, value: 2)
+    put_cstr(change row_desc, text: "id")
+    put_zeros(change row_desc, count: 18)
+    put_cstr(change row_desc, text: "note")
+    put_zeros(change row_desc, count: 18)
+
+    var data_row: Bytes = []
+    put_u16(change data_row, value: 2)
+    put_u32(change data_row, value: 2)
+    data_row.add_all("42".to_bytes())
+    put_u32(change data_row, value: -1)  // NULL
+
+    var notif_body: Bytes = []
+    put_u32(change notif_body, value: 1234)
+    put_cstr(change notif_body, text: "approvals")
+    put_cstr(change notif_body, text: "trace_99")
+
+    var cmd_body: Bytes = []
+    put_cstr(change cmd_body, text: "SELECT 1")
+
+    var resp1: Bytes = []
+    resp1.add_all(msg(49, body: []))        // ParseComplete
+    resp1.add_all(msg(50, body: []))        // BindComplete
+    resp1.add_all(msg(84, body: row_desc))  // RowDescription
+    resp1.add_all(msg(68, body: data_row))  // DataRow
+    resp1.add_all(msg(65, body: notif_body))  // NotificationResponse
+    resp1.add_all(msg(67, body: cmd_body))  // CommandComplete
+    resp1.add_all(msg(90, body: [73]))      // ReadyForQuery
+    conn.write(resp1) else return 1
+
+    // 6. Read Extended Query #2 -> return ErrorResponse (23505) + ReadyForQuery
+    const _q2 = conn.read() else return 1
+    var err_body: Bytes = []
+    err_body.add(67)  // 'C'
+    put_cstr(change err_body, text: "23505")
+    err_body.add(77)  // 'M'
+    put_cstr(change err_body, text: "duplicate key value")
+    err_body.add(0)
+    var resp2: Bytes = []
+    resp2.add_all(msg(69, body: err_body))
+    resp2.add_all(msg(90, body: [73]))
+    conn.write(resp2) else return 1
+
+    // 7. Read Terminate ('X')
+    const _term = conn.read() else return 0
+    return 0
+end
+
+function run_client(port: Integer) returns Integer
+    uses console, network, random
+    const cfg = postgres.parse_url("postgres://alice:s3cr3t@127.0.0.1:{port}/app?sslmode=disable") else
+        console.print("url err: {error.message}")
+        return 1
+    end
+    const conn = network.connect(cfg.host, port: cfg.port) else
+        console.print("connect err: {error.message}")
+        return 1
+    end
+    var pg = postgres.start(conn, user: cfg.user, password: cfg.password, database: cfg.database) else
+        console.print("auth err: {error.message}")
+        return 1
+    end
+    const res = pg.query(conn, sql: "SELECT id, note FROM items WHERE id = $1", params: [postgres.param_integer(42), postgres.param_null()]) else
+        console.print("query err: {error.message}")
+        return 1
+    end
+    const id_val = res.cell(0, column: "id") else "missing"
+    const note_val = res.cell(0, column: "note") else "NULL"
+    const notifs = pg.take_notifications()
+    console.print("row id={id_val} note={note_val} tag={res.command_tag} affected={res.affected_rows} notif={notifs[0].channel}:{notifs[0].payload}")
+
+    const _dup = pg.execute(conn, sql: "INSERT INTO items VALUES ($1)", params: ["42"]) else
+        console.print("error code={error.code} msg={error.message}")
+        pg.close(conn)
+        return 0
+    end
+    pg.close(conn)
+    return 1
+end
+
+function main() returns Integer
+    uses console, network, random
+    const listener = network.listen("127.0.0.1", port: 0) else return 1
+    const port = listener.port()
+    var codes: List<Integer> = []
+    together
+        start mock_pg_server(listener)
+        start run_client(port)
+    end into codes
+    return codes[0] + codes[1]
+end
+--- run
+--- prints
+row id=42 note=NULL tag=SELECT 1 affected=1 notif=approvals:trace_99
+error code=23505 msg=duplicate key value
+=== postgres: cleartext auth, transactions, simple_query, wait_notification, and SSLRequest refusal
+--- file main.primer
+module main
+
+import primer.console
+import primer.network
+import primer.postgres
+
+function put_u32(change buf: Bytes, value: Integer)
+    buf.add(value.shifted_right(24).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(16).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(8).bit_and(255).to_byte() else 0)
+    buf.add(value.bit_and(255).to_byte() else 0)
+end
+
+function put_cstr(change buf: Bytes, text: Text)
+    buf.add_all(text.to_bytes())
+    buf.add(0)
+end
+
+function msg(tag: Integer, body: Bytes) returns Bytes
+    var out: Bytes = []
+    out.add(tag.to_byte() else 0)
+    put_u32(change out, value: body.length() + 4)
+    out.add_all(body)
+    return out
+end
+
+function mock_tx_server(listener: network.Listener) returns Integer
+    // Connection 1: SSLRequest -> reply 'N' (TLS refused)
+    const conn1 = listener.accept() else return 1
+    const _ssl_req = conn1.read() else return 1
+    conn1.write([78]) else return 1  // 'N'
+
+    // Connection 2: Cleartext auth + ParameterStatus + BackendKeyData + BEGIN + COMMIT + LISTEN + async NOTIFY
+    const conn2 = listener.accept() else return 1
+    const _startup = conn2.read() else return 1
+    var clear_auth: Bytes = []
+    put_u32(change clear_auth, value: 3)  // AuthenticationCleartextPassword
+    conn2.write(msg(82, body: clear_auth)) else return 1
+
+    const _pw = conn2.read() else return 1
+    var ok_body: Bytes = []
+    put_u32(change ok_body, value: 0)
+    var pstat: Bytes = []
+    put_cstr(change pstat, text: "server_version")
+    put_cstr(change pstat, text: "17.0")
+    var bkey: Bytes = []
+    put_u32(change bkey, value: 777)
+    put_u32(change bkey, value: 888)
+    var init_done: Bytes = []
+    init_done.add_all(msg(82, body: ok_body))
+    init_done.add_all(msg(83, body: pstat))
+    init_done.add_all(msg(75, body: bkey))
+    init_done.add_all(msg(90, body: [73]))  // 'I'
+    conn2.write(init_done) else return 1
+
+    // BEGIN -> CommandComplete("BEGIN") + ReadyForQuery('T')
+    const _q_begin = conn2.read() else return 1
+    var c_begin: Bytes = []
+    put_cstr(change c_begin, text: "BEGIN")
+    var r_begin: Bytes = []
+    r_begin.add_all(msg(67, body: c_begin))
+    r_begin.add_all(msg(90, body: [84]))  // 'T' in transaction
+    conn2.write(r_begin) else return 1
+
+    // COMMIT -> CommandComplete("COMMIT") + ReadyForQuery('I')
+    const _q_commit = conn2.read() else return 1
+    var c_commit: Bytes = []
+    put_cstr(change c_commit, text: "COMMIT")
+    var r_commit: Bytes = []
+    r_commit.add_all(msg(67, body: c_commit))
+    r_commit.add_all(msg(90, body: [73]))  // 'I' idle
+    conn2.write(r_commit) else return 1
+
+    // LISTEN events -> CommandComplete("LISTEN") + ReadyForQuery('I'), then async NotificationResponse
+    const _q_listen = conn2.read() else return 1
+    var c_listen: Bytes = []
+    put_cstr(change c_listen, text: "LISTEN")
+    var notif: Bytes = []
+    put_u32(change notif, value: 9001)
+    put_cstr(change notif, text: "events")
+    put_cstr(change notif, text: "hello_pg")
+    var r_listen: Bytes = []
+    r_listen.add_all(msg(67, body: c_listen))
+    r_listen.add_all(msg(90, body: [73]))
+    r_listen.add_all(msg(65, body: notif))
+    conn2.write(r_listen) else return 1
+
+    const _term = conn2.read() else return 0
+    return 0
+end
+
+function probe_tls(port: Integer) returns Text
+    uses clock, network, random
+    const c1 = network.connect("127.0.0.1", port: port) else return "connect_err"
+    const _tls = postgres.start_tls(c1, host: "127.0.0.1", user: "u", password: "p", database: "d") else
+        return error.message
+    end
+    return "unexpected_ok"
+end
+
+function run_tx_client(port: Integer) returns Integer
+    uses clock, console, network, random
+    const tls_msg = probe_tls(port)
+    console.print("tls_refused={tls_msg}")
+
+    const c2 = network.connect("127.0.0.1", port: port) else return 1
+    var pg = postgres.start(c2, user: "u", password: "p", database: "d") else
+        console.print("auth err: {error.message}")
+        return 1
+    end
+    const ver = pg.server_parameter("server_version") else "unknown"
+    pg.begin(c2) else return 1
+    const in_tx = pg.transaction_status()
+    pg.commit(c2) else return 1
+    const after_tx = pg.transaction_status()
+    pg.listen(c2, channel: "events") else return 1
+    const ev = pg.wait_notification(c2) else return 1
+    console.print("ver={ver} pid={pg.backend_process_id()} tx={in_tx}->{after_tx} ev={ev.channel}:{ev.payload}")
+    pg.close(c2)
+    return 0
+end
+
+function main() returns Integer
+    uses clock, console, network, random
+    const listener = network.listen("127.0.0.1", port: 0) else return 1
+    const port = listener.port()
+    var codes: List<Integer> = []
+    together
+        start mock_tx_server(listener)
+        start run_tx_client(port)
+    end into codes
+    return codes[0] + codes[1]
+end
+--- run
+--- prints
+tls_refused=PostgreSQL server refused TLS upgrade
+ver=17.0 pid=777 tx=T->I ev=events:hello_pg
