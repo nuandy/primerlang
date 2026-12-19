@@ -16,15 +16,23 @@ pg.close(conn)
 ```
 
 Supports plaintext TCP and TLS 1.3 (`start_tls` / `start_tls_trusting` via PostgreSQL SSLRequest +
-`primer.tls`), SCRAM-SHA-256 (RFC 5802 / RFC 7677) and cleartext/trust authentication, the
-parameterized Extended Query Protocol (`$1, $2, ...`), Simple Query Protocol (DDL / migrations),
-transactions (`begin`, `commit`, `rollback`), and asynchronous `LISTEN` / `NOTIFY` notifications.
+`primer.tls`, or `start_with` and the `sslmode` of a URL), SCRAM-SHA-256 (RFC 5802 / RFC 7677, with
+SASLprep) and cleartext/trust authentication, the parameterized Extended Query Protocol (`$1, $2, ...`),
+Simple Query Protocol (DDL / migrations), transactions (`begin`, `commit`, `rollback`), and asynchronous
+`LISTEN` / `NOTIFY` notifications.
+
+The server has to prove that it knows the password: a server that starts SCRAM-SHA-256 and then says
+that authentication succeeded without sending its signature is refused. A password is sent in
+cleartext only over TLS: a server that asks for one over plain TCP is refused, so that whoever is in
+the middle cannot ask for it. `COPY ... FROM STDIN` and `COPY ... TO STDOUT` are not supported: the
+first is refused to the server, which ends the statement with an error, and the rows of the second are
+read and dropped, and the call fails.
 
 Its functions use `clock`, `network`, `random`.
 
 Types: `PgError`, `Config`, `Notification`, `QueryResult`, `Session`
 
-Functions: `parse_url`, `param_text`, `param_integer`, `param_float`, `param_boolean`, `param_null`, `start`, `start_tls`, `start_tls_trusting`
+Functions: `parse_url`, `param_text`, `param_integer`, `param_float`, `param_decimal`, `param_boolean`, `param_null`, `start`, `start_tls`, `start_tls_trusting`, `start_with`
 
 ## Types
 
@@ -38,10 +46,10 @@ record PgError
 end
 ```
 
-### record `Config`
+### secret record `Config`
 
 ```
-record Config
+secret record Config
     host: Text
     port: Integer
     user: Text
@@ -50,6 +58,9 @@ record Config
     sslmode: Text
 end
 ```
+
+What `parse_url` reads from a URL. It holds the password, so it is a secret record: it cannot be
+printed or copied, and is wiped from memory when it is freed.
 
 ### record `Notification`
 
@@ -100,7 +111,8 @@ Returns the value of column `name` in `row_index`, or `nothing` if NULL or missi
 secret record Session
     use_tls: Boolean
     secure: tls.Session
-    incoming: Bytes
+    incoming: Bytes  // what has come from the server and is not read yet, from `consumed` on
+    consumed: Integer
     tx_status: Text
     backend_pid: Integer
     backend_key: Integer
@@ -134,7 +146,16 @@ Executes a parameterized write statement and returns the affected row count.
 function simple_query(change self: Session, connection: network.Connection, sql: Text) returns QueryResult fails PgError
 ```
 
-Runs a simple SQL query ('Q' — supports multi-statement DDL scripts and migrations).
+Runs a simple SQL query ('Q' — supports multi-statement DDL scripts and migrations), and gives the result
+of its last statement, as libpq's PQexec does. `simple_query_all` gives the result of each.
+
+#### `simple_query_all`
+
+```
+function simple_query_all(change self: Session, connection: network.Connection, sql: Text) returns List<QueryResult> fails PgError
+```
+
+Runs a simple SQL query, and gives the result of each of its statements, in order.
 
 #### `begin`
 
@@ -177,6 +198,17 @@ function wait_notification(change self: Session, connection: network.Connection)
 ```
 
 Waits for the next asynchronous NotificationResponse ('A') from PostgreSQL.
+
+#### `wait_notification_within`
+
+```
+function wait_notification_within(change self: Session, connection: network.Connection, seconds: Float) returns Notification? fails PgError
+    uses clock
+```
+
+The same, waiting at most `seconds`: nothing if no notification came by then. The session can go on
+after it. With TLS, a record that is not data (a session ticket or a key update) that comes on its own
+is read in full, and the wait can last until something comes after it.
 
 #### `close`
 
@@ -225,6 +257,10 @@ Examples:
 ```
 (parse_url("postgres://alice:s3cr3t@db.example.com:5433/app?sslmode=require") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).port == 5433
 (parse_url("postgresql://localhost/mydb") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).database == "mydb"
+(parse_url("postgres://u@[::1]:6543/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).host == "::1"
+(parse_url("postgres://u@[::1]:6543/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).port == 6543
+(parse_url("postgres://u:p@ss@host/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).host == "host"
+(parse_url("postgres://host/db?sslmode=requir") else Config(host: "failed", port: 0, user: "", password: "", database: "", sslmode: "")).host == "failed"
 ```
 
 ### `param_text`
@@ -243,6 +279,18 @@ function param_integer(value: Integer) returns Text?
 
 ```
 function param_float(value: Float) returns Text?
+```
+
+### `param_decimal`
+
+```
+function param_decimal(value: Decimal) returns Text?
+```
+
+Examples:
+
+```
+param_decimal(12.50) == "12.50"
 ```
 
 ### `param_boolean`
@@ -283,3 +331,17 @@ function start_tls_trusting(connection: network.Connection, host: Text, user: Te
 ```
 
 Same as `start_tls`, trusting custom PEM CA `certificates` when non-empty.
+
+### `start_with`
+
+```
+function start_with(connection: network.Connection, config: Config) returns Session fails PgError
+    uses clock, network, random
+```
+
+Starts a session over `connection` as a URL's `config` says: its user, password and database, and its
+`sslmode`. `disable` and `allow` start without TLS; `prefer` asks for TLS and starts without it if the
+server refuses; `require`, `verify-ca` and `verify-full` fail if the server refuses. With TLS the
+server's certificate is always checked against `config.host`, as `verify-full` does, also for `prefer`
+and `require`, which libpq would not check: a certificate that does not hold fails, and the session does
+not go on without TLS.

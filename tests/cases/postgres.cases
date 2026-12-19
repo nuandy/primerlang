@@ -211,7 +211,7 @@ end
 --- prints
 row id=42 note=NULL tag=SELECT 1 affected=1 notif=approvals:trace_99
 error code=23505 msg=duplicate key value
-=== postgres: cleartext auth, transactions, simple_query, wait_notification, and SSLRequest refusal
+=== postgres: trust auth, transactions, simple_query, wait_notification, and SSLRequest refusal
 --- file main.primer
 module main
 
@@ -245,14 +245,9 @@ function mock_tx_server(listener: network.Listener) returns Integer
     const _ssl_req = conn1.read() else return 1
     conn1.write([78]) else return 1  // 'N'
 
-    // Connection 2: Cleartext auth + ParameterStatus + BackendKeyData + BEGIN + COMMIT + LISTEN + async NOTIFY
+    // Connection 2: trust auth + ParameterStatus + BackendKeyData + BEGIN + COMMIT + LISTEN + async NOTIFY
     const conn2 = listener.accept() else return 1
     const _startup = conn2.read() else return 1
-    var clear_auth: Bytes = []
-    put_u32(change clear_auth, value: 3)  // AuthenticationCleartextPassword
-    conn2.write(msg(82, body: clear_auth)) else return 1
-
-    const _pw = conn2.read() else return 1
     var ok_body: Bytes = []
     put_u32(change ok_body, value: 0)
     var pstat: Bytes = []
@@ -350,3 +345,364 @@ end
 --- prints
 tls_refused=PostgreSQL server refused TLS upgrade
 ver=17.0 pid=777 tx=T->I ev=events:hello_pg
+=== postgres: a server that does not prove it knows the password, asks for it in cleartext, or puts bytes before TLS is refused
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+import primer.network
+import primer.postgres
+
+function put_u32(change buf: Bytes, value: Integer)
+    buf.add(value.shifted_right(24).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(16).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(8).bit_and(255).to_byte() else 0)
+    buf.add(value.bit_and(255).to_byte() else 0)
+end
+
+function msg(tag: Integer, body: Bytes) returns Bytes
+    var out: Bytes = []
+    out.add(tag.to_byte() else 0)
+    put_u32(change out, value: body.length() + 4)
+    out.add_all(body)
+    return out
+end
+
+function auth(kind: Integer, extra: Bytes) returns Bytes
+    var body: Bytes = []
+    put_u32(change body, value: kind)
+    body.add_all(extra)
+    return msg(82, body: body)
+end
+
+function mechanisms(name: Text) returns Bytes
+    var out = name.to_bytes()
+    out.add(0)
+    out.add(0)
+    return out
+end
+
+function ready() returns Bytes
+    var out = auth(0, extra: [])
+    out.add_all(msg(90, body: [73]))
+    return out
+end
+
+function lying_server(listener: network.Listener) returns Integer
+    // 1. SCRAM begun, then AuthenticationOk with no server signature
+    const a = listener.accept() else return 1
+    const _a_startup = a.read() else return 1
+    a.write(auth(10, extra: mechanisms("SCRAM-SHA-256"))) else return 1
+    const first_raw = a.read() else return 1
+    const first = move first_raw else return 1
+    const client_first = first.slice(23, length: first.length() - 23).to_text() else ""
+    const nonce = client_first.slice(8, length: client_first.length() - 8)
+    a.write(auth(11, extra: "r={nonce}EVIL,s=MDEyMzQ1Njc4OWFiY2RlZg==,i=4".to_bytes())) else return 1
+    const _a_final = a.read() else return 1
+    a.write(ready()) else return 1
+
+    // 2. A server signature before SCRAM began
+    const b = listener.accept() else return 1
+    const _b_startup = b.read() else return 1
+    b.write(auth(12, extra: "v=AAAA".to_bytes())) else return 1
+
+    // 3. Only SCRAM-SHA-256-PLUS offered
+    const c = listener.accept() else return 1
+    const _c_startup = c.read() else return 1
+    c.write(auth(10, extra: mechanisms("SCRAM-SHA-256-PLUS"))) else return 1
+
+    // 4. The password asked for in cleartext over plain TCP
+    const d = listener.accept() else return 1
+    const _d_startup = d.read() else return 1
+    d.write(auth(3, extra: [])) else return 1
+
+    // 5. 'S' to SSLRequest, with bytes after it
+    const e = listener.accept() else return 1
+    const _e_request = e.read() else return 1
+    e.write([83, 69, 86]) else return 1
+
+    // 6. sslmode=prefer: 'N', then trust
+    const f = listener.accept() else return 1
+    const _f_request = f.read() else return 1
+    f.write([78]) else return 1
+    const _f_startup = f.read() else return 1
+    f.write(ready()) else return 1
+    const _f_term = f.read() else return 1
+
+    // 7. sslmode=require: 'N'
+    const g = listener.accept() else return 1
+    const _g_request = g.read() else return 1
+    g.write([78]) else return 1
+    return 0
+end
+
+function plain(port: Integer, label: Text)
+    uses console, network, random
+    const conn = network.connect("127.0.0.1", port: port) else return
+    var pg = postgres.start(conn, user: "app", password: "s3cr3t", database: "app") else
+        console.print("{label}: {error.message}")
+        return
+    end
+    console.print("{label}: ACCEPTED")
+    pg.close(conn)
+end
+
+function with_url(port: Integer, address: Text, label: Text)
+    uses clock, console, network, random
+    const config = postgres.parse_url(address) else
+        console.print("{label}: {error.message}")
+        return
+    end
+    const conn = network.connect("127.0.0.1", port: port) else return
+    var pg = postgres.start_with(conn, config: config) else
+        console.print("{label}: {error.message}")
+        return
+    end
+    console.print("{label}: started, status {pg.transaction_status()}")
+    pg.close(conn)
+end
+
+function client(port: Integer) returns Integer
+    uses clock, console, network, random
+    plain(port, label: "no signature")
+    plain(port, label: "signature out of turn")
+    plain(port, label: "PLUS only")
+    plain(port, label: "cleartext")
+    with_url(port, address: "postgres://app:s3cr3t@127.0.0.1:{port}/app?sslmode=require", label: "bytes after S")
+    with_url(port, address: "postgres://app@127.0.0.1:{port}/app?sslmode=prefer", label: "prefer")
+    with_url(port, address: "postgres://app@127.0.0.1:{port}/app?sslmode=require", label: "require")
+    with_url(port, address: "postgres://app@127.0.0.1:{port}/app?sslmode=always", label: "bad sslmode")
+    return 0
+end
+
+function main() returns Integer
+    uses clock, console, network, random
+    const listener = network.listen("127.0.0.1", port: 0) else return 1
+    const port = listener.port()
+    var codes: List<Integer> = []
+    together
+        start lying_server(listener)
+        start client(port)
+    end into codes
+    return codes[0] + codes[1]
+end
+--- run
+--- prints
+no signature: The server said that authentication succeeded without proving that it knows the password: it sent no SCRAM-SHA-256 signature. It may not be the server it claims to be.
+signature out of turn: The server sent a SCRAM-SHA-256 signature out of turn
+PLUS only: Server SASL mechanisms do not include SCRAM-SHA-256: SCRAM-SHA-256-PLUS
+cleartext: The server asked for the password in cleartext over a connection that is not encrypted, and it was not sent: whoever is in the middle could read it. Connect with TLS (`start_tls`), or have the server use scram-sha-256.
+bytes after S: PostgreSQL server sent 3 bytes in answer to SSLRequest, where it sends one: what came after the first may have been put there by someone in the middle
+prefer: started, status I
+require: PostgreSQL server refused TLS upgrade, and sslmode `require` asks for it
+bad sslmode: Unknown sslmode `always` in PostgreSQL URL: it is one of disable, allow, prefer, require, verify-ca and verify-full
+=== postgres: the results of each statement, COPY refused, and waiting for a notification with a time limit
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+import primer.network
+import primer.postgres
+
+function put_u32(change buf: Bytes, value: Integer)
+    buf.add(value.shifted_right(24).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(16).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(8).bit_and(255).to_byte() else 0)
+    buf.add(value.bit_and(255).to_byte() else 0)
+end
+
+function put_u16(change buf: Bytes, value: Integer)
+    buf.add(value.shifted_right(8).bit_and(255).to_byte() else 0)
+    buf.add(value.bit_and(255).to_byte() else 0)
+end
+
+function put_cstr(change buf: Bytes, text: Text)
+    buf.add_all(text.to_bytes())
+    buf.add(0)
+end
+
+function msg(tag: Integer, body: Bytes) returns Bytes
+    var out: Bytes = []
+    out.add(tag.to_byte() else 0)
+    put_u32(change out, value: body.length() + 4)
+    out.add_all(body)
+    return out
+end
+
+function text_msg(tag: Integer, text: Text) returns Bytes
+    var body: Bytes = []
+    put_cstr(change body, text: text)
+    return msg(tag, body: body)
+end
+
+function header(names: List<Text>) returns Bytes
+    var body: Bytes = []
+    put_u16(change body, value: names.length())
+    for name in names
+        put_cstr(change body, text: name)
+        var i = 0
+        while i < 18
+            body.add(0)
+            i = i + 1
+        end
+    end
+    return msg(84, body: body)
+end
+
+function row(values: List<Text>) returns Bytes
+    var body: Bytes = []
+    put_u16(change body, value: values.length())
+    for value in values
+        const bytes = value.to_bytes()
+        put_u32(change body, value: bytes.length())
+        body.add_all(bytes)
+    end
+    return msg(68, body: body)
+end
+
+function idle() returns Bytes
+    return msg(90, body: [73])
+end
+
+function server(listener: network.Listener) returns Integer
+    const conn = listener.accept() else return 1
+    const _startup = conn.read() else return 1
+    var ok: Bytes = []
+    put_u32(change ok, value: 0)
+    var hello = msg(82, body: ok)
+    hello.add_all(idle())
+    conn.write(hello) else return 1
+
+    // Three statements
+    const _script = conn.read() else return 1
+    var three = text_msg(67, text: "CREATE TABLE")
+    three.add_all(header(["a"]))
+    three.add_all(row(["1"]))
+    three.add_all(text_msg(67, text: "SELECT 1"))
+    three.add_all(header(["b", "c"]))
+    three.add_all(row(["2", "3"]))
+    three.add_all(text_msg(67, text: "SELECT 1"))
+    three.add_all(idle())
+    conn.write(three) else return 1
+
+    // The same, for simple_query: the last result
+    const _again = conn.read() else return 1
+    conn.write(three) else return 1
+
+    // COPY FROM STDIN: the client answers CopyFail
+    const _copy_in = conn.read() else return 1
+    var copy_in: Bytes = [0]
+    put_u16(change copy_in, value: 0)
+    conn.write(msg(71, body: copy_in)) else return 1
+    const refusal_raw = conn.read() else return 1
+    const refusal = move refusal_raw else return 1
+    var failed: Bytes = []
+    failed.add(67)
+    put_cstr(change failed, text: "57014")
+    failed.add(77)
+    const reason = refusal.slice(5, length: refusal.length() - 6).to_text() else ""
+    put_cstr(change failed, text: "COPY from stdin failed: {reason}")
+    failed.add(0)
+    var after_copy = msg(69, body: failed)
+    after_copy.add_all(idle())
+    conn.write(after_copy) else return 1
+
+    // COPY TO STDOUT: rows the client drops
+    const _copy_out = conn.read() else return 1
+    var copy_out: Bytes = [0]
+    put_u16(change copy_out, value: 0)
+    var out = msg(72, body: copy_out)
+    out.add_all(msg(100, body: "1\n".to_bytes()))
+    out.add_all(msg(100, body: "2\n".to_bytes()))
+    out.add_all(msg(99, body: []))
+    out.add_all(text_msg(67, text: "COPY 2"))
+    out.add_all(idle())
+    conn.write(out) else return 1
+
+    // After the client waited in vain: SELECT, and a notification after ReadyForQuery
+    const _select = conn.read() else return 1
+    var notification: Bytes = []
+    put_u32(change notification, value: 42)
+    put_cstr(change notification, text: "jobs")
+    put_cstr(change notification, text: "done")
+    var answer = header(["x"])
+    answer.add_all(row(["7"]))
+    answer.add_all(text_msg(67, text: "SELECT 1"))
+    answer.add_all(idle())
+    answer.add_all(msg(65, body: notification))
+    conn.write(answer) else return 1
+
+    const _term = conn.read() else return 0
+    return 0
+end
+
+function client(port: Integer) returns Integer
+    uses clock, console, network, random
+    const conn = network.connect("127.0.0.1", port: port) else return 1
+    var pg = postgres.start(conn, user: "u", password: "", database: "d") else
+        console.print("start: {error.message}")
+        return 1
+    end
+    const all = pg.simple_query_all(conn, sql: "CREATE TABLE t (a int); SELECT 1 AS a; SELECT 2 AS b, 3 AS c") else return 1
+    for result in all
+        console.print("{result.command_tag}: {result.columns} {result.rows.length()} row(s)")
+    end
+    const last = pg.simple_query(conn, sql: "the same") else return 1
+    console.print("last: {last.columns} c={last.cell(0, column: "c") else "none"}")
+    const _in = pg.simple_query(conn, sql: "COPY t FROM STDIN") else
+        console.print("copy in: {error.code} {error.message}")
+        return copy_out_then(change pg, conn: conn)
+    end
+    return 1
+end
+
+function copy_out_then(change pg: postgres.Session, conn: network.Connection) returns Integer
+    uses clock, console
+    const _out = pg.simple_query(conn, sql: "COPY t TO STDOUT") else
+        console.print("copy out: {error.message}")
+        return wait_then(change pg, conn: conn)
+    end
+    return 1
+end
+
+function wait_then(change pg: postgres.Session, conn: network.Connection) returns Integer
+    uses clock, console
+    const none = pg.wait_notification_within(conn, seconds: 0.2) else return 1
+    if const came = none
+        console.print("unexpected notification {came.channel}")
+        return 1
+    end
+    console.print("nothing within 0.2 seconds")
+    const x = pg.query(conn, sql: "SELECT 7 AS x", params: [postgres.param_decimal(7.0)]) else return 1
+    console.print("x={x.cell(0, column: "x") else "none"} status={pg.transaction_status()}")
+    const later = pg.wait_notification_within(conn, seconds: 1.0) else return 1
+    const got = (move later) else postgres.Notification(pid: 0, channel: "none", payload: "")
+    console.print("notification {got.channel}:{got.payload} from {got.pid}")
+    pg.close(conn)
+    return 0
+end
+
+function main() returns Integer
+    uses clock, console, network, random
+    const listener = network.listen("127.0.0.1", port: 0) else return 1
+    const port = listener.port()
+    var codes: List<Integer> = []
+    together
+        start server(listener)
+        start client(port)
+    end into codes
+    return codes[0] + codes[1]
+end
+--- run
+--- prints
+CREATE TABLE: [] 0 row(s)
+SELECT 1: ["a"] 1 row(s)
+SELECT 1: ["b", "c"] 1 row(s)
+last: ["b", "c"] c=3
+copy in: 57014 COPY from stdin failed: COPY FROM STDIN is not supported by primer.postgres
+copy out: COPY TO STDOUT is not supported by primer.postgres: the rows the server sent were read and dropped
+nothing within 0.2 seconds
+x=7 status=I
+notification jobs:done from 42
