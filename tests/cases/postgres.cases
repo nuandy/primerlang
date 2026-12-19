@@ -987,3 +987,69 @@ end
 --- prints
 first: Invalid PostgreSQL DataRow field length (100)
 second: PostgreSQL session is closed
+=== postgres: EOF during wait_notification_within closes the session
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+import primer.network
+import primer.postgres
+
+function put_u32(change buf: Bytes, value: Integer)
+    buf.add(value.shifted_right(24).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(16).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(8).bit_and(255).to_byte() else 0)
+    buf.add(value.bit_and(255).to_byte() else 0)
+end
+
+function msg(tag: Integer, body: Bytes) returns Bytes
+    var out: Bytes = []
+    out.add(tag.to_byte() else 0)
+    put_u32(change out, value: body.length() + 4)
+    out.add_all(body)
+    return out
+end
+
+function server(listener: network.Listener) returns Integer
+    const conn = listener.accept() else return 1
+    const _startup = conn.read() else return 1
+    var ok: Bytes = []
+    put_u32(change ok, value: 0)
+    var hello = msg(82, body: ok)
+    hello.add_all(msg(90, body: [73]))
+    conn.write(hello) else return 1
+    // Immediately close connection after startup
+    return 0
+end
+
+function client(port: Integer) returns Integer
+    uses clock, console, network, random
+    const conn = network.connect("127.0.0.1", port: port) else return 1
+    var pg = postgres.start(conn, user: "u", password: "", database: "d") else return 1
+    const _n = pg.wait_notification_within(conn, seconds: 1.0) else
+        console.print("wait: {error.message}")
+        const _q = pg.query(conn, sql: "SELECT 1", params: []) else
+            console.print("after eof: {error.message}")
+            return 0
+        end
+        return 1
+    end
+    return 1
+end
+
+function main() returns Integer
+    uses clock, console, network, random
+    const listener = network.listen("127.0.0.1", port: 0) else return 1
+    const port = listener.port()
+    var codes: List<Integer> = []
+    together
+        start server(listener)
+        start client(port)
+    end into codes
+    return codes[0] + codes[1]
+end
+--- run
+--- prints
+wait: PostgreSQL server closed the connection unexpectedly
+after eof: PostgreSQL session is closed

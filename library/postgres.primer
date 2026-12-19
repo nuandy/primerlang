@@ -730,11 +730,13 @@ end
 function transport_write(change session: Session, connection: network.Connection, data: Bytes) fails PgError
     if session.use_tls
         session.secure.write(data, over: connection) else
+            session.closed = true
             fail PgError(message: "TLS write failed: {error.message}", code: "", detail: "")
         end
         return
     end
     connection.write(data) else
+        session.closed = true
         fail PgError(message: "Network write failed: {error.message}", code: "", detail: "")
     end
 end
@@ -742,27 +744,33 @@ end
 function transport_read_more(change session: Session, connection: network.Connection) returns Boolean fails PgError
     if session.use_tls
         const chunk = session.secure.read(connection) else
+            session.closed = true
             fail PgError(message: "TLS read failed: {error.message}", code: "", detail: "")
         end
         if const bytes = chunk
             if bytes.is_empty()
+                session.closed = true
                 return false
             end
             session.incoming.add_all(bytes)
             return true
         end
+        session.closed = true
         return false
     end
     const chunk = connection.read() else
+        session.closed = true
         fail PgError(message: "Network read failed: {error.message}", code: "", detail: "")
     end
     if const bytes = chunk
         if bytes.is_empty()
+            session.closed = true
             return false
         end
         session.incoming.add_all(bytes)
         return true
     end
+    session.closed = true
     return false
 end
 
@@ -1439,12 +1447,13 @@ public function wait_notification_within(change self: Session, connection: netwo
         if left <= 0.0
             return nothing
         end
-        var came: List<Bytes> = []
-        together within left
-            start read_raw(connection)
-        end into came else fail PgError(message: "Network read failed: {error.message}", code: "", detail: "") timeout return nothing
-        const raw = came.take_at(0)
+        const maybe_raw = read_raw_within(connection, seconds: left) else
+            self.closed = true
+            fail PgError(message: "Network read failed: {error.message}", code: "", detail: "")
+        end
+        const raw = (move maybe_raw) else return nothing
         if raw.is_empty()
+            self.closed = true
             fail PgError(message: "PostgreSQL server closed the connection unexpectedly", code: "", detail: "")
         end
         if self.use_tls
@@ -1454,6 +1463,16 @@ public function wait_notification_within(change self: Session, connection: netwo
         end
     end
     return nothing
+end
+
+// What the connection gives next within `seconds`, or `nothing` on timeout; empty Bytes on EOF.
+function read_raw_within(connection: network.Connection, seconds: Float) returns Bytes? fails NetError
+    uses clock
+    var came: List<Bytes> = []
+    together within seconds
+        start read_raw(connection)
+    end into came else fail error timeout return nothing
+    return came.take_at(0)
 end
 
 // What the connection gives next, as it came: empty once the other side has closed it.
