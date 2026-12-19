@@ -70,6 +70,11 @@ public variant Step
     wait                                                                   // until an interrupt comes
     instruction_barrier                                                    // what changed the processor's state is seen by the instructions after it
     forget_translations                                                    // the processor forgets the translations of addresses it kept
+    hardware_op(name: Text)                                                // cache/TLB/barrier/event op with no operand
+    hardware_address_op(name: Text, address: Integer)                      // cache/TLB op with one operand
+    hardware_pair_op(name: Text, first: Integer, second: Integer)          // hardware op with two operands (e.g. VA + ASID)
+    firmware_call(into: Integer, kind: Text, arguments: List<Integer>)     // ARM64 HVC or SMC firmware/hypervisor call (x0..x3 -> x0)
+    enter_user(frame: Integer, stack: Integer)                             // load a 528-byte exception frame, set SP_EL1 to `stack`, and eret
     // An atomic operation, sequentially consistent, on the `bits` (32 or 64) at `address`: "load", "store",
     // "exchange", "swap_if" (from `value` to `other`), "add", "subtract", "set_bits", "clear_bits" (`value`
     // is then the bits that are kept). `into` gets
@@ -247,6 +252,8 @@ function is_small(routine: Function) returns Boolean
                 return false
             case system_call(into, number, arguments)
                 return false
+            case firmware_call(into, kind, arguments)
+                return false
             case room(into, number)
                 return false
             else
@@ -397,6 +404,18 @@ function renumbered(one: Step, base: Integer, labels: Integer) returns Step
             return Step.system_read(into: moved_to(into, base: base), register: register.copy())
         case system_write(register, value)
             return Step.system_write(register: register.copy(), value: moved_to(value, base: base))
+        case hardware_address_op(name, address)
+            return Step.hardware_address_op(name: name.copy(), address: moved_to(address, base: base))
+        case hardware_pair_op(name, first, second)
+            return Step.hardware_pair_op(name: name.copy(), first: moved_to(first, base: base), second: moved_to(second, base: base))
+        case firmware_call(into, kind, arguments)
+            var given: List<Integer> = []
+            for argument in arguments
+                given.add(moved_to(argument, base: base))
+            end
+            return Step.firmware_call(into: moved_to(into, base: base), kind: kind.copy(), arguments: move given)
+        case enter_user(frame, stack)
+            return Step.enter_user(frame: moved_to(frame, base: base), stack: moved_to(stack, base: base))
         case atomic(into, operation, address, value, other, bits, signed, kind, line)
             return Step.atomic(into: moved_to(into, base: base), operation: operation.copy(), address: moved_to(address, base: base), value: moved_to(value, base: base), other: moved_to(other, base: base), bits: bits, signed: signed, kind: kind, line: line)
         else
@@ -452,6 +471,8 @@ public function made_by(one: Step) returns Integer
             return into
         case system_call(into, number, arguments)
             return into
+        case firmware_call(into, kind, arguments)
+            return into
         else
             return -1
     end
@@ -488,6 +509,14 @@ function read_by(one: Step) returns List<Integer>
             return made
         case system_write(register, value)
             return [value]
+        case hardware_address_op(name, address)
+            return [address]
+        case hardware_pair_op(name, first, second)
+            return [first, second]
+        case firmware_call(into, kind, arguments)
+            return arguments.copy()
+        case enter_user(frame, stack)
+            return [frame, stack]
         case atomic(into, operation, address, value, other, bits, signed, kind, line)
             return [address, value, other]
         case system_call(into, number, arguments)
@@ -1598,6 +1627,18 @@ function seen_through(one: Step, same: List<Integer>) returns Step
             return Step.give(value: source_of(value, same: same))
         case system_write(register, value)
             return Step.system_write(register: register.copy(), value: source_of(value, same: same))
+        case hardware_address_op(name, address)
+            return Step.hardware_address_op(name: name.copy(), address: source_of(address, same: same))
+        case hardware_pair_op(name, first, second)
+            return Step.hardware_pair_op(name: name.copy(), first: source_of(first, same: same), second: source_of(second, same: same))
+        case firmware_call(into, kind, arguments)
+            var given: List<Integer> = []
+            for argument in arguments
+                given.add(source_of(argument, same: same))
+            end
+            return Step.firmware_call(into: into, kind: kind.copy(), arguments: move given)
+        case enter_user(frame, stack)
+            return Step.enter_user(frame: source_of(frame, same: same), stack: source_of(stack, same: same))
         else
             return one.copy()
     end
@@ -1908,6 +1949,16 @@ public function function_text(routine: Function) returns Text
                 lines.add("instruction_barrier")
             case forget_translations
                 lines.add("forget_translations")
+            case hardware_op(name)
+                lines.add("hardware_op {name}")
+            case hardware_address_op(name, address)
+                lines.add("hardware_address_op {name} {address}")
+            case hardware_pair_op(name, first, second)
+                lines.add("hardware_pair_op {name} {first} {second}")
+            case firmware_call(into, kind, arguments)
+                lines.add("firmware_call {into} {kind} {values_text(arguments)}")
+            case enter_user(frame, stack)
+                lines.add("enter_user {frame} {stack}")
             case atomic(into, operation, address, value, other, bits, signed, kind, line)
                 lines.add("atomic {into} {operation} {address} {value} {other} {bits} {flag(signed)} {kind} {line}")
             case system_call(into, number, arguments)
@@ -2020,6 +2071,16 @@ function step_from(parts: List<Text>) returns Step?
         return Step.instruction_barrier
     else if kind == "forget_translations"
         return Step.forget_translations
+    else if kind == "hardware_op" and parts.length() == 2
+        return Step.hardware_op(name: parts[1].copy())
+    else if kind == "hardware_address_op" and parts.length() == 3
+        return Step.hardware_address_op(name: parts[1].copy(), address: b)
+    else if kind == "hardware_pair_op" and parts.length() == 4
+        return Step.hardware_pair_op(name: parts[1].copy(), first: b, second: c)
+    else if kind == "firmware_call" and parts.length() == 4
+        return Step.firmware_call(into: a, kind: parts[2].copy(), arguments: values_from(parts[3]))
+    else if kind == "enter_user" and parts.length() == 3
+        return Step.enter_user(frame: a, stack: b)
     else if kind == "atomic" and parts.length() == 10
         return Step.atomic(into: a, operation: parts[2].copy(), address: c, value: number_at(parts, place: 4), other: number_at(parts, place: 5), bits: number_at(parts, place: 6), signed: parts[7] == "1", kind: number_at(parts, place: 8), line: number_at(parts, place: 9))
     else if kind == "system_call" and parts.length() == 4

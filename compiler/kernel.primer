@@ -14,6 +14,11 @@
 //                                                           an exception: the entry of the table it went
 //                                                           to, and ESR_EL1, FAR_EL1 and ELR_EL1
 //     function interrupted(frame: Integer) returns Integer  an interrupt: the frame to go on with
+//     function trapped(frame: Integer, entry: Integer, syndrome: Integer, address: Integer) returns Integer
+//                                                           a synchronous trap from EL0 (syscall or fault):
+//                                                           the frame to go on with
+//     function core_started(context: Integer)               where a secondary CPU core begins via PSCI
+//     function exited(status: Integer)                      where a `--target user-arm64` program exits
 //     function task_group() returns Integer                 a number for the tasks of a `together` block
 //     function task_start(group: Integer, code: Integer, first: Integer, second: Integer, third: Integer)
 //                                                           `start f(first, second, third)` in that block
@@ -27,10 +32,11 @@
 // and one with `together` needs the four of tasks: the build says so where they are needed. Without the
 // others, the machine waits where they would be called.
 //
-// The frame of an interrupt is 528 bytes on the stack of the code it came in: x0 to x30 at 0 to 240, by
-// eight bytes, ELR_EL1 at 248, SPSR_EL1 at 256, and d0 to d31 from 272. `interrupted` may give back another frame of this
-// layout, and the code it belongs to goes on: that is how a kernel goes from one task to another.
-// `task_frame` makes the first frame of a task.
+// The frame of an interrupt or EL0 trap is 528 bytes on the stack of the code it came in: x0 to x30 at 0
+// to 240, by eight bytes, ELR_EL1 at 248, SPSR_EL1 at 256, SP_EL0 at 264, and d0 to d31 from 272.
+// `interrupted` and `trapped` may give back another frame of this layout, and the code it belongs to goes
+// on: that is how a kernel goes from one task or user process to another. `task_frame` makes the first
+// frame of a kernel task, and `user_frame` makes the first frame of an EL0 user process.
 module kernel
 
 import primer.hardware
@@ -68,6 +74,20 @@ public function interrupted(frame: Integer) returns Integer
     uses hardware
     halt()
     return frame
+end
+
+public function trapped(frame: Integer, entry: Integer, syndrome: Integer, address: Integer) returns Integer
+    uses hardware
+    halt()
+    return frame
+end
+
+public function core_started(context: Integer)
+    uses hardware
+    halt()
+end
+
+public function exited(status: Integer)
 end
 
 public function task_group() returns Integer
@@ -309,6 +329,27 @@ public function task_frame(stack: Integer, size: Integer, code: Integer, first: 
     hardware.write_word(frame + 240, value: memory.as_integer(memory.address_of(task_ended)))  // x30
     hardware.write_word(frame + 248, value: code)                                              // where it goes on
     hardware.write_word(frame + 256, value: 5)                                                 // as the kernel runs, with interrupts on
+    return frame
+end
+
+// The first frame of an EL0 user process, at the top of its kernel stack (`stack` is where the kernel
+// stack's memory begins, `size` how many bytes it has): it begins at `code` in EL0 with `user_stack` as
+// SP_EL0, interrupts on, and up to three arguments in x0 to x2. Its address comes back, for `interrupted`,
+// `trapped`, or `hardware.enter_user`.
+public function user_frame(stack: Integer, size: Integer, code: Integer, user_stack: Integer, first: Integer, second: Integer, third: Integer) returns Integer
+    uses hardware
+    const frame = stack + size - 528
+    var at = 0
+    while at < 528
+        hardware.write_word(frame + at, value: 0)
+        at = at + 8
+    end
+    hardware.write_word(frame, value: first)
+    hardware.write_word(frame + 8, value: second)
+    hardware.write_word(frame + 16, value: third)
+    hardware.write_word(frame + 248, value: code)        // ELR_EL1: where user code starts
+    hardware.write_word(frame + 256, value: 0)           // SPSR_EL1: EL0t, with interrupts on
+    hardware.write_word(frame + 264, value: user_stack)  // SP_EL0: user stack pointer
     return frame
 end
 

@@ -960,6 +960,14 @@ function step_reads(one: ir.Step) returns List<Integer>
             return [address, value]
         case system_write(register, value)
             return [value]
+        case hardware_address_op(name, address)
+            return [address]
+        case hardware_pair_op(name, first, second)
+            return [first, second]
+        case firmware_call(into, kind, arguments)
+            return arguments.copy()
+        case enter_user(frame, stack)
+            return [frame, stack]
         case system_call(into, call_number, arguments)
             var made = arguments.copy()
             made.add(call_number)
@@ -984,6 +992,8 @@ function clobbers(one: ir.Step, endless: List<Text>) returns Boolean
         case call_value(into, target, arguments)
             return true
         case system_call(into, call_number, arguments)
+            return true
+        case firmware_call(into, kind, arguments)
             return true
         case atomic(into, kind_of, address, value, other, bits, signed, kind, line)
             return true
@@ -1094,6 +1104,12 @@ function homes_of(routine: ir.Function, endless: List<Text>) returns Homes
                     end
                 end
             case system_call(into, call_number, arguments)
+                for value in step_reads(one)
+                    if value >= 0 and value < count
+                        blocked[value] = true
+                    end
+                end
+            case firmware_call(into, kind, arguments)
                 for value in step_reads(one)
                     if value >= 0 and value < count
                         blocked[value] = true
