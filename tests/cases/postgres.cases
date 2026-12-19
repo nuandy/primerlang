@@ -706,3 +706,194 @@ copy out: COPY TO STDOUT is not supported by primer.postgres: the rows the serve
 nothing within 0.2 seconds
 x=7 status=I
 notification jobs:done from 42
+=== postgres: ReadyForQuery without auth, malformed frames, FATAL disconnect, NUL rejection, and SCRAM m= extension
+--- file main.primer
+module main
+
+import primer.console
+import primer.network
+import primer.postgres
+
+function put_u32(change buf: Bytes, value: Integer)
+    buf.add(value.shifted_right(24).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(16).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(8).bit_and(255).to_byte() else 0)
+    buf.add(value.bit_and(255).to_byte() else 0)
+end
+
+function put_u16(change buf: Bytes, value: Integer)
+    buf.add(value.shifted_right(8).bit_and(255).to_byte() else 0)
+    buf.add(value.bit_and(255).to_byte() else 0)
+end
+
+function put_cstr(change buf: Bytes, text: Text)
+    buf.add_all(text.to_bytes())
+    buf.add(0)
+end
+
+function msg(tag: Integer, body: Bytes) returns Bytes
+    var out: Bytes = []
+    out.add(tag.to_byte() else 0)
+    put_u32(change out, value: body.length() + 4)
+    out.add_all(body)
+    return out
+end
+
+function auth(kind: Integer, extra: Bytes) returns Bytes
+    var body: Bytes = []
+    put_u32(change body, value: kind)
+    body.add_all(extra)
+    return msg(82, body: body)
+end
+
+function mechanisms(name: Text) returns Bytes
+    var out = name.to_bytes()
+    out.add(0)
+    out.add(0)
+    return out
+end
+
+function edge_server(listener: network.Listener) returns Integer
+    // 1. SCRAM begun, then ReadyForQuery directly (no SASLFinal, no AuthenticationOk)
+    const a = listener.accept() else return 1
+    const _a_startup = a.read() else return 1
+    a.write(auth(10, extra: mechanisms("SCRAM-SHA-256"))) else return 1
+    const first_raw = a.read() else return 1
+    const first = move first_raw else return 1
+    const client_first = first.slice(23, length: first.length() - 23).to_text() else ""
+    const nonce = client_first.slice(8, length: client_first.length() - 8)
+    a.write(auth(11, extra: "r={nonce}EVIL,s=MDEyMzQ1Njc4OWFiY2RlZg==,i=4".to_bytes())) else return 1
+    const _a_final = a.read() else return 1
+    a.write(msg(90, body: [73])) else return 1
+
+    // 2. ReadyForQuery immediately with no AuthenticationOk at all
+    const b = listener.accept() else return 1
+    const _b_startup = b.read() else return 1
+    b.write(msg(90, body: [73])) else return 1
+
+    // 3. Malformed short 'R' authentication frame (0-byte body)
+    const c = listener.accept() else return 1
+    const _c_startup = c.read() else return 1
+    c.write(msg(82, body: [])) else return 1
+
+    // 4. SCRAM server-first with mandatory extension m=ext
+    const d = listener.accept() else return 1
+    const _d_startup = d.read() else return 1
+    d.write(auth(10, extra: mechanisms("SCRAM-SHA-256"))) else return 1
+    const _d_first = d.read() else return 1
+    d.write(auth(11, extra: "m=ext,r=abcSRV,s=MDEyMzQ1Njc4OWFiY2RlZg==,i=4".to_bytes())) else return 1
+
+    // 5. Truncated DataRow field length (claims 99 bytes, only 2 present)
+    const e = listener.accept() else return 1
+    const _e_startup = e.read() else return 1
+    var ok_e = auth(0, extra: [])
+    ok_e.add_all(msg(90, body: [73]))
+    e.write(ok_e) else return 1
+    const _e_q = e.read() else return 1
+    var bad_row: Bytes = []
+    put_u16(change bad_row, value: 1)
+    put_u32(change bad_row, value: 99)
+    bad_row.add_all("hi".to_bytes())
+    e.write(msg(68, body: bad_row)) else return 1
+
+    // 6. FATAL ErrorResponse followed by immediate EOF (no ReadyForQuery)
+    const f = listener.accept() else return 1
+    const _f_startup = f.read() else return 1
+    var ok_f = auth(0, extra: [])
+    ok_f.add_all(msg(90, body: [73]))
+    f.write(ok_f) else return 1
+    const _f_q = f.read() else return 1
+    var fatal_body: Bytes = []
+    fatal_body.add(83)
+    put_cstr(change fatal_body, text: "FATAL")
+    fatal_body.add(67)
+    put_cstr(change fatal_body, text: "57P01")
+    fatal_body.add(77)
+    put_cstr(change fatal_body, text: "terminating connection due to administrator command")
+    fatal_body.add(0)
+    f.write(msg(69, body: fatal_body)) else return 1
+    return 0
+end
+
+function try_plain(port: Integer, label: Text)
+    uses console, network, random
+    const conn = network.connect("127.0.0.1", port: port) else return
+    var pg = postgres.start(conn, user: "app", password: "pw", database: "app") else
+        console.print("{label}: {error.message}")
+        return
+    end
+    console.print("{label}: ACCEPTED")
+    pg.close(conn)
+end
+
+function try_bad_row(port: Integer)
+    uses console, network, random
+    const conn = network.connect("127.0.0.1", port: port) else return
+    var pg = postgres.start(conn, user: "app", password: "", database: "app") else return
+    const _r = pg.simple_query(conn, sql: "SELECT 1") else
+        console.print("bad row: {error.message}")
+        return
+    end
+    console.print("bad row: ACCEPTED")
+end
+
+function try_fatal_eof(port: Integer)
+    uses console, network, random
+    const conn = network.connect("127.0.0.1", port: port) else return
+    var pg = postgres.start(conn, user: "app", password: "", database: "app") else return
+    const _r = pg.simple_query(conn, sql: "SELECT 1") else
+        console.print("fatal: {error.code} {error.message}")
+        const _n = pg.wait_notification(conn) else
+            console.print("after fatal wait: {error.message}")
+            return
+        end
+        return
+    end
+    console.print("fatal: ACCEPTED")
+end
+
+function try_nul(port: Integer)
+    uses console, network, random
+    const conn = network.connect("127.0.0.1", port: port) else return
+    const nul_bytes: Bytes = [97, 0, 98]
+    const bad_user = nul_bytes.to_text() else ""
+    var _pg = postgres.start(conn, user: bad_user, password: "", database: "app") else
+        console.print("nul user: {error.message}")
+        return
+    end
+    console.print("nul user: ACCEPTED")
+end
+
+function client(port: Integer) returns Integer
+    uses console, network, random
+    try_plain(port, label: "scram ready bypass")
+    try_plain(port, label: "no auth ok")
+    try_plain(port, label: "short auth frame")
+    try_plain(port, label: "scram m ext")
+    try_bad_row(port)
+    try_fatal_eof(port)
+    try_nul(port)
+    return 0
+end
+
+function main() returns Integer
+    uses console, network, random
+    const listener = network.listen("127.0.0.1", port: 0) else return 1
+    const port = listener.port()
+    var codes: List<Integer> = []
+    together
+        start edge_server(listener)
+        start client(port)
+    end into codes
+    return codes[0] + codes[1]
+end
+--- run
+--- prints
+scram ready bypass: The server sent ReadyForQuery without proving that it knows the password: it sent no SCRAM-SHA-256 signature. It may not be the server it claims to be.
+no auth ok: The server sent ReadyForQuery without completing authentication
+short auth frame: Malformed PostgreSQL authentication message
+scram m ext: Unsupported mandatory SCRAM-SHA-256 extension: m=ext
+bad row: Invalid PostgreSQL DataRow field length (99)
+fatal: 57P01 terminating connection due to administrator command
+after fatal wait: PostgreSQL session is closed
+nul user: PostgreSQL user and database names cannot contain NUL bytes

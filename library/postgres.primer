@@ -91,6 +91,8 @@ public function parse_url(address: Text) returns Config fails PgError
     example (parse_url("postgres://u@[::1]:6543/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).host == "::1"
     example (parse_url("postgres://u@[::1]:6543/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).port == 6543
     example (parse_url("postgres://u:p@ss@host/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).host == "host"
+    example (parse_url("postgres://u:p@:5433/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).host == "127.0.0.1"
+    example (parse_url("postgres://u:p@:5433/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).port == 5433
     example (parse_url("postgres://host/db?sslmode=requir") else Config(host: "failed", port: 0, user: "", password: "", database: "", sslmode: "")).host == "failed"
 
     var rest = address.trim()
@@ -144,6 +146,9 @@ public function parse_url(address: Text) returns Config fails PgError
         const bracket = host_port.index_of("]") else
             fail PgError(message: "PostgreSQL URL has `[` without `]` around its host", code: "", detail: "")
         end
+        if bracket <= 1
+            fail PgError(message: "PostgreSQL URL has an empty host inside `[]`", code: "", detail: "")
+        end
         host = host_port.slice(1, length: bracket - 1)
         const after = host_port.slice(bracket + 1, length: host_port.length() - bracket - 1)
         if after.starts_with(":")
@@ -152,7 +157,9 @@ public function parse_url(address: Text) returns Config fails PgError
             fail PgError(message: "PostgreSQL URL has `{after}` after its host, where only `:` and a port may be", code: "", detail: "")
         end
     else if const colon = host_port.index_of(":")
-        host = host_port.slice(0, length: colon)
+        if colon > 0
+            host = host_port.slice(0, length: colon)
+        end
         port_text = host_port.slice(colon + 1, length: host_port.length() - colon - 1)
     else if not host_port.is_empty()
         host = host_port.copy()
@@ -255,6 +262,15 @@ function put_cstring(change buf: Bytes, text: Text)
     buf.add(0)
 end
 
+function contains_nul(text: Text) returns Boolean
+    for byte in text.to_bytes()
+        if byte.to_integer() == 0
+            return true
+        end
+    end
+    return false
+end
+
 function read_u16(data: Bytes, at: Integer) returns Integer
     return data[at].to_integer().shifted_left(8).bit_or(data[at + 1].to_integer())
 end
@@ -355,7 +371,9 @@ function scram_finish(password: Text, client_nonce: Text, client_first_bare: Tex
     var salt_b64 = ""
     var iterations = 0
     for part in server_first.split(",")
-        if part.starts_with("r=")
+        if part.starts_with("m=")
+            fail PgError(message: "Unsupported mandatory SCRAM-SHA-256 extension: {part}", code: "", detail: "")
+        else if part.starts_with("r=")
             server_nonce = part.slice(2, length: part.length() - 2)
         else if part.starts_with("s=")
             salt_b64 = part.slice(2, length: part.length() - 2)
@@ -857,7 +875,10 @@ function mechanism_list(names: List<Text>) returns Bytes
     return out
 end
 
-function build_startup(user: Text, database: Text) returns Bytes
+function build_startup(user: Text, database: Text) returns Bytes fails PgError
+    if contains_nul(user) or contains_nul(database)
+        fail PgError(message: "PostgreSQL user and database names cannot contain NUL bytes", code: "", detail: "")
+    end
     var body: Bytes = []
     put_i32(change body, value: 196608)  // Protocol 3.0 (0x00030000)
     put_cstring(change body, text: "user")
@@ -875,32 +896,43 @@ end
 
 function complete_startup(change session: Session, connection: network.Connection, user: Text, password: Text, database: Text) fails PgError
     uses random
-    const startup = build_startup(user, database: database)
+    const startup = try build_startup(user, database: database)
     try transport_write(change session, connection: connection, data: startup)
 
     var scram_nonce = ""
     var scram_first_bare = ""
     var scram_expected_sig: Bytes = []
     var scram = ""  // where SCRAM-SHA-256 is: "", "started", "continued" or "verified"
+    var auth_ok = false
 
     while true
         const frame = try read_frame(change session, connection: connection)
         if frame.tag == 82  // 'R' Authentication
+            if frame.body.length() < 4
+                fail PgError(message: "Malformed PostgreSQL authentication message", code: "", detail: "")
+            end
             const kind = read_i32(frame.body, at: 0)
             if kind == 0  // AuthenticationOk
                 if scram == "started" or scram == "continued"
                     fail PgError(message: "The server said that authentication succeeded without proving that it knows the password: it sent no SCRAM-SHA-256 signature. It may not be the server it claims to be.", code: "", detail: "")
                 end
+                auth_ok = true
                 continue
             else if kind == 3  // AuthenticationCleartextPassword
+                if auth_ok or not scram.is_empty()
+                    fail PgError(message: "The server asked for a cleartext password out of turn", code: "", detail: "")
+                end
                 if not session.use_tls
                     fail PgError(message: "The server asked for the password in cleartext over a connection that is not encrypted, and it was not sent: whoever is in the middle could read it. Connect with TLS (`start_tls`), or have the server use scram-sha-256.", code: "", detail: "")
+                end
+                if contains_nul(password)
+                    fail PgError(message: "PostgreSQL cleartext password cannot contain NUL bytes", code: "", detail: "")
                 end
                 var pw_body: Bytes = []
                 put_cstring(change pw_body, text: password)
                 try transport_write(change session, connection: connection, data: frame_message(112, body: pw_body))
             else if kind == 10  // AuthenticationSASL
-                if not scram.is_empty()
+                if auth_ok or not scram.is_empty()
                     fail PgError(message: "The server started SASL authentication a second time", code: "", detail: "")
                 end
                 const mechanisms = sasl_mechanisms(frame.body.slice(4, length: frame.body.length() - 4))
@@ -933,7 +965,9 @@ function complete_startup(change session: Session, connection: network.Connectio
                 const server_final = frame.body.slice(4, length: frame.body.length() - 4).to_text() else ""
                 var v_b64 = ""
                 for part in server_final.split(",")
-                    if part.starts_with("v=")
+                    if part.starts_with("e=")
+                        fail PgError(message: "SCRAM-SHA-256 authentication failed: {part.slice(2, length: part.length() - 2)}", code: "", detail: "")
+                    else if part.starts_with("v=")
                         v_b64 = part.slice(2, length: part.length() - 2)
                     end
                 end
@@ -963,6 +997,12 @@ function complete_startup(change session: Session, connection: network.Connectio
         else if frame.tag == 69  // 'E' ErrorResponse
             fail parse_error_body(frame.body)
         else if frame.tag == 90  // 'Z' ReadyForQuery
+            if scram == "started" or scram == "continued"
+                fail PgError(message: "The server sent ReadyForQuery without proving that it knows the password: it sent no SCRAM-SHA-256 signature. It may not be the server it claims to be.", code: "", detail: "")
+            end
+            if not auth_ok
+                fail PgError(message: "The server sent ReadyForQuery without completing authentication", code: "", detail: "")
+            end
             if not frame.body.is_empty()
                 session.tx_status = frame.body.slice(0, length: 1).to_text() else "I"
             end
@@ -1082,16 +1122,22 @@ end
 
 // ----- query execution -----
 
-function parse_row_description(body: Bytes) returns List<Text>
-    var cols: List<Text> = []
+function parse_row_description(body: Bytes) returns List<Text> fails PgError
     if body.length() < 2
-        return cols
+        fail PgError(message: "Malformed PostgreSQL RowDescription message", code: "", detail: "")
     end
+    var cols: List<Text> = []
     const count = read_u16(body, at: 0)
     var pos = 2
     var i = 0
-    while i < count and pos < body.length()
+    while i < count
+        if pos >= body.length()
+            fail PgError(message: "Truncated PostgreSQL RowDescription message", code: "", detail: "")
+        end
         const name = read_cstring(body, at: pos)
+        if name.next + 18 > body.length()
+            fail PgError(message: "Truncated PostgreSQL RowDescription column metadata", code: "", detail: "")
+        end
         cols.add(move name.value)
         pos = name.next + 18  // table_oid(4) + attr(2) + type_oid(4) + size(2) + mod(4) + format(2)
         i = i + 1
@@ -1099,19 +1145,24 @@ function parse_row_description(body: Bytes) returns List<Text>
     return cols
 end
 
-function parse_data_row(body: Bytes) returns List<Text?>
-    var row: List<Text?> = []
+function parse_data_row(body: Bytes) returns List<Text?> fails PgError
     if body.length() < 2
-        return row
+        fail PgError(message: "Malformed PostgreSQL DataRow message", code: "", detail: "")
     end
+    var row: List<Text?> = []
     const count = read_u16(body, at: 0)
     var pos = 2
     var i = 0
-    while i < count and pos + 4 <= body.length()
+    while i < count
+        if pos + 4 > body.length()
+            fail PgError(message: "Truncated PostgreSQL DataRow field length", code: "", detail: "")
+        end
         const flen = read_i32(body, at: pos)
         pos = pos + 4
-        if flen < 0
+        if flen == -1
             row.add(nothing)
+        else if flen < -1 or pos + flen > body.length()
+            fail PgError(message: "Invalid PostgreSQL DataRow field length ({flen})", code: "", detail: "")
         else
             const slice = body.slice(pos, length: flen)
             const val = slice.to_text() else ""
@@ -1134,12 +1185,18 @@ function drain_results(change session: Session, connection: network.Connection) 
     var copied_out = false
 
     while true
-        const frame = try read_frame(change session, connection: connection)
+        const frame = read_frame(change session, connection: connection) else
+            if failed
+                session.closed = true
+                fail err
+            end
+            fail error
+        end
         if frame.tag == 84  // 'T' RowDescription
-            columns = parse_row_description(frame.body)
+            columns = try parse_row_description(frame.body)
             rows = []
         else if frame.tag == 68  // 'D' DataRow
-            rows.add(parse_data_row(frame.body))
+            rows.add(try parse_data_row(frame.body))
         else if frame.tag == 67  // 'C' CommandComplete
             const command_tag = read_cstring(frame.body, at: 0).value
             const affected = parse_affected_rows(command_tag)
@@ -1195,6 +1252,12 @@ end
 public function query(change self: Session, connection: network.Connection, sql: Text, params: List<Text?>) returns QueryResult fails PgError
     if self.closed
         fail PgError(message: "PostgreSQL session is closed", code: "", detail: "")
+    end
+    if contains_nul(sql)
+        fail PgError(message: "PostgreSQL SQL query cannot contain NUL bytes", code: "", detail: "")
+    end
+    if params.length() > 65535
+        fail PgError(message: "PostgreSQL supports at most 65535 query parameters (got {params.length()})", code: "", detail: "")
     end
 
     // 1. Parse ('P')
@@ -1261,6 +1324,9 @@ public function simple_query_all(change self: Session, connection: network.Conne
     if self.closed
         fail PgError(message: "PostgreSQL session is closed", code: "", detail: "")
     end
+    if contains_nul(sql)
+        fail PgError(message: "PostgreSQL SQL query cannot contain NUL bytes", code: "", detail: "")
+    end
     var body: Bytes = []
     put_cstring(change body, text: sql)
     try transport_write(change self, connection: connection, data: frame_message(81, body: body))
@@ -1281,6 +1347,9 @@ end
 
 // Subscribes to a PostgreSQL LISTEN channel.
 public function listen(change self: Session, connection: network.Connection, channel: Text) fails PgError
+    if contains_nul(channel)
+        fail PgError(message: "PostgreSQL LISTEN channel cannot contain NUL bytes", code: "", detail: "")
+    end
     const safe = channel.replace('"', with: '""')
     const _ = try self.simple_query(connection, sql: 'LISTEN "{safe}"')
 end
@@ -1294,6 +1363,9 @@ end
 
 // Waits for the next asynchronous NotificationResponse ('A') from PostgreSQL.
 public function wait_notification(change self: Session, connection: network.Connection) returns Notification fails PgError
+    if self.closed
+        fail PgError(message: "PostgreSQL session is closed", code: "", detail: "")
+    end
     if not self.notifications.is_empty()
         const first = self.notifications[0].copy()
         self.notifications = self.notifications.slice(1, length: self.notifications.length() - 1)
@@ -1303,6 +1375,10 @@ public function wait_notification(change self: Session, connection: network.Conn
         const frame = try read_frame(change self, connection: connection)
         if frame.tag == 65  // 'A' NotificationResponse
             return parse_notification_body(frame.body)
+        else if frame.tag == 83  // 'S' ParameterStatus
+            const k = read_cstring(frame.body, at: 0)
+            const v = read_cstring(frame.body, at: k.next)
+            self.server_params.set(k.value.copy(), value: v.value.copy())
         else if frame.tag == 69  // 'E' ErrorResponse
             fail parse_error_body(frame.body)
         end
@@ -1315,6 +1391,9 @@ end
 // is read in full, and the wait can last until something comes after it.
 public function wait_notification_within(change self: Session, connection: network.Connection, seconds: Float) returns Notification? fails PgError
     uses clock
+    if self.closed
+        fail PgError(message: "PostgreSQL session is closed", code: "", detail: "")
+    end
     const ends = clock.monotonic() + seconds
     while true
         if not self.notifications.is_empty()
@@ -1326,6 +1405,10 @@ public function wait_notification_within(change self: Session, connection: netwo
         if const frame = next
             if frame.tag == 65  // 'A' NotificationResponse
                 return parse_notification_body(frame.body)
+            else if frame.tag == 83  // 'S' ParameterStatus
+                const k = read_cstring(frame.body, at: 0)
+                const v = read_cstring(frame.body, at: k.next)
+                self.server_params.set(k.value.copy(), value: v.value.copy())
             else if frame.tag == 69  // 'E' ErrorResponse
                 fail parse_error_body(frame.body)
             end

@@ -260,6 +260,8 @@ Examples:
 (parse_url("postgres://u@[::1]:6543/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).host == "::1"
 (parse_url("postgres://u@[::1]:6543/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).port == 6543
 (parse_url("postgres://u:p@ss@host/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).host == "host"
+(parse_url("postgres://u:p@:5433/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).host == "127.0.0.1"
+(parse_url("postgres://u:p@:5433/db") else Config(host: "", port: 0, user: "", password: "", database: "", sslmode: "")).port == 5433
 (parse_url("postgres://host/db?sslmode=requir") else Config(host: "failed", port: 0, user: "", password: "", database: "", sslmode: "")).host == "failed"
 ```
 
