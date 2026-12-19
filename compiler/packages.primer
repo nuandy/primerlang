@@ -61,6 +61,8 @@ public record Locked
     key: Text               // the fingerprint of the key its author signs with, in base 16
     needs: Map<Text, Text>  // what this version needs, as its own primer.toml says: a package -> the lowest version
     says_needs: Boolean     // false for a file written before `needs` was kept: then the archive is asked
+    files: List<Text>       // each file put in `packages/NAME`, and its hash: "palette.primer 3a4f..." (see `file_hashes`).
+    // Empty for a file written before they were kept
 end
 
 // Where packages come from.
@@ -469,8 +471,9 @@ end
 
 // What `primer.lock` says: a package -> what was chosen.
 public function read_lock(text: Text, file: Text) returns Map<Text, Locked> fails PackageError
-    example (read_lock(write_lock([Locked(name: "colors", version: "1.2.0", sha256: "ab", can_use: ["files under \"cache/\"", "console"], key: "cd", needs: ["shades": "1.0.2"], says_needs: true)]), file: "f") else [:]) == ["colors": Locked(name: "colors", version: "1.2.0", sha256: "ab", can_use: ["files under \"cache/\"", "console"], key: "cd", needs: ["shades": "1.0.2"], says_needs: true)]
-    example (read_lock("", file: "f") else ["failed": Locked(name: "", version: "", sha256: "", can_use: [], key: "", needs: [:], says_needs: false)]) == [:]
+    example (read_lock(write_lock([Locked(name: "colors", version: "1.2.0", sha256: "ab", can_use: ["files under \"cache/\"", "console"], key: "cd", needs: ["shades": "1.0.2"], says_needs: true, files: ["my palette.primer {zeros()}"])]), file: "f") else [:]) == ["colors": Locked(name: "colors", version: "1.2.0", sha256: "ab", can_use: ["files under \"cache/\"", "console"], key: "cd", needs: ["shades": "1.0.2"], says_needs: true, files: ["my palette.primer {zeros()}"])]
+    example (read_lock("", file: "f") else ["failed": nobody_locked()]) == [:]
+    example (read_lock("[colors]\nversion = \"1.2.0\"\nfiles = [\"palette.primer ab\"]\n", file: "f") else ["failed": nobody_locked()]).has("failed")
 
     const tables = try read_tables(text, file: file)
     var locked: Map<Text, Locked> = [:]
@@ -491,7 +494,13 @@ public function read_lock(text: Text, file: Text) returns Map<Text, Locked> fail
             end
             needs.set(words[0].copy(), value: words[1].copy())
         end
-        locked.set(name.copy(), value: Locked(name: name.copy(), version: version.copy(), sha256: value_in(table, name: "sha256"), can_use: table.get("uses") else [], key: value_in(table, name: "key"), needs: move needs, says_needs: table.has("needs")))
+        const fetched = table.get("files") else []
+        for line in fetched
+            if hash_in(line).is_empty()
+                fail PackageError(message: "{file} is not as `primer` wrote it: see `files` in `[{name}]`. Remove the file, and `primer get` writes it again.")
+            end
+        end
+        locked.set(name.copy(), value: Locked(name: name.copy(), version: version.copy(), sha256: value_in(table, name: "sha256"), can_use: table.get("uses") else [], key: value_in(table, name: "key"), needs: move needs, says_needs: table.has("needs"), files: fetched.copy()))
     end
     return locked
 end
@@ -513,8 +522,51 @@ public function write_lock(locked: List<Locked>) returns Text
             needs.add(in_quotes("{other} {one.needs.get(other) else ""}"))
         end
         out = out + "needs = [{needs.join(", ")}]\nuses = [{lines.join(", ")}]\n"
+        if not one.files.is_empty()
+            var fetched: List<Text> = []
+            for line in one.files
+                fetched.add(in_quotes(line))
+            end
+            out = out + "files = [{fetched.join(", ")}]\n"
+        end
     end
     return out
+end
+
+// A file or folder of a package that is not as `primer.lock` says it was fetched, and what is wrong with it.
+public record Mismatch
+    path: Text
+    message: Text
+end
+
+// A package in `primer.lock` that is not there: what is given back when there is none.
+public function nobody_locked() returns Locked
+    return Locked(name: "", version: "", sha256: "", can_use: [], key: "", needs: [:], says_needs: false, files: [])
+end
+
+// The hash at the end of a line of `files`, "palette.primer 3a4f...": empty text for a line that is not
+// a path, a space and 64 digits of base 16.
+function hash_in(line: Text) returns Text
+    example hash_in("my palette.primer {zeros()}") == zeros()
+    example hash_in(zeros()) == ""
+    example hash_in("palette.primer ab") == ""
+
+    if line.length() < 66 or line.slice(line.length() - 65, length: 1) != " "
+        return ""
+    end
+    const hash = line.slice(line.length() - 64, length: 64)
+    for byte in hash.to_bytes()
+        if not ((byte >= 48 and byte <= 57) or (byte >= 97 and byte <= 102))
+            return ""
+        end
+    end
+    return hash
+end
+
+// The path at the start of a line of `files`.
+function path_in(line: Text) returns Text
+    example path_in("my palette.primer {zeros()}") == "my palette.primer"
+    return line.slice(0, length: line.length() - 65)
 end
 
 // ----- the shelf -----
@@ -1153,6 +1205,96 @@ function files_under(folder: Text, inside: Text, change found: List<Text>) fails
             found.add(path.copy())
         end
     end
+end
+
+// Each file in the folder of a package and in the folders inside it, with its hash, as `primer.lock`
+// keeps them: "palette.primer 3a4f...", in order. A name that begins with `.` is left out, as a system
+// puts such files in a folder it shows (`.DS_Store`), and none can be a module or a file of C that is
+// built: their names are letters, digits and `_`.
+public function file_hashes(folder: Text) returns List<Text> fails PackageError
+    uses files
+    var found: List<Text> = []
+    try files_under(folder, inside: "", found: change found)
+    var lines: List<Text> = []
+    for path in found.sort()
+        var hidden = false
+        for part in path.split("/")
+            if part.starts_with(".")
+                hidden = true
+            end
+        end
+        if hidden
+            continue
+        end
+        const contents = files.read_bytes("{folder}/{path}") else fail PackageError(message: error.message.copy())
+        lines.add("{path} {hash_of(contents)}")
+    end
+    return lines
+end
+
+// What is wrong with the packages of a program, against what `primer.lock` says was fetched, for the
+// packages in `owners` (a package -> the whole names of its modules in the program). Empty when nothing
+// is. A file of a package that is not the one that was fetched is named, and so is one that was put
+// there or taken away since. For a package that `primer.lock` keeps no files for, as one written before
+// they were kept, what its code can use is held to what `primer.lock` says it was seen to use. A package
+// that `primer.lock` does not have, or has without the hash of its archive, is not one `primer` fetched,
+// and is left alone.
+public function changed_since_fetched(folder: Text, lock: Map<Text, Locked>, owners: Map<Text, List<Text>>, reach: checker.Reach) returns List<Mismatch>
+    uses files
+    var said: List<Mismatch> = []
+    for name in owners.keys().sort()
+        const locked = lock.get(name) else nobody_locked()
+        if locked.sha256.is_empty()  // and so for a package that primer.lock does not have
+            continue
+        end
+        const inside = paths.clean("{folder}/packages/{name}")
+        const called = "{name} {locked.version}"
+        const again = "Run `primer get` to fetch the package again."
+        if locked.files.is_empty()
+            const lines = permissions.report_of_modules(reach, modules: owners.get(name) else [])
+            var more: List<Text> = []
+            for line in lines
+                if not locked.can_use.contains(line)
+                    more.add("`{line}`")
+                end
+            end
+            if not more.is_empty()
+                var seen = "nothing outside the program"
+                if not locked.can_use.is_empty()
+                    seen = locked.can_use.join(", ")
+                end
+                said.add(Mismatch(path: inside.copy(), message: "The package {called} can use {more.join(", ")}, and primer.lock says it was seen to use {seen}: its code was changed after it was fetched. {again}"))
+            end
+            continue
+        end
+        const now = file_hashes(inside) else
+            said.add(Mismatch(path: inside.copy(), message: "The files of the package {called} cannot be read: {error.message}"))
+            continue
+        end
+        var fetched: Map<Text, Text> = [:]
+        for line in locked.files
+            fetched.set(path_in(line), value: hash_in(line))
+        end
+        var present: Map<Text, Text> = [:]
+        for line in now
+            present.set(path_in(line), value: hash_in(line))
+        end
+        for path in present.keys().sort()
+            if const was = fetched.get(path)
+                if was != (present.get(path) else "")
+                    said.add(Mismatch(path: "{inside}/{path}", message: "This file is not the one that was fetched with the package {called}: it was changed after it was fetched. {again}"))
+                end
+            else
+                said.add(Mismatch(path: "{inside}/{path}", message: "This file was not fetched with the package {called}: it was put there after it was fetched. {again}"))
+            end
+        end
+        for path in fetched.keys().sort()
+            if not present.has(path)
+                said.add(Mismatch(path: "{inside}/{path}", message: "This file was fetched with the package {called}, and is not there any more. {again}"))
+            end
+        end
+    end
+    return said
 end
 
 // What is wrong with a link where `primer` keeps something of its own: `packages`, `primer.toml`,
