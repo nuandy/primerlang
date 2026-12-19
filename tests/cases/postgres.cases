@@ -1121,3 +1121,165 @@ end
 --- prints
 first: true
 second: PostgreSQL session is closed
+=== postgres: text that is not UTF-8 fails the query and the session goes on, and an error while waiting closes it
+--- file main.primer
+module main
+
+import primer.console
+import primer.network
+import primer.postgres
+
+function put_u32(change buf: Bytes, value: Integer)
+    buf.add(value.shifted_right(24).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(16).bit_and(255).to_byte() else 0)
+    buf.add(value.shifted_right(8).bit_and(255).to_byte() else 0)
+    buf.add(value.bit_and(255).to_byte() else 0)
+end
+
+function msg(tag: Integer, body: Bytes) returns Bytes
+    var out: Bytes = []
+    out.add(tag.to_byte() else 0)
+    put_u32(change out, value: body.length() + 4)
+    out.add_all(body)
+    return out
+end
+
+function cstr(text: Text) returns Bytes
+    var out = text.to_bytes()
+    out.add(0)
+    return out
+end
+
+function column(name: Bytes) returns Bytes
+    var out = name.copy()
+    out.add(0)
+    var i = 0
+    while i < 18
+        out.add(0)
+        i = i + 1
+    end
+    return out
+end
+
+function field(value: Bytes) returns Bytes
+    var out: Bytes = []
+    put_u32(change out, value: value.length())
+    out.add_all(value)
+    return out
+end
+
+function server(listener: network.Listener) returns Integer
+    const conn = listener.accept() else return 1
+    const _startup = conn.read() else return 1
+    var ok: Bytes = []
+    put_u32(change ok, value: 0)
+    var hello = msg(82, body: ok)
+    hello.add_all(msg(90, body: [73]))
+    conn.write(hello) else return 1
+
+    // A Latin-1 value in the second row, then the rest of the answer
+    const _first = conn.read() else return 1
+    var header: Bytes = [0, 2]
+    header.add_all(column("v".to_bytes()))
+    header.add_all(column("w".to_bytes()))
+    var good: Bytes = [0, 2]
+    good.add_all(field("a".to_bytes()))
+    good.add_all(field("b".to_bytes()))
+    var latin: Bytes = [0, 2]
+    latin.add_all(field("c".to_bytes()))
+    latin.add_all(field([99, 97, 102, 233]))  // "café" in Latin-1
+    var answer = msg(84, body: header)
+    answer.add_all(msg(68, body: good))
+    answer.add_all(msg(68, body: latin))
+    answer.add_all(msg(67, body: cstr("SELECT 2")))
+    answer.add_all(msg(90, body: [73]))
+    conn.write(answer) else return 1
+
+    // A column whose name is not UTF-8
+    const _second = conn.read() else return 1
+    var odd: Bytes = [0, 1]
+    odd.add_all(column([110, 233]))
+    var named = msg(84, body: odd)
+    named.add_all(msg(67, body: cstr("SELECT 0")))
+    named.add_all(msg(90, body: [73]))
+    conn.write(named) else return 1
+
+    // An error whose message is not UTF-8
+    const _third = conn.read() else return 1
+    var error_body: Bytes = [67]
+    error_body.add_all(cstr("42P01"))
+    error_body.add(77)
+    error_body.add_all([116, 233, 0])
+    error_body.add(0)
+    var failed = msg(69, body: error_body)
+    failed.add_all(msg(90, body: [73]))
+    conn.write(failed) else return 1
+
+    // A query that works, then a FATAL error while the client waits for a notification
+    const _fourth = conn.read() else return 1
+    var fine = msg(67, body: cstr("SELECT 0"))
+    fine.add_all(msg(90, body: [73]))
+    var fatal: Bytes = [67]
+    fatal.add_all(cstr("57P01"))
+    fatal.add(77)
+    fatal.add_all(cstr("terminating connection due to administrator command"))
+    fatal.add(0)
+    fine.add_all(msg(69, body: fatal))
+    conn.write(fine) else return 1
+    const _end = conn.read() else return 0
+    return 0
+end
+
+function client(port: Integer) returns Integer
+    uses console, network, random
+    const conn = network.connect("127.0.0.1", port: port) else return 1
+    var pg = postgres.start(conn, user: "u", password: "", database: "d") else return 1
+    const _rows = pg.query(conn, sql: "SELECT v, w FROM t", params: []) else
+        console.print("rows: {error.code} {error.message}")
+        return then(change pg, conn: conn)
+    end
+    return 1
+end
+
+function then(change pg: postgres.Session, conn: network.Connection) returns Integer
+    uses console
+    const _names = pg.query(conn, sql: "SELECT 1", params: []) else
+        console.print("names: {error.message}")
+        const _err = pg.query(conn, sql: "SELECT * FROM nowhere", params: []) else
+            console.print("error: {error.code} {error.message}")
+            const fine = pg.simple_query(conn, sql: "SELECT 1") else return 1
+            console.print("fine: {fine.command_tag}")
+            const _n = pg.wait_notification(conn) else
+                console.print("wait: {error.code} {error.message}")
+                const _after = pg.simple_query(conn, sql: "SELECT 1") else
+                    console.print("after: {error.message}")
+                    return 0
+                end
+                return 1
+            end
+            return 1
+        end
+        return 1
+    end
+    return 1
+end
+
+function main() returns Integer
+    uses console, network, random
+    const listener = network.listen("127.0.0.1", port: 0) else return 1
+    const port = listener.port()
+    var codes: List<Integer> = []
+    together
+        start server(listener)
+        start client(port)
+    end into codes
+    return codes[0] + codes[1]
+end
+--- run
+--- prints
+rows: 22021 The value in column `w` of row 2 is not UTF-8 text: the database may be SQL_ASCII, or client_encoding may have been changed from UTF8. The rest of the answer was read, and the session can go on.
+names: The name of column 1 is not UTF-8 text: the database may be SQL_ASCII, or client_encoding may have been changed from UTF8. The rest of the answer was read, and the session can go on.
+error: 42P01 PostgreSQL error (the server's message is not UTF-8 text)
+fine: SELECT 0
+wait: 57P01 terminating connection due to administrator command
+after: PostgreSQL session is closed
