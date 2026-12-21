@@ -564,6 +564,11 @@ public function macos_program_with(unit: ir.Unit, linked: Boolean, prebuilt: Pre
     pthread_start(change ops, ended: unit.hooks.get("task_ended") else "halt", began: unit.hooks.get("task_began") else "halt", linux: false)
     import_stubs(change ops)
     foreign_stubs(change ops, unit: unit, prefix: "_")
+    for routine in unit.functions
+        if routine.name == sha256_function()
+            sha256_blocks(change ops)
+        end
+    end
     // SIGINT, SIGTERM and SIGHUP (compiler/macos.primer), by way of libSystem's `sigaction`, whose
     // trampoline goes back to where the program was.
     signal_handler(change ops, signalled: unit.hooks.get("signalled") else "halt")
@@ -609,6 +614,114 @@ public function macos_program_with(unit: ir.Unit, linked: Boolean, prebuilt: Pre
     ops.add(Op.label(name: "primer_state"))
     ops.add(Op.space(count: 4096))
     return far_addresses(ops)
+end
+
+// ----- SHA-256 with the processor's own instructions -----
+//
+// `primer.crypto`'s `sha256_blocks`, the compression of SHA-256 for whole blocks, which a call of it in a
+// program for macOS comes to in its place: every processor of Apple's has the instructions of ARMv8 for
+// SHA-256 (sha256h, sha256h2, sha256su0 and sha256su1), which work out four rounds each. Elsewhere, where a
+// processor may have none, the function as it is written in Primer is called.
+//
+// It is given what the function is: in x0 where the list of the 8 words of the state is (a `change`
+// parameter), in x1 the Bytes, in x2 where the first block begins, and in x3 how many blocks there are.
+// A call for a list that is not of 8 words, or for blocks that are not all within the Bytes, goes on to
+// the function written in Primer, which stops the program as Primer does. Nothing here depends on what the
+// bytes are, as SECURITY.md asks of code that a key goes through, and no register that a call keeps is used.
+public function sha256_function() returns Text
+    return "f_primer_crypto_sha256_blocks"
+end
+
+function sha256_blocks(change ops: List<Op>)
+    const written = sha256_function()
+    ops.add(Op.label(name: "primer_sha256_blocks"))
+    ops.add(load(8, register: 9, base: 0, offset: 0))                         // the list
+    ops.add(load(8, register: 10, base: 9, offset: 0))                        // how many words it has
+    ops.add(plain(4043309056 + 8 * 1024 + 10 * 32 + 31, text: "cmp x10, #8"))
+    ops.add(branch_if(condition_of("ne"), target: written))
+    ops.add(plain(4043309056 + 3 * 32 + 31, text: "cmp x3, #0"))
+    ops.add(branch_if(condition_of("le"), target: "primer_sha256_done"))      // no block: nothing to do
+    ops.add(plain(4043309056 + 2 * 32 + 31, text: "cmp x2, #0"))
+    ops.add(branch_if(condition_of("lt"), target: written))
+    ops.add(load(8, register: 11, base: 1, offset: 0))                        // how many bytes there are
+    ops.add(three(3942645760, into: 31, first: 2, second: 11, name: "cmp"))
+    ops.add(branch_if(condition_of("gt"), target: written))
+    ops.add(three(3405774848, into: 12, first: 11, second: 2, name: "sub"))
+    ops.add(shifted_by(false, arithmetic: false, into: 12, from: 12, by: 6))  // the whole blocks from x2 on
+    ops.add(three(3942645760, into: 31, first: 3, second: 12, name: "cmp"))
+    ops.add(branch_if(condition_of("hi"), target: written))
+    ops.add(load(8, register: 9, base: 9, offset: 16))                        // the words
+    ops.add(load(8, register: 13, base: 1, offset: 16))                       // the bytes
+    ops.add(three(2332033024, into: 13, first: 13, second: 2, name: "add"))
+    ops.add(to_label("adr", register: 14, target: "primer_sha256_k"))
+    // a, b, c and d in v0, and e, f, g and h in v1, a word in each 32 bits
+    for word in range(0, to: 7)
+        const vector = word.divided_by(4)
+        const lane = word % 4
+        ops.add(load(4, register: 10, base: 9, offset: word * 8))
+        ops.add(plain(1308630016 + (lane * 8 + 4) * 65536 + 10 * 32 + vector, text: "ins v{vector}.s[{lane}], w10"))
+    end
+    ops.add(Op.label(name: "primer_sha256_block"))
+    // the 16 words of the block in v16 to v19, each with its bytes turned around: the first is the highest
+    for part in range(0, to: 3)
+        ops.add(plain(1035993088 + part * 1024 + 13 * 32 + 16 + part, text: "ldr q{16 + part}, [x13, #{part * 16}]"))
+    end
+    ops.add(add_immediate(13, from: 13, number: 64))
+    for part in range(16, to: 19)
+        ops.add(plain(1847592960 + part * 32 + part, text: "rev32 v{part}.16b, v{part}.16b"))
+    end
+    ops.add(plain(1319115776 + 0 * 65536 + 0 * 32 + 2, text: "orr v2.16b, v0.16b, v0.16b"))  // the state as the block begins
+    ops.add(plain(1319115776 + 1 * 65536 + 1 * 32 + 3, text: "orr v3.16b, v1.16b, v1.16b"))
+    for group in range(0, to: 15)                                                            // four rounds each
+        const words = 16 + group % 4
+        const next = 16 + (group + 1) % 4
+        const later = 16 + (group + 2) % 4
+        const last = 16 + (group + 3) % 4
+        ops.add(plain(1035993088 + group * 1024 + 14 * 32 + 4, text: "ldr q4, [x14, #{group * 16}]"))
+        ops.add(plain(1319142400 + 4 * 65536 + words * 32 + 5, text: "add v5.4s, v{words}.4s, v4.4s"))
+        if group < 12  // the words of the group four on, in place of these
+            ops.add(plain(1579689984 + next * 32 + words, text: "sha256su0 v{words}.4s, v{next}.4s"))
+        end
+        ops.add(plain(1319115776 + 0 * 65536 + 0 * 32 + 6, text: "orr v6.16b, v0.16b, v0.16b"))
+        ops.add(plain(1577074688 + 5 * 65536 + 1 * 32 + 0, text: "sha256h q0, q1, v5.4s"))
+        ops.add(plain(1577078784 + 5 * 65536 + 6 * 32 + 1, text: "sha256h2 q1, q6, v5.4s"))
+        if group < 12
+            ops.add(plain(1577082880 + last * 65536 + later * 32 + words, text: "sha256su1 v{words}.4s, v{later}.4s, v{last}.4s"))
+        end
+    end
+    ops.add(plain(1319142400 + 2 * 65536 + 0 * 32 + 0, text: "add v0.4s, v0.4s, v2.4s"))
+    ops.add(plain(1319142400 + 3 * 65536 + 1 * 32 + 1, text: "add v1.4s, v1.4s, v3.4s"))
+    ops.add(plain(4043309056 + 1 * 1024 + 3 * 32 + 3, text: "subs x3, x3, #1"))
+    ops.add(branch_if(condition_of("ne"), target: "primer_sha256_block"))
+    for word in range(0, to: 7)  // each word of the list again, as a word of 64 bits
+        const vector = word.divided_by(4)
+        const lane = word % 4
+        ops.add(plain(234896384 + (lane * 8 + 4) * 65536 + vector * 32 + 10, text: "umov w10, v{vector}.s[{lane}]"))
+        ops.add(store(8, register: 10, base: 9, offset: word * 8))
+    end
+    ops.add(Op.label(name: "primer_sha256_done"))
+    ops.add(plain(3596551104, text: "ret"))
+    // the first 32 bits of the fractional parts of the cube roots of the first 64 primes, as crypto's
+    // `round_constants`, four bytes each with the lowest first
+    const constants = [
+        1116352408, 1899447441, 3049323471, 3921009573, 961987163, 1508970993, 2453635748, 2870763221,
+        3624381080, 310598401, 607225278, 1426881987, 1925078388, 2162078206, 2614888103, 3248222580,
+        3835390401, 4022224774, 264347078, 604807628, 770255983, 1249150122, 1555081692, 1996064986,
+        2554220882, 2821834349, 2952996808, 3210313671, 3336571891, 3584528711, 113926993, 338241895,
+        666307205, 773529912, 1294757372, 1396182291, 1695183700, 1986661051, 2177026350, 2456956037,
+        2730485921, 2820302411, 3259730800, 3345764771, 3516065817, 3600352804, 4094571909, 275423344,
+        430227734, 506948616, 659060556, 883997877, 958139571, 1322822218, 1537002063, 1747873779,
+        1955562222, 2024104815, 2227730452, 2361852424, 2428436474, 2756734187, 3204031479, 3329325298
+    ]
+    var bytes: List<Integer> = []
+    for one in constants
+        for place in [0, 8, 16, 24]
+            bytes.add(one.shifted_right(place).bit_and(255))
+        end
+    end
+    ops.add(Op.align(to: 16))
+    ops.add(Op.label(name: "primer_sha256_k"))
+    ops.add(Op.data(values: move bytes))
 end
 
 // `primer_thread` of a program for macOS: a thread of libSystem's (`pthread_create`), detached, with a
@@ -833,11 +946,13 @@ function held_in_loops(routine: ir.Function, change known: List<Boolean>, number
             end
         end
     end
+    const masks = only_logical_operands(routine)  // a logical immediate is made where it is read, in no instruction
     for value in range(0, to: routine.values - 1)
         if known[value] and read_depth[value] > made_depth[value]
             var made: List<Op> = []
             constant(change made, register: 9, number: numbers[value])
-            if made.length() > 1 or (floating[value] and numbers[value] != 0)
+            const in_instructions = masks[value] and logical_immediate(numbers[value]) >= 0
+            if (made.length() > 1 and not in_instructions) or (floating[value] and numbers[value] != 0)
                 known[value] = false
             end
         end
@@ -978,25 +1093,106 @@ function homes_of(routine: ir.Function, endless: List<Text>, known: List<Boolean
     for one in weights
         homes.add(-1)
     end
-    float_homes(routine, homes: change homes, pinned: pinned, endless: endless, cold: cold)
-    var register = 19
-    while register <= 28  // the heaviest value that is left, each time
-        var best = -1
-        var candidate = 0
-        while candidate < routine.values
-            if not pinned[candidate] and homes[candidate] < 0 and weights[candidate] >= 6 and (best < 0 or weights[candidate] > weights[best])
-                best = candidate
+    var first: List<Integer> = []
+    var last: List<Integer> = []
+    float_homes(routine, homes: change homes, pinned: pinned, endless: endless, cold: cold, first: change first, last: change last)
+    // x19 to x28, to the values used most, the heaviest first: each takes the first of them that no value
+    // given it before lives beside (from `first` to `last`), so the values of two loops one after the other
+    // share them. A value is put with its weight in one number, to be sorted.
+    var order: List<Integer> = []
+    var candidate = 0
+    while candidate < routine.values
+        if not pinned[candidate] and homes[candidate] < 0 and weights[candidate] >= 3 and first[candidate] >= 0
+            order.add(weights[candidate] * 1048576 + candidate)
+        end
+        candidate = candidate + 1
+    end
+    through_whole_loops(routine, first: change first, last: change last)
+    var given: List<List<Integer>> = []  // for each of x19 to x28, the values it holds
+    for index in range(19, to: 28)
+        given.add([])
+    end
+    const sorted = order.sort()
+    var at = sorted.length() - 1
+    while at >= 0
+        const chosen = sorted[at] % 1048576
+        var free = -1
+        for index, holders in given
+            var apart = true
+            for other in holders
+                if first[chosen] <= last[other] and first[other] <= last[chosen]
+                    apart = false
+                    break
+                end
             end
-            candidate = candidate + 1
+            if apart
+                free = index
+                break
+            end
         end
-        if best < 0
-            break
+        if free >= 0
+            homes[chosen] = 19 + free
+            given[free].add(chosen)
         end
-        homes[best] = register
-        register = register + 1
+        at = at - 1
     end
     passing_values(routine, homes: change homes, pinned: pinned)
     return homes
+end
+
+// Each value that a loop has lives through all of the loop, as one loop and another that it runs into do:
+// what x19 to x28 hold is given to two values only when this keeps them apart. A value written late in a
+// loop and read early in it lives from the one to the other the next time around, which `first` and `last`
+// alone do not show: jumps back are the only way to an earlier step, so a value that lives at a step is
+// read at it or after it, in the loop around it or further on, and was written at it or before it.
+function through_whole_loops(routine: ir.Function, change first: List<Integer>, change last: List<Integer>)
+    var labels: Map<Integer, Integer> = [:]
+    for position, one in routine.steps
+        match one
+            case label(label_number)
+                labels.set(label_number, value: position)
+            else
+        end
+    end
+    var loops: List<List<Integer>> = []  // from the label to the jump back to it
+    for position, one in routine.steps
+        var target = -1
+        match one
+            case jump(to)
+                target = to
+            case jump_if_zero(tested, to)
+                target = to
+            case jump_if_not_zero(tested, to)
+                target = to
+            else
+                target = -1
+        end
+        const back = labels.get(target) else position
+        if back < position
+            loops.add([back, position])
+        end
+    end
+    var widening = true
+    while widening
+        widening = false
+        var value = 0
+        while value < first.length()
+            if first[value] >= 0
+                for loop in loops
+                    if first[value] <= loop[1] and last[value] >= loop[0] and (first[value] > loop[0] or last[value] < loop[1])
+                        if first[value] > loop[0]
+                            first[value] = loop[0]
+                        end
+                        if last[value] < loop[1]
+                            last[value] = loop[1]
+                        end
+                        widening = true
+                    end
+                end
+            end
+            value = value + 1
+        end
+    end
 end
 
 // A register of Floats as a value's home: d16 to d31, written 80 to 95 (64 more than the number).
@@ -1009,9 +1205,10 @@ end
 // A value lives from the first step that has it to the last; one that is in a loop and also before or
 // after it lives through all of the loop, as the loop comes back to where it is used. The registers go
 // to the values in the order they begin, each taking one that is free again (linear scan).
-function float_homes(routine: ir.Function, change homes: List<Integer>, pinned: List<Boolean>, endless: List<Text>, cold: List<Boolean>)
-    var first: List<Integer> = []
-    var last: List<Integer> = []
+// `first` and `last` are made the steps each value lives from and to, as worked out here.
+function float_homes(routine: ir.Function, change homes: List<Integer>, pinned: List<Boolean>, endless: List<Text>, cold: List<Boolean>, change first: List<Integer>, change last: List<Integer>)
+    first = []
+    last = []
     var floating: List<Boolean> = []
     for one in homes
         first.add(-1)
@@ -1194,7 +1391,10 @@ function float_homes(routine: ir.Function, change homes: List<Integer>, pinned: 
 end
 
 // Registers for the values that may have them, in the order they begin, each taking one that is free
-// again; a copy at the end of the value it copies takes that value's, and is no instruction.
+// again; a copy at the end of the value it copies takes that value's, and is no instruction. When none is
+// free, a value takes the register of the one that holds a register longest, if that one lives on after
+// it: that one goes to the frame (or to x19 to x28, which are given after these, to the values used most),
+// and the many short values between, as an expression's parts, are kept in registers.
 function linear_scan(routine: ir.Function, change homes: List<Integer>, eligible: List<Boolean>, registers: List<Integer>, first: List<Integer>, last: List<Integer>, copied_from: List<Integer>)
     var starting: List<List<Integer>> = []  // the values that begin at each step
     for one in routine.steps
@@ -1206,8 +1406,10 @@ function linear_scan(routine: ir.Function, change homes: List<Integer>, eligible
         end
     end
     var free_from: List<Integer> = []  // for each register: the step after which it is free again
+    var holder: List<Integer> = []     // for each register: the value it was given last, or -1
     for register in registers
         free_from.add(-1)
+        holder.add(-1)
     end
     for position, values in starting
         for value in values
@@ -1230,9 +1432,22 @@ function linear_scan(routine: ir.Function, change homes: List<Integer>, eligible
                     index = index + 1
                 end
             end
+            if slot < 0  // none is free: the register of the value that holds one longest, if it outlives this
+                var longest = -1
+                for index, ends in free_from
+                    if holder[index] >= 0 and ends > last[value] and (longest < 0 or ends > free_from[longest])
+                        longest = index
+                    end
+                end
+                if longest >= 0
+                    homes[holder[longest]] = -1
+                    slot = longest
+                end
+            end
             if slot >= 0
                 homes[value] = registers[slot]
                 free_from[slot] = last[value]
+                holder[slot] = value
             end
         end
     end
@@ -1501,6 +1716,7 @@ record Homes
     folded: List<Boolean>    // a value made only for such an address: it is never made
     deferred: List<Boolean>  // a Float whose check the one operation that reads it makes (`checks_deferred`)
     nonneg: List<Boolean>    // values proven >= 0 at every point they are read (`non_negative_values`)
+    guards: List<ir.Guard>   // values shown >= 0 at some steps by a comparison a jump was taken on (`ir.guards_of`)
 end
 
 // The registers of x19 to x28 that a function uses, in order.
@@ -1724,6 +1940,19 @@ function is_nonneg(homes: Homes, value: Integer) returns Boolean
     return value >= 0 and value < homes.nonneg.length() and homes.nonneg[value]
 end
 
+// Whether a value is at least 0 at the step `position`: everywhere, or there, by a comparison (`ir.guards_of`).
+function nonneg_at(homes: Homes, value: Integer, position: Integer) returns Boolean
+    if is_nonneg(homes, value: value)
+        return true
+    end
+    for guard in homes.guards
+        if guard.value == value and position >= 0 and position < guard.holds.length() and guard.holds[position]
+            return true
+        end
+    end
+    return false
+end
+
 // A whole number into a register, as one op of up to four instructions.
 function constant_op(register: Integer, number: Integer) returns Op
     var made: List<Op> = []
@@ -1860,6 +2089,82 @@ end
 
 function odd_beyond_one(number: Integer) returns Boolean
     return number.bit_and(1) == 1 and number != 1 and number != -1
+end
+
+// The operators that `and`, `orr` and `eor` with a number in the instruction (a logical immediate) make:
+// those of UInt64s and of what wraps around, and of Integers where the number is above 0, so that no result
+// is the one pattern of 64 bits that is no Integer (`bit_xor` may make it, and is not one of them).
+function logical_operators() returns List<Text>
+    return ["bits_and", "bits_or", "bits_xor", "bit_and", "bit_or"]
+end
+
+// The fields N, immr and imms of a logical immediate for `number`, as N * 4096 + immr * 64 + imms (the 13
+// bits from bit 10 of the instruction): for a number above 0 whose ones are side by side, as 0xFF, 0xFFFF,
+// 0xFFFF_FFFF and 0xFF00 are. Or -1, for any other number: the patterns that repeat are not made here.
+function logical_immediate(number: Integer) returns Integer
+    if number <= 0
+        return -1
+    end
+    var low = 0  // the zeros below the ones
+    var rest = number
+    while rest.bit_and(1) == 0
+        rest = rest.shifted_right(1)
+        low = low + 1
+    end
+    var ones = 0
+    while rest.bit_and(1) == 1
+        rest = rest.shifted_right(1)
+        ones = ones + 1
+    end
+    if rest != 0
+        return -1
+    end
+    return 4096 + ((64 - low) % 64) * 64 + (ones - 1)
+end
+
+// The logical immediate of a value that is known (`logical_immediate`), or -1.
+function logical_of(homes: Homes, value: Integer) returns Integer
+    if is_known(homes, value: value)
+        return logical_immediate(homes.numbers[value])
+    end
+    return -1
+end
+
+// For each value, whether every step that reads it reads it as the number of an `and`, `orr` or `eor`
+// (`logical_operators`): a number that is a logical immediate is then made in none of them, and is not worth
+// a register.
+function only_logical_operands(routine: ir.Function) returns List<Boolean>
+    var only: List<Boolean> = []
+    var read: List<Boolean> = []
+    for index in range(1, to: routine.values)
+        only.add(true)
+        read.add(false)
+    end
+    const logical = logical_operators()
+    for one in routine.steps
+        var operands: List<Integer> = []
+        match one
+            case arithmetic(into, operator, left, right, line)
+                if logical.contains(operator)
+                    operands = [left, right]
+                end
+            else
+        end
+        for value in step_reads(one)
+            if value >= 0 and value < routine.values
+                read[value] = true
+                if not operands.contains(value)
+                    only[value] = false
+                end
+            end
+        end
+    end
+    for value, was_read in read
+        if not was_read
+            only[value] = false
+        end
+    end
+    return only
 end
 
 // The number of a value that is known, if it fits in 12 bits for an immediate.
@@ -2036,6 +2341,7 @@ function constants_hoisted(routine: ir.Function) returns ir.Function?
         gone.add(false)
     end
     var moving = false
+    const masks = only_logical_operands(routine)  // a logical immediate is made where it is read, in no instruction
     for position, one in routine.steps
         match one
             case whole(into, number)
@@ -2043,7 +2349,8 @@ function constants_hoisted(routine: ir.Function) returns ir.Function?
                 if depth[position] > 0 and loop >= 0 and not entered[loop] and into >= routine.parameters and into < routine.values and makes[into] == 1
                     var made: List<Op> = []
                     constant(change made, register: 9, number: number)
-                    if made.length() > 1 or (floating[into] and number != 0)
+                    const in_instructions = masks[into] and logical_immediate(number) >= 0
+                    if (made.length() > 1 and not in_instructions) or (floating[into] and number != 0)
                         before[loop].add(one.copy())
                         gone[position] = true
                         moving = true
@@ -2185,7 +2492,7 @@ function routine_ops(change ops: List<Op>, routine: ir.Function, number: Integer
             slots.add(-1)
         end
     end
-    const homes = Homes(registers: registers.copy(), slots: move slots, slot_count: slot_count, known: move known, numbers: numbers.copy(), bases: move bases, offsets: move offsets, indexes: move indexes, folded: move folded, deferred: checks_deferred(routine), nonneg: ir.non_negative_values(routine))
+    const homes = Homes(registers: registers.copy(), slots: move slots, slot_count: slot_count, known: move known, numbers: numbers.copy(), bases: move bases, offsets: move offsets, indexes: move indexes, folded: move folded, deferred: checks_deferred(routine), nonneg: ir.non_negative_values(routine), guards: ir.guards_of(routine))
     const saved = saved_registers(homes)
     const start = ops.length()
     ops.add(Op.label(name: routine.name.copy()))
@@ -2533,6 +2840,33 @@ function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, numb
                 kept(change ops, homes: homes, value: into, register: made)
                 return
             end
+            if logical_operators().contains(operator) and (logical_of(homes, value: right) >= 0 or logical_of(homes, value: left) >= 0)
+                // the number in the instruction (a logical immediate), as `and x1, x2, #0xFFFF_FFFF`
+                var from = left
+                var fields = logical_of(homes, value: right)
+                var mask = 0
+                if fields >= 0
+                    mask = homes.numbers[right]
+                else
+                    from = right
+                    fields = logical_of(homes, value: left)
+                    mask = homes.numbers[left]
+                end
+                const a = operand(change ops, homes: homes, value: from, scratch: 9)
+                const made = destination(homes, value: into, scratch: 9)
+                var opcode = 2449473536
+                var name = "and"
+                if operator == "bits_or" or operator == "bit_or"
+                    opcode = 2986344448
+                    name = "orr"
+                else if operator == "bits_xor"
+                    opcode = 3523215360
+                    name = "eor"
+                end
+                ops.add(plain(opcode + fields * 1024 + a * 32 + made, text: "{name} x{made}, x{a}, #{mask}"))
+                kept(change ops, homes: homes, value: into, register: made)
+                return
+            end
             if (operator == "+" or operator == "-") and (immediate_of(homes, value: right) >= 0 or (operator == "+" and immediate_of(homes, value: left) >= 0))
                 // a number of 12 bits in the instruction itself
                 var from = left
@@ -2543,7 +2877,7 @@ function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, numb
                 end
                 const a = operand(change ops, homes: homes, value: from, scratch: 9)
                 const made = destination(homes, value: into, scratch: 9)
-                if operator == "-" and is_nonneg(homes, value: from)
+                if operator == "-" and nonneg_at(homes, value: from, position: position)
                     ops.add(plain(3506438144 + amount * 1024 + a * 32 + made, text: "sub x{made}, x{a}, #{amount}"))
                     kept(change ops, homes: homes, value: into, register: made)
                     return
@@ -2786,7 +3120,11 @@ function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, numb
             for place, argument in arguments
                 ops.add(value_in(homes, value: argument, register: place))
             end
-            ops.add(to_label("bl", register: 0, target: name.copy()))
+            if macos and name == sha256_function()  // the processor's own instructions (`sha256_blocks`)
+                ops.add(to_label("bl", register: 0, target: "primer_sha256_blocks"))
+            else
+                ops.add(to_label("bl", register: 0, target: name.copy()))
+            end
             if into >= 0
                 ops.add(value_out(homes, value: into, register: 0))
             end
