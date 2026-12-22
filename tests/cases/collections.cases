@@ -1253,3 +1253,148 @@ body_suffix prefix_body prefix_body_suffix
 5 9 -1 [ababab] []
 hello world 6 -1 true true false
 2 ok
+=== texts: of every length up to 70, copied, compared and found in a map, whichever character differs
+--- file main.primer
+module main
+import primer.console
+
+// `length` characters, each another one than its neighbours.
+function letters(length: Integer, from: Integer) returns Text
+    const all = "abcdefghijklmnopqrstuvwxyz0123456789"
+    var made = ""
+    for i in range(0, below: length)
+        made = "{made}{all.slice((i * 7 + from) % 36, length: 1)}"
+    end
+    return made
+end
+
+// `one` with another character at `at`.
+function changed(one: Text, at: Integer) returns Text
+    return "{one.slice(0, length: at)}#{one.slice(at + 1, length: one.length() - at - 1)}"
+end
+
+function main()
+    uses console
+    var wrong = 0
+    var places: Map<Text, Integer> = [:]
+    for length in range(0, to: 70)
+        const one = letters(length, from: 0)
+        if one != letters(length, from: 0) or one.length() != length
+            wrong = wrong + 1
+        end
+        for at in range(0, below: length)  // one character that differs is seen wherever it is
+            if one == changed(one, at: at)
+                wrong = wrong + 1
+            end
+        end
+        places.set(one.copy(), value: length)
+    end
+    for length in range(0, to: 70)
+        const one = letters(length, from: 0)
+        if (places.get(one) else -1) != length
+            wrong = wrong + 1
+        end
+        for at in range(0, below: length)
+            if places.has(changed(one, at: at))
+                wrong = wrong + 1
+            end
+        end
+    end
+    console.print("{wrong} {places.length()}")
+end
+--- run
+--- prints
+0 71
+=== maps: keys that are texts, past the eight that a map holds without a table
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    var held: Map<Text, Text> = [:]
+    var counts: Map<Text, Integer> = [:]
+    for i in range(1, to: 10)
+        held.set("key {i}", value: "first {i}")
+        held.set("key {i}", value: "value {i}")  // a key that is there already
+        counts.add_to("key {i}", amount: i)
+        counts.add_to("key 1", amount: 1)
+        console.print("{held.length()} {held.get("key 1") else "none"} {held.get("key {i}") else "none"} {counts.get("key 1") else 0} {counts.length()}")
+    end
+    held.remove("key 3")
+    held.set("key 3", value: "again")
+    console.print("{held}")
+    console.print("{counts}")
+end
+--- run
+--- prints
+1 value 1 value 1 2 1
+2 value 1 value 2 3 2
+3 value 1 value 3 4 3
+4 value 1 value 4 5 4
+5 value 1 value 5 6 5
+6 value 1 value 6 7 6
+7 value 1 value 7 8 7
+8 value 1 value 8 9 8
+9 value 1 value 9 10 9
+10 value 1 value 10 11 10
+["key 1": "value 1", "key 2": "value 2", "key 4": "value 4", "key 5": "value 5", "key 6": "value 6", "key 7": "value 7", "key 8": "value 8", "key 9": "value 9", "key 10": "value 10", "key 3": "again"]
+["key 1": 11, "key 2": 2, "key 3": 3, "key 4": 4, "key 5": 5, "key 6": 6, "key 7": 7, "key 8": 8, "key 9": 9, "key 10": 10]
+=== texts: a number of any count of digits, and how many characters a text has
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    for number in [0, 7, 9, 10, 99, 100, 101, 999, 1000, 9999, 10000, 10001, 99999, 100000, 1000000, 9999999, 10000000, 12345678, 90000009, 99999999, 100000000, 100000001, 9223372036854775807]
+        console.print("{number} {0 - number}")
+    end
+    var wrong = 0
+    for number in range(0, below: 30000)
+        const many = number * 3323 + number % 10
+        if ("{many}".to_integer() else -1) != many or ("{number}".to_integer() else -1) != number
+            wrong = wrong + 1
+        end
+    end
+    console.print("{wrong}")
+    for word in ["", "é", "aé", "日本語", "abcdefg日", "日abcdefgh", "ééééééééé", "🙂🙂🙂", "abcdefgh", "abcdefghé"]
+        console.print("{word.length()} {word}")
+    end
+end
+--- run
+--- prints
+0 0
+7 -7
+9 -9
+10 -10
+99 -99
+100 -100
+101 -101
+999 -999
+1000 -1000
+9999 -9999
+10000 -10000
+10001 -10001
+99999 -99999
+100000 -100000
+1000000 -1000000
+9999999 -9999999
+10000000 -10000000
+12345678 -12345678
+90000009 -90000009
+99999999 -99999999
+100000000 -100000000
+100000001 -100000001
+9223372036854775807 -9223372036854775807
+0
+0 
+1 é
+2 aé
+3 日本語
+8 abcdefg日
+9 日abcdefgh
+9 ééééééééé
+3 🙂🙂🙂
+8 abcdefgh
+9 abcdefghé

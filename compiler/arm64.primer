@@ -1311,7 +1311,8 @@ function float_homes(routine: ir.Function, change homes: List<Integer>, pinned: 
             while changed
                 changed = false
                 for loop in loops
-                    if first[value] <= loop[1] and last[value] >= loop[0] and (first[value] < loop[0] or last[value] > loop[1])
+                    // a parameter is there before the first step, so before a loop that begins with it
+                    if first[value] <= loop[1] and last[value] >= loop[0] and (first[value] < loop[0] or last[value] > loop[1] or value < routine.parameters)
                         if first[value] > loop[0]
                             first[value] = loop[0]
                             changed = true
@@ -1327,10 +1328,12 @@ function float_homes(routine: ir.Function, change homes: List<Integer>, pinned: 
         value = value + 1
     end
     var copied_from: List<Integer> = []  // a value that begins as a copy: of which
-    var in_calls: List<Boolean> = []     // a value a call is given or makes: it goes through x0 to x7
+    var in_calls: List<Boolean> = []     // a value a call of the system is given or makes: it goes through x0 to x8
+    var wanted: List<Integer> = []       // the register a call is given the value in, the last one it is given to, or -1
     for one in homes
         copied_from.add(-1)
         in_calls.add(false)
+        wanted.add(-1)
     end
     for position, one in routine.steps
         match one
@@ -1339,17 +1342,15 @@ function float_homes(routine: ir.Function, change homes: List<Integer>, pinned: 
                     copied_from[into] = from
                 end
             case call(into, name, arguments)
-                if not (cold[position] and endless.contains(name) and arguments.length() <= 4)
-                    for given in step_values(one)
-                        if given >= 0 and given < homes.length()
-                            in_calls[given] = true
-                        end
+                for place, given in arguments
+                    if given >= 0 and given < homes.length() and not cold[position]
+                        wanted[given] = place
                     end
                 end
             case call_value(into, target, arguments)
-                for given in step_values(one)
+                for place, given in arguments
                     if given >= 0 and given < homes.length()
-                        in_calls[given] = true
+                        wanted[given] = place
                     end
                 end
             case system_call(into, call_number, arguments)
@@ -1378,16 +1379,32 @@ function float_homes(routine: ir.Function, change homes: List<Integer>, pinned: 
     for register in range(80, to: 95)
         registers.add(register)
     end
-    linear_scan(routine, homes: change homes, eligible: floats, registers: registers, first: first, last: last, copied_from: copied_from)
-    // then whole numbers, in x1 to x7, which only calls use: so not one a call is given, nor a parameter,
-    // which comes in them
+    linear_scan(routine, homes: change homes, eligible: floats, registers: registers, first: first, last: last, copied_from: copied_from, held: [], wanted: wanted)
+    // then whole numbers, in x1 to x8 and x13, which only calls use: a value may be given to a call, or made by
+    // one, but not live through it (`arguments_passed` moves those that are in each other's way). A parameter
+    // stays where it came, but the first, which comes in x0: x13, which no parameter comes in, is its.
+    var held: List<Integer> = []  // for each of the registers, the parameter that is in it at first, or -1
+    for register in range(1, to: 8)
+        if register < routine.parameters and homes[register] < 0 and not pinned[register] and not through_calls[register] and not in_calls[register]
+            homes[register] = register
+            held.add(register)
+        else
+            held.add(-1)
+        end
+    end
+    if routine.parameters > 0 and homes[0] < 0 and not pinned[0] and not through_calls[0] and not in_calls[0]
+        homes[0] = 13
+        held.add(0)
+    else
+        held.add(-1)
+    end
     var wholes: List<Boolean> = []
     value = 0
     while value < homes.length()
         wholes.add(homes[value] < 0 and not pinned[value] and not through_calls[value] and not in_calls[value] and value >= routine.parameters)
         value = value + 1
     end
-    linear_scan(routine, homes: change homes, eligible: wholes, registers: [1, 2, 3, 4, 5, 6, 7, 8, 13], first: first, last: last, copied_from: copied_from)
+    linear_scan(routine, homes: change homes, eligible: wholes, registers: [1, 2, 3, 4, 5, 6, 7, 8, 13], first: first, last: last, copied_from: copied_from, held: held, wanted: wanted)
 end
 
 // Registers for the values that may have them, in the order they begin, each taking one that is free
@@ -1395,7 +1412,9 @@ end
 // free, a value takes the register of the one that holds a register longest, if that one lives on after
 // it: that one goes to the frame (or to x19 to x28, which are given after these, to the values used most),
 // and the many short values between, as an expression's parts, are kept in registers.
-function linear_scan(routine: ir.Function, change homes: List<Integer>, eligible: List<Boolean>, registers: List<Integer>, first: List<Integer>, last: List<Integer>, copied_from: List<Integer>)
+// A value takes the register of `wanted` if it is free: then a call finds it where it is given.
+// `held` has the value that is in each register as the function begins, or -1, and may be empty for none.
+function linear_scan(routine: ir.Function, change homes: List<Integer>, eligible: List<Boolean>, registers: List<Integer>, first: List<Integer>, last: List<Integer>, copied_from: List<Integer>, held: List<Integer>, wanted: List<Integer>)
     var starting: List<List<Integer>> = []  // the values that begin at each step
     for one in routine.steps
         starting.add([])
@@ -1407,9 +1426,14 @@ function linear_scan(routine: ir.Function, change homes: List<Integer>, eligible
     end
     var free_from: List<Integer> = []  // for each register: the step after which it is free again
     var holder: List<Integer> = []     // for each register: the value it was given last, or -1
-    for register in registers
-        free_from.add(-1)
-        holder.add(-1)
+    for index, register in registers
+        const value = held.at(index) else -1
+        holder.add(value)
+        if value >= 0
+            free_from.add(last[value])
+        else
+            free_from.add(-1)
+        end
     end
     for position, values in starting
         for value in values
@@ -1418,6 +1442,13 @@ function linear_scan(routine: ir.Function, change homes: List<Integer>, eligible
             if source >= 0 and last[source] == position
                 for index, register in registers
                     if register == homes[source] and free_from[index] == position
+                        slot = index
+                    end
+                end
+            end
+            if slot < 0 and wanted[value] >= 0
+                for index, register in registers
+                    if register == wanted[value] and free_from[index] < first[value]
                         slot = index
                     end
                 end
@@ -1784,6 +1815,76 @@ function kept(change ops: List<Op>, homes: Homes, value: Integer, register: Inte
     if not (value >= 0 and value < homes.registers.length() and homes.registers[value] == register)
         ops.add(value_out(homes, value: value, register: register))
     end
+end
+
+// What a call is given, in x0 and on, and in x9 the address of the function when that is a value (`target`,
+// or -1). Those that are in registers a call is given values in are moved first, each when what is in the
+// register it goes to has been moved; where they wait for each other in a ring, one goes by way of x10.
+function arguments_passed(change ops: List<Op>, homes: Homes, arguments: List<Integer>, target: Integer)
+    var into: List<Integer> = []
+    var from: List<Integer> = []
+    for place, argument in arguments
+        const home = passed_from(homes, value: argument)
+        if home >= 0
+            into.add(place)
+            from.add(home)
+        end
+    end
+    const target_home = passed_from(homes, value: target)
+    if target_home >= 0
+        into.add(9)
+        from.add(target_home)
+    end
+    while not into.is_empty()
+        var ready = -1
+        for index, register in into
+            var waits = false
+            for other, source in from
+                if other != index and source == register
+                    waits = true
+                end
+            end
+            if not waits
+                ready = index
+                break
+            end
+        end
+        if ready < 0
+            const taken = into[0]
+            ops.add(moved(10, from: taken))
+            for index in range(0, to: from.length() - 1)
+                if from[index] == taken
+                    from[index] = 10
+                end
+            end
+            continue
+        end
+        if into[ready] != from[ready]
+            ops.add(moved(into[ready], from: from[ready]))
+        end
+        into.remove_at(ready)
+        from.remove_at(ready)
+    end
+    for place, argument in arguments
+        if passed_from(homes, value: argument) < 0
+            ops.add(value_in(homes, value: argument, register: place))
+        end
+    end
+    if target >= 0 and target_home < 0
+        ops.add(value_in(homes, value: target, register: 9))
+    end
+end
+
+// The register of a value that is in x1 to x8 or x13, which a call may be given another value in, or -1.
+function passed_from(homes: Homes, value: Integer) returns Integer
+    if value < 0 or value >= homes.registers.length() or is_known(homes, value: value)
+        return -1
+    end
+    const home = homes.registers[value]
+    if (home >= 1 and home <= 8) or home == 13
+        return home
+    end
+    return -1
 end
 
 // The label of a word of the function's pool with these bits: a new one if there is none.
@@ -2526,7 +2627,9 @@ function routine_ops(change ops: List<Op>, routine: ir.Function, number: Integer
     end
     var parameter = 0
     while parameter < routine.parameters
-        ops.add(value_out(homes, value: parameter, register: parameter))
+        if registers[parameter] != parameter  // else it stays where it came
+            ops.add(value_out(homes, value: parameter, register: parameter))
+        end
         parameter = parameter + 1
     end
     var stops: List<Op> = []           // the places that stop the program, after the function's code
@@ -2645,6 +2748,10 @@ end
 
 // Puts a whole number in a register, sixteen bits at a time.
 function constant(change ops: List<Op>, register: Integer, number: Integer)
+    if number < 0 and number >= -65536  // the one instruction that makes the bits the other way around
+        ops.add(move_wide(2457862144, register: register, piece: -1 - number, shift: 0, name: "movn"))
+        return
+    end
     ops.add(move_wide(3531603968, register: register, piece: number.bit_and(65535), shift: 0, name: "movz"))
     var part = 1
     while part < 4
@@ -2766,8 +2873,9 @@ function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, numb
             constant(change ops, register: made, number: value)
             kept(change ops, homes: homes, value: into, register: made)
         case bytes(into, literal)
-            ops.add(to_label("adr", register: 9, target: "text_{literal}"))
-            ops.add(value_out(homes, value: into, register: 9))
+            const made = destination(homes, value: into, scratch: 9)
+            ops.add(to_label("adr", register: made, target: "text_{literal}"))
+            kept(change ops, homes: homes, value: into, register: made)
         case text(into, literal)  // its Text in the image: its length, and the address of its bytes, put there at first
             ops.add(to_label("adr", register: 9, target: "text_header_{literal}"))
             ops.add(load(8, register: 10, base: 9, offset: 8))
@@ -2777,8 +2885,9 @@ function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, numb
             ops.add(Op.label(name: ".Lt{number}_{position}"))
             ops.add(value_out(homes, value: into, register: 9))
         case symbol(into, name)  // where something of the kernel's image is
-            ops.add(to_label("adr", register: 9, target: name.copy()))
-            ops.add(value_out(homes, value: into, register: 9))
+            const made = destination(homes, value: into, scratch: 9)
+            ops.add(to_label("adr", register: made, target: name.copy()))
+            kept(change ops, homes: homes, value: into, register: made)
         case room(into, room_number)
             frame_place(change ops, into: 9, offset: homes.slot_count * 8 + room_number * 24)
             ops.add(pair(2835349504, first: 31, second: 31, base: 9, offset: 0, form: "stp"))
@@ -3117,9 +3226,7 @@ function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, numb
             ops.add(plain(3527409664 + 9 * 32 + 9, text: "eor x9, x9, #1"))
             ops.add(value_out(homes, value: into, register: 9))
         case call(into, name, arguments)
-            for place, argument in arguments
-                ops.add(value_in(homes, value: argument, register: place))
-            end
+            arguments_passed(change ops, homes: homes, arguments: arguments, target: -1)
             if macos and name == sha256_function()  // the processor's own instructions (`sha256_blocks`)
                 ops.add(to_label("bl", register: 0, target: "primer_sha256_blocks"))
             else
@@ -3203,13 +3310,11 @@ function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, numb
         case barrier
             ops.add(plain(3573759903, text: "dsb sy"))
         case function_address(into, name)
-            ops.add(to_label("adr", register: 9, target: name.copy()))
-            ops.add(value_out(homes, value: into, register: 9))
+            const made = destination(homes, value: into, scratch: 9)
+            ops.add(to_label("adr", register: made, target: name.copy()))
+            kept(change ops, homes: homes, value: into, register: made)
         case call_value(into, target, arguments)
-            for place, argument in arguments
-                ops.add(value_in(homes, value: argument, register: place))
-            end
-            ops.add(value_in(homes, value: target, register: 9))
+            arguments_passed(change ops, homes: homes, arguments: arguments, target: target)
             ops.add(plain(3594452992 + 9 * 32, text: "blr x9"))
             if into >= 0
                 ops.add(value_out(homes, value: into, register: 0))
