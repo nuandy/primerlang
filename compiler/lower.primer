@@ -2215,9 +2215,14 @@ function dropper(change state: Lowering, t: types.Type, number: Integer) returns
             const drop_item = code_of(change state, name: dropper_name(change state, t: item))
             step(change state, made: ir.Step.call(into: -1, name: kernel_function("queue_free"), arguments: [value, drop_item]))
         case map(key, held)
-            const drop_key = code_of(change state, name: dropper_name(change state, t: key))
-            const drop_value = code_of(change state, name: dropper_name(change state, t: held))
-            step(change state, made: ir.Step.call(into: -1, name: kernel_function("map_free"), arguments: [value, drop_key, drop_value]))
+            if key == types.Type.text  // the usual key
+                const drop_held = code_of(change state, name: dropper_name(change state, t: held))
+                step(change state, made: ir.Step.call(into: -1, name: kernel_function("text_map_free"), arguments: [value, drop_held]))
+            else
+                const drop_key = code_of(change state, name: dropper_name(change state, t: key))
+                const drop_value = code_of(change state, name: dropper_name(change state, t: held))
+                step(change state, made: ir.Step.call(into: -1, name: kernel_function("map_free"), arguments: [value, drop_key, drop_value]))
+            end
         case list(item)
             if needs_freeing(state, t: item)
                 for_each_item(change state, list: value, item: item, free: true)
@@ -3084,7 +3089,7 @@ end
 // `line` when the map does not have it.
 function key_position(change state: Lowering, map: Integer, key: Integer, t: types.Type, stop: Boolean, line: Integer) returns Integer
     const key_t = key_type(t)
-    if not stop and key_t == types.Type.text and hash_name(change state, t: key_t) == kernel_function("text_hash")  // the usual key
+    if not stop and key_t == types.Type.text  // the usual key
         return called(change state, name: kernel_function("text_map_find"), arguments: [map, key])
     end
     const hash = code_of(change state, name: hash_name(change state, t: key_t))
@@ -3099,6 +3104,11 @@ end
 
 // `entries.set(key, value: value)`, and an entry of a map written out: the map owns both from here.
 function put(change state: Lowering, map: Integer, key: Integer, value: Integer, t: types.Type)
+    if key_type(t) == types.Type.text  // the usual key
+        const drop_held = code_of(change state, name: dropper_name(change state, t: held_type(t)))
+        step(change state, made: ir.Step.call(into: -1, name: kernel_function("text_map_put"), arguments: [map, key, value, drop_held]))
+        return
+    end
     const hash = code_of(change state, name: hash_name(change state, t: key_type(t)))
     const equal = code_of(change state, name: equality_name(change state, t: key_type(t)))
     const drop_key = code_of(change state, name: dropper_name(change state, t: key_type(t)))
@@ -7908,6 +7918,14 @@ function hardware_call(change state: Lowering, fact: checker.CallFact, arguments
     return -1
 end
 
+// 1 for a program with a platform under it, 0 for a kernel.
+function if_hosted(state: Lowering) returns Integer
+    if state.platform.is_empty()
+        return 0
+    end
+    return 1
+end
+
 // What `primer.kernel` does with memory as it is (`primer.memory`): reads and writes at an address and an
 // offset, and the same word seen as an address or a number.
 function memory_call(change state: Lowering, e: tree.Expr, fact: checker.CallFact, arguments: List<tree.Argument>) returns Integer
@@ -7989,6 +8007,8 @@ function memory_call(change state: Lowering, e: tree.Expr, fact: checker.CallFac
     end
     if name == "product_high"
         return operated(change state, operator: "unsigned_high", left: borrow(change state, e: arguments[0].value), right: borrow(change state, e: arguments[1].value), line: e.line)
+    else if name == "words_anywhere"  // known here, so what is for the other case is left out
+        return whole(change state, number: if_hosted(state))
     else if name == "read_word"  // eight bytes, as a UInt64
         const base = borrow(change state, e: argument_named(arguments, name: ""))
         const at = borrow(change state, e: argument_named(arguments, name: "at"))
@@ -8036,8 +8056,10 @@ function memory_call(change state: Lowering, e: tree.Expr, fact: checker.CallFac
     var bits = 64
     if name == "read_byte" or name == "write_byte"
         bits = 8
+    else if name == "read_half" or name == "write_half"
+        bits = 32
     end
-    if ["read_integer", "read_address", "read_byte", "write_integer", "write_address", "write_byte"].contains(name)
+    if ["read_integer", "read_address", "read_byte", "read_half", "write_integer", "write_address", "write_byte", "write_half"].contains(name)
         const base = borrow(change state, e: argument_named(arguments, name: ""))
         const at = borrow(change state, e: argument_named(arguments, name: "at"))
         const address = fresh(change state)  // 64 bits, as the processor adds them
@@ -9909,6 +9931,10 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
         else if name == "add_to"  // `counts.add_to(word, amount: 1)`: one lookup, and a copy of the key only when it is new
             const key = borrow_as(change state, e: arguments[0].value, t: key_t)
             const amount = borrow(change state, e: arguments[1].value)
+            if key_t == types.Type.text  // the usual key
+                step(change state, made: ir.Step.call(into: -1, name: kernel_function("text_map_add_to"), arguments: [map, key, amount, whole(change state, number: e.line)]))
+                return plain(-1)
+            end
             const hash = code_of(change state, name: hash_name(change state, t: key_t))
             const equal = code_of(change state, name: equality_name(change state, t: key_t))
             const copy_key = code_of(change state, name: copier_name(change state, t: key_t))

@@ -828,6 +828,23 @@ function folded_step(one: Step, known: List<Boolean>, numbers: List<Integer>, va
                 end
                 return [Step.whole(into: into, number: number)]
             end
+        case call(into, name, arguments)
+            // `primer.kernel`'s `in_range`, which only compares, of numbers that are known: what a check of
+            // a shift by a number or of a number's range becomes when the number is given in a call put in
+            // its caller
+            if name == "f_primer_kernel_in_range" and into >= 0 and into < values and arguments.length() == 3
+                for argument in arguments
+                    if argument < 0 or argument >= values or not known[argument]
+                        return nothing
+                    end
+                end
+                const value = numbers[arguments[0]]
+                var number = 0
+                if value >= numbers[arguments[1]] and value <= numbers[arguments[2]]
+                    number = 1
+                end
+                return [Step.whole(into: into, number: number)]
+            end
         case not_of(into, from)
             if from >= 0 and from < values and known[from] and (numbers[from] == 0 or numbers[from] == 1)
                 return [Step.whole(into: into, number: 1 - numbers[from])]
@@ -2175,6 +2192,199 @@ public function non_negative_values(routine: Function) returns List<Boolean>
         end
     end
     return nonneg
+end
+
+// ----- what a comparison shows -----
+//
+// After `if n < 2 return n end`, `n` is at least 2 wherever the function goes on: a jump on a comparison of
+// a value with a number shows the value is at least some number at the steps that no way from the beginning
+// reaches but by that jump. Only for a value that nothing changes after the comparison: a parameter no step
+// writes, or a value written once, by a step in no loop, before it. A backend leaves out the check of
+// `value - number` there when the value is at least 0, as the result is then above every Integer's least.
+
+public record Guard
+    value: Integer
+    holds: List<Boolean>  // the steps where the value is at least 0
+end
+
+public function guards_of(routine: Function) returns List<Guard>
+    var made: List<Guard> = []
+    var known: List<Boolean> = []
+    const numbers = constants_of(routine.steps, values: routine.values, parameters: routine.parameters, known: change known)
+    var makes: List<Integer> = []
+    var written_at: List<Integer> = []
+    var escaped: List<Boolean> = []
+    for index in range(1, to: routine.values)
+        makes.add(0)
+        written_at.add(-1)
+        escaped.add(false)
+    end
+    var labels: Map<Integer, Integer> = [:]
+    for position, one in routine.steps
+        const written = made_by(one)
+        if written >= 0 and written < routine.values
+            makes[written] = makes[written] + 1
+            written_at[written] = position
+        end
+        match one
+            case frame_address(into, of)
+                if of >= 0 and of < routine.values
+                    escaped[of] = true
+                end
+            case label(number)
+                labels.set(number, value: position)
+            else
+        end
+    end
+    var looped: List<Boolean> = []  // the steps in a loop: from a label to a jump back to it
+    for one in routine.steps
+        looped.add(false)
+    end
+    for position, one in routine.steps
+        const back = labels.get(jump_target(one)) else position
+        if back < position
+            for inside in range(back, to: position)
+                looped[inside] = true
+            end
+        end
+    end
+    const everywhere = reached_steps(routine, labels: labels, without: -1)
+    for position, one in routine.steps
+        if made.length() >= 16 or position + 1 >= routine.steps.length()
+            break
+        end
+        var tested = -1
+        var operator = ""
+        var left = -1
+        var right = -1
+        match one
+            case compare(into, compared, a, b)
+                tested = into
+                operator = compared.copy()
+                left = a
+                right = b
+            else
+                continue
+        end
+        var when_zero = false  // the jump is taken when the comparison does not hold
+        var target = -1
+        match routine.steps[position + 1]
+            case jump_if_zero(value, to)
+                if value == tested
+                    when_zero = true
+                    target = to
+                end
+            case jump_if_not_zero(value, to)
+                if value == tested
+                    target = to
+                end
+            else
+                continue
+        end
+        if target < 0 or left < 0 or right < 0 or left >= routine.values or right >= routine.values
+            continue
+        end
+        // what holds where the jump goes, as `value >= least`
+        var value = -1
+        var least = -1
+        if known[right] and not known[left] and numbers[right] < 1000000000000
+            value = left
+            const bound = numbers[right]
+            if (operator == "<" and when_zero) or (operator == ">=" and not when_zero)
+                least = bound
+            else if (operator == "<=" and when_zero) or (operator == ">" and not when_zero)
+                least = bound + 1
+            end
+        else if known[left] and not known[right] and numbers[left] < 1000000000000
+            value = right
+            const bound = numbers[left]
+            if (operator == ">" and when_zero) or (operator == "<=" and not when_zero)
+                least = bound
+            else if (operator == ">=" and when_zero) or (operator == "<" and not when_zero)
+                least = bound + 1
+            end
+        end
+        if value < 0 or least < 0 or escaped[value]
+            continue
+        end
+        const unchanged = (value < routine.parameters and makes[value] == 0) or (value >= routine.parameters and makes[value] == 1 and written_at[value] < position and not looped[written_at[value]])
+        if not unchanged
+            continue
+        end
+        const others = reached_steps(routine, labels: labels, without: position + 1)
+        var holds: List<Boolean> = []
+        var any = false
+        for at, reached in everywhere
+            const only_by_jump = reached and not others[at]
+            holds.add(only_by_jump)
+            any = any or only_by_jump
+        end
+        if any
+            made.add(Guard(value: value, holds: move holds))
+        end
+    end
+    return made
+end
+
+// The label a step jumps to, or -1.
+function jump_target(one: Step) returns Integer
+    match one
+        case jump(to)
+            return to
+        case jump_if_zero(value, to)
+            return to
+        case jump_if_not_zero(value, to)
+            return to
+        else
+            return -1
+    end
+end
+
+// The steps that a way from the beginning of the function reaches, without the jump of the step `without`
+// (-1 for none), which may still go on to the step after it.
+function reached_steps(routine: Function, labels: Map<Integer, Integer>, without: Integer) returns List<Boolean>
+    var reached: List<Boolean> = []
+    for one in routine.steps
+        reached.add(false)
+    end
+    if routine.steps.is_empty()
+        return reached
+    end
+    var waiting = [0]
+    reached[0] = true
+    while not waiting.is_empty()
+        const at = waiting.pop() else 0
+        var next: List<Integer> = []
+        match routine.steps[at]
+            case jump(to)
+                next.add(labels.get(to) else -1)
+            case jump_if_zero(value, to)
+                next.add(at + 1)
+                if at != without
+                    next.add(labels.get(to) else -1)
+                end
+            case jump_if_not_zero(value, to)
+                next.add(at + 1)
+                if at != without
+                    next.add(labels.get(to) else -1)
+                end
+            case give(value)
+                next = []
+            case leave
+                next = []
+            case ended(line)
+                next = []
+            else
+                next.add(at + 1)
+        end
+        for step_at in next
+            if step_at >= 0 and step_at < reached.length() and not reached[step_at]
+                reached[step_at] = true
+                waiting.add(step_at)
+            end
+        end
+    end
+    return reached
 end
 
 // ----- for a debugger (`primer build --debug`) -----

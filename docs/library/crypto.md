@@ -15,7 +15,8 @@ const good = try crypto.check_password(attempt, hash: stored)
 const token = crypto.new_token()                        // for a session or a link
 ```
 
-All of it is written in Primer: SECURITY.md says how it was checked.
+It is written in Primer, but for the compression of SHA-256 in a program for a Mac with Apple's
+processors, which their own instructions do. SECURITY.md says how it was checked.
 
 Its functions use `random`.
 

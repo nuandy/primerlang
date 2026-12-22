@@ -130,7 +130,7 @@ each takes: see [the benchmarks](benchmarks/README.md).
 
 ## Status
 
-Primer is at **v0.1.1**: the self-hosted compiler, native ARM64 and x86-64 backends, standard library and
+Primer is at **v0.1.2**: the self-hosted compiler, native ARM64 and x86-64 backends, standard library and
 tooling work on Linux and macOS. Windows is not supported yet, and parts of the language and standard
 library may still evolve before 1.0. See [not built yet](docs/reference.md#not-built-yet) and the
 [roadmap](docs/roadmap.md).
