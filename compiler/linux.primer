@@ -2332,12 +2332,16 @@ end
 // they are small. A thread that ends gives its lists to all (`give_all_back`).
 public function allocate(size: Integer) returns Integer
     uses hardware
-    var power = 64 - memory.leading_zeros(size + 7)  // the least power of 2 that holds it and its 8 bytes
-    if power < 5
-        power = 5
-    end
-    if power > 40 or size < 0
-        stop_plainly("Out of memory.\n")
+    // The least power of 2 that holds it and its 8 bytes. The smallest by comparisons, which the processor
+    // foresees: worked out from the size, everything after would wait for the size to be known.
+    var power = 5
+    if memory.outside(size, count: 57)  // below 0 too
+        power = 64 - memory.leading_zeros(size + 7)
+        if power > 40 or size < 0
+            stop_plainly("Out of memory.\n")
+        end
+    else if size > 24
+        power = 6
     end
     const head = memory.offset_words(own_heads(), count: power)
     const block = memory.read_integer(head, at: 0)

@@ -1194,7 +1194,9 @@ function encoded(setting: Setting, ops: List<arm64.Op>, check: Boolean, change s
             return nothing
         end
         const object = "{setting.work}/program.o"
-        const made = process.run(setting.compiler, arguments: ["--target=aarch64-none-elf", "-c", assembly.copy(), "-o", object.copy()]) else
+        // with the instructions for SHA-256 that every processor of Apple's has (arm64.sha256_blocks): the
+        // bytes are compared all the same
+        const made = process.run(setting.compiler, arguments: ["--target=aarch64-none-elf", "-march=armv8-a+sha2", "-c", assembly.copy(), "-o", object.copy()]) else
             said = said + "{error.message}.\n"
             return nothing
         end
