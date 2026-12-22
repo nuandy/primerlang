@@ -53,7 +53,7 @@ end
 // The standard modules that are written in Primer. Each is a file in the `library` folder, and is found
 // there when it is imported. This list is for messages.
 public function written_in_primer() returns List<Text>
-    return ["aead", "argon2", "collections", "crypto", "csv", "curve25519", "der", "ecdsa", "encoding", "gzip", "http", "https", "io", "json", "math", "mldsa", "mlkem", "modular", "options", "paths", "pattern", "rng", "rsa", "secrets", "semver", "store", "tar", "time", "tls", "toml", "url", "x509"]
+    return ["aead", "argon2", "collections", "crypto", "csv", "curve25519", "der", "ecdsa", "encoding", "gzip", "http", "https", "io", "json", "math", "mldsa", "mlkem", "modular", "options", "paths", "pattern", "postgres", "rng", "rsa", "secrets", "semver", "store", "tar", "time", "tls", "toml", "url", "x509"]
 end
 
 // The fields of the records that the language defines, or an empty list for any other name.
@@ -128,7 +128,7 @@ public function module_functions(module_name: Text) returns List<Text>
     else if module_name == "hardware"
         return ["at", "barrier", "boot_info", "clean_data_cache", "code_end", "copy_from_user", "copy_to_user", "disable_interrupts", "enable_interrupts", "enter_user", "flush_data_cache", "forget_all_translations", "forget_asid", "forget_translation", "forget_translation_asid", "forget_translations", "hvc", "image_end", "image_start", "instruction_barrier", "invalidate_data_cache", "invalidate_instruction_cache", "invalidate_instruction_cache_at", "memory_barrier", "read_byte", "read_system", "read_word", "read_word32", "secondary_entry", "send_event", "smc", "svc", "svc6", "wait", "wait_event", "write_byte", "write_system", "write_word", "write_word32", "zero_cache_line"]
     else if module_name == "memory"
-        return ["address_of", "allocate", "as_address", "as_integer", "atomic_add", "atomic_read", "atomic_swap_if", "atomic_write", "as_float", "as_word", "buffer_add", "from_word", "call_0", "change_wiping", "drop_channel", "call_1", "call_2", "call_closure", "copy", "copy_value", "description_of", "drop_value", "float_bits", "float_of_bits", "frame", "constants", "product_error", "free", "function_address", "is_null", "list_add", "new_box", "new_bytes", "new_list", "new_text", "nothing_of", "offset", "offset_words", "outside", "written_text", "leading_zeros", "product_high", "owned_bytes", "owned_text", "read_address", "read_byte", "read_int32", "read_integer", "json_float", "scratch", "text_view", "trace_store", "trace_connection", "recorded_connection", "read_word", "read_uint128", "write_uint128", "as_int128", "as_uint128", "regrow", "hash_of", "show_float", "shut_connection", "state", "stop", "system_call", "text_from", "thread", "wipe", "write_address", "write_byte", "write_integer"]
+        return ["address_of", "allocate", "as_address", "as_integer", "atomic_add", "atomic_read", "atomic_swap_if", "atomic_write", "as_float", "as_word", "buffer_add", "from_word", "call_0", "change_wiping", "drop_channel", "call_1", "call_2", "call_closure", "copy", "copy_value", "description_of", "drop_value", "float_bits", "float_of_bits", "frame", "constants", "product_error", "free", "function_address", "is_null", "list_add", "new_box", "new_bytes", "new_list", "new_text", "nothing_of", "offset", "offset_words", "outside", "written_text", "leading_zeros", "product_high", "owned_bytes", "owned_text", "read_address", "read_byte", "read_int32", "read_integer", "json_float", "scratch", "text_view", "trace_store", "trace_connection", "recorded_connection", "read_word", "read_half", "write_half", "words_anywhere", "read_uint128", "write_uint128", "as_int128", "as_uint128", "regrow", "hash_of", "show_float", "shut_connection", "state", "stop", "system_call", "text_from", "thread", "wipe", "write_address", "write_byte", "write_integer"]
     end
     return []
 end
@@ -170,6 +170,12 @@ function memory_function(name: Text) returns Signature?
         return plain([takes("number", type: types.Type.sized(name: "Int128"))], result: types.Type.sized(name: "UInt128"))
     else if name == "read_word"  // eight bytes, wherever they are, as a UInt64
         return plain([takes("address", type: address.copy()), at.copy()], result: types.Type.sized(name: "UInt64"))
+    else if name == "read_half"  // four bytes, wherever they are, as a UInt64
+        return plain([takes("address", type: address.copy()), at.copy()], result: types.Type.sized(name: "UInt64"))
+    else if name == "write_half"  // the low four bytes of a word
+        return plain([takes("address", type: address.copy()), at.copy(), takes("value", type: types.Type.sized(name: "UInt64"))], result: types.Type.no_value)
+    else if name == "words_anywhere"  // whether a word may be read and written at any address: in a program, but not in a kernel, whose memory may have no MMU
+        return plain([], result: types.Type.boolean)
     else if name == "write_byte"
         return plain([takes("address", type: address.copy()), at.copy(), takes("value", type: types.Type.byte)], result: types.Type.no_value)
     else if name == "write_integer"
