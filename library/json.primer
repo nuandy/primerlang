@@ -301,11 +301,8 @@ public function write_lines(value: Value) returns Text
     return written.to_text() else ""
 end
 
-// A new line and the spaces that begin it. Nothing when everything goes on one line (`indent` below 0).
+// A new line and the spaces that begin it.
 function new_line(change written: Bytes, indent: Integer)
-    if indent < 0
-        return
-    end
     written.add(10)
     for space in range(1, to: indent * 4)
         written.add(32)
@@ -340,10 +337,12 @@ function write_into(change written: Bytes, value: Value, indent: Integer)
                     written.add(44)
                 end
                 first = false
-                new_line(change written, indent: deeper)
+                if deeper >= 0
+                    new_line(change written, indent: deeper)
+                end
                 write_into(change written, value: one, indent: deeper)
             end
-            if not held.is_empty()
+            if indent >= 0 and not held.is_empty()
                 new_line(change written, indent: indent)
             end
             written.add(93)
@@ -355,7 +354,9 @@ function write_into(change written: Bytes, value: Value, indent: Integer)
                     written.add(44)
                 end
                 first = false
-                new_line(change written, indent: deeper)
+                if deeper >= 0
+                    new_line(change written, indent: deeper)
+                end
                 write_text(change written, text: name)
                 written.add(58)
                 if indent >= 0
@@ -363,7 +364,7 @@ function write_into(change written: Bytes, value: Value, indent: Integer)
                 end
                 write_into(change written, value: one, indent: deeper)
             end
-            if not held.is_empty()
+            if indent >= 0 and not held.is_empty()
                 new_line(change written, indent: indent)
             end
             written.add(125)
@@ -437,8 +438,7 @@ public function parse(text: Text) returns Value fails JsonError
 
     var reader = Reader(data: text.to_bytes(), position: 0)
     const value = try parse_value(change reader, depth: 0)
-    skip_spaces(change reader)
-    if reader.position < reader.data.length()
+    if next_byte(change reader) >= 0
         fail problem(reader, what: "expected the end of the text, but found {found_at(reader)}")
     end
     return value
@@ -477,24 +477,21 @@ function found_at(reader: Reader) returns Text
     return "`{character}`"
 end
 
-function skip_spaces(change reader: Reader)
-    while reader.position < reader.data.length()
-        const code = reader.data[reader.position]
-        if code != 32 and code != 10 and code != 13 and code != 9
-            return
+// The next character that is no space, as its first byte, or -1 where the text ends: the reader is then at
+// it. Every `,`, `:` and bracket, and the beginning of every value, is looked for with this, once.
+function next_byte(change reader: Reader) returns Integer
+    var at = reader.position
+    const length = reader.data.length()
+    while at < length
+        const code = reader.data[at].to_integer()
+        if code > 32 or (code != 32 and code != 10 and code != 13 and code != 9)
+            reader.position = at
+            return code
         end
-        reader.position = reader.position + 1
+        at = at + 1
     end
-end
-
-// The one character `code`, a `,`, a `:` or a bracket, if it is next: taken. As `takes`, with no word made
-// into bytes first, for what comes after every value.
-function takes_byte(change reader: Reader, code: Byte) returns Boolean
-    if reader.position < reader.data.length() and reader.data[reader.position] == code
-        reader.position = reader.position + 1
-        return true
-    end
-    return false
+    reader.position = at
+    return -1
 end
 
 // True, and steps over it, if the text goes on with `word` here.
@@ -512,11 +509,10 @@ function takes(change reader: Reader, word: Text) returns Boolean
 end
 
 function parse_value(change reader: Reader, depth: Integer) returns Value fails JsonError
-    skip_spaces(change reader)
-    if reader.position >= reader.data.length()
+    const code = next_byte(change reader)
+    if code < 0
         fail problem(reader, what: "the text ends where a value should begin")
     end
-    const code = reader.data[reader.position]
     if code == 123
         return try parse_object(change reader, depth: depth + 1)
     else if code == 91
@@ -525,11 +521,11 @@ function parse_value(change reader: Reader, depth: Integer) returns Value fails 
         return Value.text(value: try parse_text(change reader))
     else if code == 45 or (code >= 48 and code <= 57)
         return try parse_number(change reader)
-    else if takes(change reader, word: "true")
+    else if code == 116 and takes(change reader, word: "true")
         return Value.boolean(value: true)
-    else if takes(change reader, word: "false")
+    else if code == 102 and takes(change reader, word: "false")
         return Value.boolean(value: false)
-    else if takes(change reader, word: "null")
+    else if code == 110 and takes(change reader, word: "null")
         return Value.null
     end
     fail problem(reader, what: "expected a value, but found {found_at(reader)}")
@@ -541,23 +537,23 @@ function parse_list(change reader: Reader, depth: Integer) returns Value fails J
     end
     reader.position = reader.position + 1
     var held: List<Value> = []
-    skip_spaces(change reader)
-    if takes_byte(change reader, code: 93)
+    if next_byte(change reader) == 93
+        reader.position = reader.position + 1
         return Value.list(items: move held)
     end
     var more = true
     while more
         const one = try parse_value(change reader, depth: depth)
         held.add(move one)
-        skip_spaces(change reader)
-        if reader.position >= reader.data.length()
-            fail problem(reader, what: "the text ends inside a list: expected `,` or `]`")
-        end
-        if takes_byte(change reader, code: 93)
+        const after = next_byte(change reader)
+        if after == 93
             more = false
-        else if not takes_byte(change reader, code: 44)
+        else if after < 0
+            fail problem(reader, what: "the text ends inside a list: expected `,` or `]`")
+        else if after != 44
             fail problem(reader, what: "expected `,` or `]` in a list, but found {found_at(reader)}")
         end
+        reader.position = reader.position + 1
     end
     return Value.list(items: move held)
 end
@@ -568,38 +564,39 @@ function parse_object(change reader: Reader, depth: Integer) returns Value fails
     end
     reader.position = reader.position + 1
     var held: Map<Text, Value> = [:]
-    skip_spaces(change reader)
-    if takes_byte(change reader, code: 125)
+    if next_byte(change reader) == 125
+        reader.position = reader.position + 1
         return Value.object(fields: move held)
     end
     var more = true
     while more
-        skip_spaces(change reader)
-        if reader.position >= reader.data.length()
+        const begins = next_byte(change reader)
+        if begins < 0
             fail problem(reader, what: "the text ends inside an object: expected the name of a field")
         end
-        if reader.data[reader.position] != 34
+        if begins != 34
             fail problem(reader, what: "expected the name of a field in double quotes, but found {found_at(reader)}")
         end
         const name = try parse_text(change reader)
-        skip_spaces(change reader)
-        if reader.position >= reader.data.length()
+        const between = next_byte(change reader)
+        if between < 0
             fail problem(reader, what: "the text ends inside an object: expected `:`")
         end
-        if not takes_byte(change reader, code: 58)
+        if between != 58
             fail problem(reader, what: "expected `:` after the name of a field, but found {found_at(reader)}")
         end
+        reader.position = reader.position + 1
         const one = try parse_value(change reader, depth: depth)
         held.set(move name, value: move one)  // a name that comes twice keeps its last value
-        skip_spaces(change reader)
-        if reader.position >= reader.data.length()
-            fail problem(reader, what: "the text ends inside an object: expected `,` or `\}`")
-        end
-        if takes_byte(change reader, code: 125)
+        const after = next_byte(change reader)
+        if after == 125
             more = false
-        else if not takes_byte(change reader, code: 44)
+        else if after < 0
+            fail problem(reader, what: "the text ends inside an object: expected `,` or `\}`")
+        else if after != 44
             fail problem(reader, what: "expected `,` or `\}` in an object, but found {found_at(reader)}")
         end
+        reader.position = reader.position + 1
     end
     return Value.object(fields: move held)
 end

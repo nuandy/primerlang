@@ -30,13 +30,13 @@ and 3 to 5 for Python), after one that is not counted.
 
 | Benchmark | Primer | Rust | Rust, checked | Go | Python |
 |---|---|---|---|---|---|
-| fib | 27.2 ms | 13.8 ms | 21.4 ms | 20.4 ms | 458.9 ms |
-| sieve | 39.4 ms | 37.4 ms | 37.1 ms | 34.4 ms | 3,188.7 ms |
-| trees | **397.7 ms** | 606.7 ms | 624.0 ms | 504.9 ms | 2,619.8 ms |
-| words | 128.0 ms | 126.7 ms | 126.9 ms | 103.7 ms | 534.9 ms |
-| sha | 84.2 ms | 132.9 ms | 133.1 ms | 53.7 ms | 2,522.9 ms |
-| json_bench | 143.7 ms | 114.2 ms | 113.4 ms | 223.9 ms | 239.7 ms |
-| hello | **0.9 ms** | 1.0 ms | 1.0 ms | 1.3 ms | 10.6 ms |
+| fib | 27.7 ms | 13.7 ms | 20.3 ms | 21.4 ms | 477.6 ms |
+| sieve | 40.0 ms | 36.9 ms | 37.9 ms | 34.6 ms | 3,207.8 ms |
+| trees | **355.1 ms** | 643.7 ms | 676.6 ms | 519.4 ms | 2,691.7 ms |
+| words | **100.1 ms** | 135.9 ms | 140.0 ms | 107.6 ms | 552.9 ms |
+| sha | 76.8 ms | 134.9 ms | 134.8 ms | 55.0 ms | 2,602.3 ms |
+| json_bench | **107.6 ms** | 120.7 ms | 120.4 ms | 230.5 ms | 245.8 ms |
+| hello | 1.0 ms | 1.0 ms | 0.9 ms | 1.3 ms | 10.8 ms |
 
 The most memory each used at once, and how large the programs are:
 
@@ -56,8 +56,8 @@ sum and product of Integers.
 
 ## What the numbers mean
 
-- **Primer is close to Rust where a program does arithmetic and indexing** (`fib`, `sieve`): `sieve` is 5
-  percent slower than Rust as it is built for a release. `fib` is 27 percent slower than Rust that checks
+- **Primer is close to Rust where a program does arithmetic and indexing** (`fib`, `sieve`): `sieve` is 8
+  percent slower than Rust as it is built for a release. `fib` is 36 percent slower than Rust that checks
   for overflow too, which keeps `n` and the first result in registers through the calls and makes its
   frame in fewer instructions; Rust without the checks turns one of the two calls into a loop.
 - **Taking and giving back memory is cheap.** Every value has one owner and is given back where the owner
@@ -68,8 +68,9 @@ sum and product of Integers.
   Rust's `sha2` do: `primer.crypto`'s compression of the blocks is written in Primer, and a program built
   for macOS on ARM64 calls `sha256h` and the others in its place (`compiler/arm64.primer`). Elsewhere it is
   the function written in Primer, several times slower. About 65 ms of Primer's time is making the 64 MiB.
-- **`words`** is as fast in Primer as in Rust, and Go is faster than both.
-- **JSON.** Rust has no JSON of its own: this uses `serde_json`, into its `Value`, a tree of values like
+- **`words`** is 7 percent faster in Primer than in Go, and 26 percent faster than in Rust, whose map hashes
+  with SipHash-1-3 as Primer's does.
+- **JSON.** Primer is 11 percent faster than Rust here. Rust has no JSON of its own: this uses `serde_json`, into its `Value`, a tree of values like
   `json.Value`. Rust that reads JSON into records of its own (`#[derive(Deserialize)]`) is faster still.
   Go's `encoding/json` and Python's `json` are their standard libraries, Python's written in C.
 - **Python** is here as a measure, not a rival: most of it is the interpreter going around a loop.
@@ -105,6 +106,23 @@ calls when it is used three times, not six; no check of `n - 1` where a comparis
 | words | 135.6 ms | 128.0 ms |
 | sha | 496.6 ms | 84.2 ms |
 | json_bench | 154.1 ms | 143.7 ms |
+
+Then, for `words` and `json_bench`: texts copied, compared, hashed and counted a word at a time and not a
+byte; the digits of a number made all at once; a map with `Text` keys looked up once to find an entry or
+add it, by functions made for texts; less work in taking and giving back a block; a JSON reader that looks
+for the next character once; and on ARM64, what a function is given, and gives a call, kept in x1 to x8
+where it does not live through a call. Before and after, the median of 10 runs, one after the other:
+
+| Benchmark | Primer before | Primer after |
+|---|---|---|
+| fib | 27.8 ms | 27.7 ms |
+| sieve | 39.7 ms | 41.5 ms |
+| trees | 414.5 ms | 353.6 ms |
+| words | 132.7 ms | 100.2 ms |
+| sha | 88.4 ms | 77.9 ms |
+| json_bench | 146.8 ms | 107.7 ms |
+
+`sieve` was faster before in one such comparison and after in the next (42.3 and 41.2 ms).
 
 ## What these do not say
 
