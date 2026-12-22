@@ -1,0 +1,306 @@
+=== hypervisor: typecheck, effects, and native ARM64 build for macOS and Linux
+--- file main.primer
+module main
+
+import primer.console
+import primer.hypervisor
+
+function step_vm(vm: hypervisor.Vm) returns Integer
+    uses console
+    vm.set_reg(32, value: 0x4020_0000)
+    vm.set_reg(33, value: 0x3c5)
+    vm.set_irq(false)
+    vm.unmask_vtimer()
+    const pc = vm.get_reg(32)
+    const ev = vm.run() else
+        console.print(error.message)
+        return 1
+    end
+    if ev.kind == 1
+        vm.mmio_reply(0)
+    end
+    return pc + ev.address + ev.size + ev.reg + ev.value + ev.pc
+end
+
+function main() returns Integer
+    uses console, hypervisor
+    const vm = hypervisor.create(64) else
+        console.print(error.message)
+        return 1
+    end
+    vm.write_memory(0x4020_0000, data: "hi".to_bytes()) else
+        return 1
+    end
+    const got = vm.read_memory(0x4020_0000, length: 2) else
+        return 1
+    end
+    const n = step_vm(vm) + got.length()
+    vm.close()
+    return n
+end
+--- check
+--- prints
+main.primer: no errors.
+--- primer check --effects main.primer
+--- prints
+console
+hypervisor
+--- primer build main.primer --target macos-arm64 -o hv_macos
+--- prints
+Built hv_macos, a program for macOS on ARM64.
+--- primer build main.primer --target linux-arm64 -o hv_linux
+--- prints
+Built hv_linux, a program for Linux on ARM64.
+=== hypervisor: missing uses hypervisor effect is rejected
+--- file main.primer
+module main
+
+import primer.hypervisor
+
+function main() returns Integer
+    const vm = hypervisor.create(64) else return 1
+    vm.close()
+    return 0
+end
+--- primer check main.primer
+--- status 1
+--- says
+main.primer:6:27: error: `hypervisor.create` uses `hypervisor`, but function `main` does not declare it. Add `uses hypervisor` under its signature.
+        const vm = hypervisor.create(64) else return 1
+                              ^
+
+1 error(s). The program was not run.
+=== hypervisor: Vm handle cannot be copied
+--- file main.primer
+module main
+
+import primer.hypervisor
+
+function main() returns Integer
+    uses hypervisor
+    const vm = hypervisor.create(64) else return 1
+    const other = vm.copy()
+    other.close()
+    return 0
+end
+--- primer check main.primer
+--- status 1
+--- says
+main.primer:8:22: error: A vm cannot be copied. It has one owner: lend it to the functions that use it, or give it away with `move`.
+        const other = vm.copy()
+                         ^
+
+1 error(s). The program was not run.
+=== hypervisor: a guest runs, and what it asks of the program comes to it
+--- needs a hypervisor
+--- file main.primer
+module main
+
+import primer.console
+import primer.hypervisor
+
+// The bytes of instructions, each a number of 32 bits, the lowest byte first.
+function code(instructions: List<Integer>) returns Bytes
+    var made: Bytes = []
+    for one in instructions
+        for place in [0, 8, 16, 24]
+            made.add(one.shifted_right(place).bit_and(255).to_byte() else 0)
+        end
+    end
+    return made
+end
+
+function past_the_end(vm: hypervisor.Vm)
+    uses console
+    vm.write_memory(0x4100_0000 - 1, data: [1, 2]) else
+        console.print(error.message)
+        return
+    end
+    console.print("written past the end")
+end
+
+function main() returns Integer
+    uses console, hypervisor
+    const vm = hypervisor.create(16) else
+        console.print(error.message)
+        return 1
+    end
+    const guest = code([
+        0xd2a1_2001,  // movz x1,#0x0900,lsl #16
+        0xd280_0822,  // movz x2,#65
+        0xb900_0022,  // str w2,[x1]
+        0xb940_1823,  // ldr w3,[x1,#0x18]
+        0x9100_0463,  // add x3,x3,#1
+        0xb900_0023,  // str w3,[x1]
+        0xd2a8_0404,  // movz x4,#0x4020,lsl #16
+        0xf900_8083,  // str x3,[x4,#0x100]
+        0xd280_09a0,  // movz x0,#77
+        0xd400_0002,  // hvc #0
+        0xb900_0026,  // str w6,[x1]
+        0xd280_7d05,  // movz x5,#1000
+        0xd51b_e305,  // msr cntv_tval_el0,x5
+        0xd280_0025,  // movz x5,#1
+        0xd51b_e325,  // msr cntv_ctl_el0,x5
+        0x1400_0000   // b 1b
+    ])
+    vm.write_memory(0x4020_0000, data: guest) else return 1
+    past_the_end(vm)
+    vm.set_reg(0, value: 7)
+    vm.set_reg(50, value: 99)  // there is none: nothing is changed
+    vm.set_reg(-1, value: 99)
+    vm.set_reg(31, value: 0x4030_0000)
+    vm.set_reg(32, value: 0x4020_0000)
+    vm.set_reg(33, value: 0x3c5)
+    console.print("x0 {vm.get_reg(0)}, no register {vm.get_reg(50)}, sp {vm.get_reg(31)}, pc {vm.get_reg(32)}, state {vm.get_reg(33)}")
+    var going = true
+    while going
+        const ev = vm.run() else
+            console.print(error.message)
+            return 1
+        end
+        console.print("kind {ev.kind} address {ev.address} size {ev.size} value {ev.value}")
+        if ev.kind == 1
+            vm.mmio_reply(41)
+        else if ev.kind == 3
+            vm.set_reg(6, value: 5)
+        else if ev.kind != 2
+            going = false
+        end
+    end
+    const kept = vm.read_memory(0x4020_0100, length: 8) else return 1
+    console.print("x3 {vm.get_reg(3)}, memory {kept}")
+    vm.close()
+    const after = vm.run() else
+        console.print(error.message)
+        return 0
+    end
+    return after.kind
+end
+--- file run.sh
+# A program that makes a virtual machine on macOS has to be signed with the entitlement for it.
+if [ "$(uname -s)" = Darwin ]; then
+    cat > e.plist <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>
+END
+    codesign --force --sign - --entitlements e.plist made 2> /dev/null || exit 1
+fi
+exec ./made
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh run.sh
+--- prints
+Guest memory write out of bounds at 1090519039.
+x0 7, no register 0, sp 1076887552, pc 1075838976, state 965
+kind 2 address 150994944 size 4 value 65
+kind 1 address 150994968 size 4 value 0
+kind 2 address 150994944 size 4 value 42
+kind 3 address 0 size 0 value 77
+kind 2 address 150994944 size 4 value 5
+kind 4 address 0 size 0 value 27
+x3 42, memory [42, 0, 0, 0, 0, 0, 0, 0]
+VM is closed.
+=== hypervisor: a guest is interrupted by its timer, again and again, and turns itself off
+--- needs a hypervisor that interrupts its guests
+--- file main.primer
+module main
+
+import primer.console
+import primer.hypervisor
+
+// The bytes of instructions, each a number of 32 bits, the lowest byte first.
+function code(instructions: List<Integer>) returns Bytes
+    var made: Bytes = []
+    for one in instructions
+        for place in [0, 8, 16, 24]
+            made.add(one.shifted_right(place).bit_and(255).to_byte() else 0)
+        end
+    end
+    return made
+end
+
+function main() returns Integer
+    uses console, hypervisor
+    const vm = hypervisor.create(16) else
+        console.print(error.message)
+        return 1
+    end
+    const guest = code([
+        0xd2a8_0409,  // movz x9,#0x4020,lsl #16
+        0x9120_0129,  // add x9,x9,#0x800
+        0xd518_c009,  // msr vbar_el1,x9
+        0xd503_3fdf,  // isb
+        0xd2a1_2001,  // movz x1,#0x0900,lsl #16
+        0xd280_0005,  // movz x5,#0
+        0xd280_7d03,  // movz x3,#1000
+        0xd51b_e303,  // msr cntv_tval_el0,x3
+        0xd280_0023,  // movz x3,#1
+        0xd51b_e323,  // msr cntv_ctl_el0,x3
+        0xd503_42ff,  // msr daifclr,#2
+        0x1400_0000   // b 1b
+    ])
+    const on_interrupt = code([
+        0x9100_04a5,  // add x5,x5,#1
+        0xb900_0025,  // str w5,[x1]
+        0xf100_0cbf,  // cmp x5,#3
+        0x5400_00a0,  // b.eq 2f
+        0xd280_7d03,  // movz x3,#1000
+        0xd51b_e303,  // msr cntv_tval_el0,x3
+        0xb900_1025,  // str w5,[x1,#0x10]
+        0xd69f_03e0,  // eret
+        0xd280_0100,  // movz x0,#8
+        0xf2b0_8000,  // movk x0,#0x8400,lsl #16
+        0xd400_0002,  // hvc #0
+        0x1400_0000   // b 1b
+    ])
+    vm.write_memory(0x4020_0000, data: guest) else return 1
+    vm.write_memory(0x4020_0a80, data: on_interrupt) else return 1  // the entry for an interrupt, at 0x280 of the table
+    vm.set_reg(32, value: 0x4020_0000)
+    vm.set_reg(33, value: 0x3c5)
+    var pending = false
+    while true
+        vm.set_irq(pending)
+        const ev = vm.run() else
+            console.print(error.message)
+            return 1
+        end
+        if ev.kind == 4
+            console.print("timer {ev.value}")
+            pending = true
+        else if ev.kind == 2 and ev.address == 0x0900_0000
+            console.print("interrupt {ev.value}")
+        else if ev.kind == 2  // the guest is done with the interrupt
+            pending = false
+            vm.unmask_vtimer()
+        else
+            console.print("kind {ev.kind} value {ev.value}")
+            return 0
+        end
+    end
+    return 1
+end
+--- file run.sh
+# A program that makes a virtual machine on macOS has to be signed with the entitlement for it.
+if [ "$(uname -s)" = Darwin ]; then
+    cat > e.plist <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>
+END
+    codesign --force --sign - --entitlements e.plist made 2> /dev/null || exit 1
+fi
+exec ./made
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh run.sh
+--- prints
+timer 27
+interrupt 1
+timer 27
+interrupt 2
+timer 27
+interrupt 3
+kind 5 value 2214592520

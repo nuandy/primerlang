@@ -885,18 +885,18 @@ function checked_roles() returns List<Text>
 end
 
 function hook_names() returns List<Text>
-    return ["allocate", "free", "grow", "print", "stopped", "faulted", "interrupted", "task_group", "task_start", "task_wait", "task_ended", "hash_secret", "task_failed", "task_limit", "task_within", "program_started", "program_ended", "main_failed", "task_began", "signalled"]
+    return ["allocate", "free", "grow", "print", "stopped", "faulted", "interrupted", "trapped", "core_started", "exited", "task_group", "task_start", "task_wait", "task_ended", "hash_secret", "task_failed", "task_limit", "task_within", "program_started", "program_ended", "main_failed", "task_began", "signalled"]
 end
 
 // How each is declared: its parameters' types, and what it gives back.
 function hook_shape(name: Text) returns List<types.Type>
     if name == "print" or name == "main_failed"
         return [types.Type.text]
-    else if name == "signalled"
+    else if name == "signalled" or name == "core_started" or name == "exited"
         return [types.Type.integer]
     else if name == "stopped"
         return [types.Type.integer, types.Type.text]
-    else if name == "faulted"
+    else if name == "faulted" or name == "trapped"
         return [types.Type.integer, types.Type.integer, types.Type.integer, types.Type.integer]
     else if name == "task_start"
         return [types.Type.integer, types.Type.integer, types.Type.integer, types.Type.integer, types.Type.integer]
@@ -911,7 +911,7 @@ function hook_shape(name: Text) returns List<types.Type>
 end
 
 function hook_gives(name: Text) returns types.Type
-    if name == "allocate" or name == "grow" or name == "interrupted" or name == "task_group" or name == "hash_secret" or name == "task_wait"
+    if name == "allocate" or name == "grow" or name == "interrupted" or name == "trapped" or name == "task_group" or name == "hash_secret" or name == "task_wait"
         return types.Type.integer
     end
     return types.Type.no_value
@@ -932,6 +932,12 @@ function hook_written(name: Text) returns Text
         return "function faulted(entry: Integer, syndrome: Integer, address: Integer, at: Integer)"
     else if name == "interrupted"
         return "function interrupted(frame: Integer) returns Integer"
+    else if name == "trapped"
+        return "function trapped(frame: Integer, entry: Integer, syndrome: Integer, address: Integer) returns Integer"
+    else if name == "core_started"
+        return "function core_started(context: Integer)"
+    else if name == "exited"
+        return "function exited(status: Integer)"
     else if name == "task_group"
         return "function task_group() returns Integer"
     else if name == "task_start"
@@ -1514,7 +1520,7 @@ end
 // Whether a call of a standard module is one that the platform of a program built natively does: in
 // `primer.linux`, as `files_read` for `files.read`. One that it does not is refused here, with its line.
 function is_platform_call(change state: Lowering, fact: checker.CallFact, e: tree.Expr) returns Boolean
-    if state.platform.is_empty() or not ["files", "environment", "clock", "process", "console", "random", "network"].contains(fact.module) or (fact.module == "console" and fact.name == "print")
+    if state.platform.is_empty() or not ["files", "environment", "clock", "process", "console", "random", "network", "hypervisor"].contains(fact.module) or (fact.module == "console" and fact.name == "print")
         return false
     end
     const target = checker.find_function(state.context.world, module_name: state.platform, name: "{fact.module}_{fact.name}", receiver: "")
@@ -7797,16 +7803,105 @@ function hardware_call(change state: Lowering, fact: checker.CallFact, arguments
     else if fact.name == "forget_translations"
         step(change state, made: ir.Step.forget_translations)
         return -1
+    else if ["forget_all_translations", "invalidate_instruction_cache", "wait_event", "send_event", "memory_barrier"].contains(fact.name)
+        step(change state, made: ir.Step.hardware_op(name: fact.name.copy()))
+        return -1
+    else if ["boot_info", "image_start", "code_end", "image_end", "secondary_entry"].contains(fact.name)
+        const made = fresh(change state)
+        if fact.name == "boot_info"
+            const slot = fresh(change state)
+            step(change state, made: ir.Step.symbol(into: slot, name: "primer_boot_info"))
+            step(change state, made: ir.Step.load(into: made, address: slot, bits: 64))
+        else if fact.name == "image_start"
+            step(change state, made: ir.Step.symbol(into: made, name: "primer_image_start"))
+        else if fact.name == "code_end"
+            step(change state, made: ir.Step.symbol(into: made, name: "primer_code_end"))
+        else if fact.name == "image_end"
+            step(change state, made: ir.Step.symbol(into: made, name: "primer_image_end"))
+        else
+            step(change state, made: ir.Step.symbol(into: made, name: "primer_secondary_start"))
+        end
+        return made
+    else if ["forget_translation", "forget_asid", "clean_data_cache", "flush_data_cache", "invalidate_data_cache", "invalidate_instruction_cache_at", "zero_cache_line"].contains(fact.name)
+        const address = borrow(change state, e: arguments[0].value)
+        step(change state, made: ir.Step.hardware_address_op(name: fact.name.copy(), address: address))
+        return -1
+    else if fact.name == "forget_translation_asid"
+        var addr_arg = 0
+        var asid_arg = 1
+        if arguments[0].name == "asid"
+            addr_arg = 1
+            asid_arg = 0
+        end
+        const address = borrow(change state, e: arguments[addr_arg].value)
+        const asid = borrow(change state, e: arguments[asid_arg].value)
+        step(change state, made: ir.Step.hardware_pair_op(name: fact.name.copy(), first: address, second: asid))
+        return -1
+    else if fact.name == "copy_from_user" or fact.name == "copy_to_user"
+        var given: List<Integer> = [-1, -1, -1]
+        const places = ["", "from", "length"]
+        for argument in arguments
+            for position, one in places
+                if one == argument.name or (position == 0 and argument.name == "to")
+                    given[position] = borrow(change state, e: argument.value)
+                end
+            end
+        end
+        const made = fresh(change state)
+        var callee = "primer_user_copy_from"
+        if fact.name == "copy_to_user"
+            callee = "primer_user_copy_to"
+        end
+        step(change state, made: ir.Step.call(into: made, name: move callee, arguments: move given))
+        return made
+    else if fact.name == "hvc" or fact.name == "smc" or fact.name == "svc" or fact.name == "svc6"
+        var given: List<Integer> = [-1, -1, -1, -1]
+        var places = ["", "first", "second", "third"]
+        if fact.name == "svc6"
+            given = [-1, -1, -1, -1, -1, -1, -1]
+            places = ["", "first", "second", "third", "fourth", "fifth", "sixth"]
+        end
+        for argument in arguments
+            for position, one in places
+                if one == argument.name or (position == 0 and argument.name == "call")
+                    given[position] = borrow(change state, e: argument.value)
+                end
+            end
+        end
+        var kind = fact.name.copy()
+        if kind == "svc6"
+            kind = "svc"
+        end
+        const made = fresh(change state)
+        step(change state, made: ir.Step.firmware_call(into: made, kind: move kind, arguments: move given))
+        return made
+    else if fact.name == "enter_user"
+        var frame_arg = 0
+        var stack_arg = 1
+        if arguments[0].name == "stack"
+            frame_arg = 1
+            stack_arg = 0
+        end
+        const frame = borrow(change state, e: arguments[frame_arg].value)
+        const stack = borrow(change state, e: arguments[stack_arg].value)
+        step(change state, made: ir.Step.enter_user(frame: frame, stack: stack))
+        return -1
     else if fact.name == "read_system" or fact.name == "write_system"
         const register = literal_of(arguments[0].value)
-        if not ["cntfrq_el0", "cntvct_el0", "cntv_tval_el0", "cntv_ctl_el0", "daif", "mair_el1", "tcr_el1", "ttbr0_el1", "sctlr_el1", "tpidr_el0", "tpidrro_el0", "task_slot"].contains(register)
-            refuse(change state, line: arguments[0].value.line, what: "the register `{register}` (the kernel has cntfrq_el0, cntvct_el0, cntv_tval_el0, cntv_ctl_el0, daif, mair_el1, tcr_el1, ttbr0_el1 and sctlr_el1)")
+        const readable = ["cntfrq_el0", "cntvct_el0", "cntv_tval_el0", "cntv_ctl_el0", "cntpct_el0", "cntp_tval_el0", "cntp_ctl_el0", "daif", "mair_el1", "tcr_el1", "ttbr0_el1", "ttbr1_el1", "sctlr_el1", "sp_el0", "elr_el1", "spsr_el1", "esr_el1", "far_el1", "vbar_el1", "tpidr_el0", "tpidrro_el0", "tpidr_el1", "mpidr_el1", "currentel", "id_aa64mmfr0_el1", "ctr_el0", "cpacr_el1", "contextidr_el1", "task_slot"]
+        const read_only = ["cntfrq_el0", "cntvct_el0", "cntpct_el0", "mpidr_el1", "currentel", "id_aa64mmfr0_el1", "ctr_el0", "task_slot"]
+        if not readable.contains(register)
+            refuse(change state, line: arguments[0].value.line, what: "the register `{register}` (the kernel has cntfrq_el0, cntvct_el0, cntv_tval_el0, cntv_ctl_el0, cntpct_el0, cntp_tval_el0, cntp_ctl_el0, daif, mair_el1, tcr_el1, ttbr0_el1, ttbr1_el1, sctlr_el1, sp_el0, elr_el1, spsr_el1, esr_el1, far_el1, vbar_el1, tpidr_el0, tpidrro_el0, tpidr_el1, mpidr_el1, currentel, id_aa64mmfr0_el1, ctr_el0, cpacr_el1 and contextidr_el1)")
             return -1
         end
         if fact.name == "read_system"
             const made = fresh(change state)
             step(change state, made: ir.Step.system_read(into: made, register: register.copy()))
             return made
+        end
+        if read_only.contains(register)
+            refuse(change state, line: arguments[0].value.line, what: "writing the read-only system register `{register}`")
+            return -1
         end
         const value = borrow(change state, e: arguments[1].value)
         step(change state, made: ir.Step.system_write(register: register.copy(), value: value))
@@ -9491,6 +9586,34 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
     end
     if opened_kind == "child" and name == "kill"
         step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "child_kill", line: e.line), arguments: [borrow(change state, e: receiver)]))
+        return plain(-1)
+    end
+    if opened_kind == "vm" and name == "set_reg"
+        const reg_v = borrow(change state, e: arguments[0].value)
+        const val_v = borrow(change state, e: arguments[1].value)
+        step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "vm_set_reg", line: e.line), arguments: [borrow(change state, e: receiver), reg_v, val_v]))
+        return plain(-1)
+    end
+    if opened_kind == "vm" and name == "get_reg"
+        const reg_v = borrow(change state, e: arguments[0].value)
+        return plain(called(change state, name: platform_function(change state, name: "vm_get_reg", line: e.line), arguments: [borrow(change state, e: receiver), reg_v]))
+    end
+    if opened_kind == "vm" and name == "set_irq"
+        const pend_v = borrow(change state, e: arguments[0].value)
+        step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "vm_set_irq", line: e.line), arguments: [borrow(change state, e: receiver), pend_v]))
+        return plain(-1)
+    end
+    if opened_kind == "vm" and name == "unmask_vtimer"
+        step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "vm_unmask_vtimer", line: e.line), arguments: [borrow(change state, e: receiver)]))
+        return plain(-1)
+    end
+    if opened_kind == "vm" and name == "mmio_reply"
+        const val_v = borrow(change state, e: arguments[0].value)
+        step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "vm_mmio_reply", line: e.line), arguments: [borrow(change state, e: receiver), val_v]))
+        return plain(-1)
+    end
+    if opened_kind == "vm" and name == "close"
+        step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "vm_close", line: e.line), arguments: [borrow(change state, e: receiver)]))
         return plain(-1)
     end
     if name == "to_integer" and (receiver_type == types.Type.byte or (types.is_small(receiver_type) and not types.is_uint64(receiver_type) and not types.is_wide(receiver_type)))
