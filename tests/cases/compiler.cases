@@ -5535,3 +5535,55 @@ end
 --- prints
 taken: Every task is waiting, so the program cannot go on.
     line 4 is waiting to receive from a channel (line 4)
+=== functions: what a call is given is what it gets, when it trades places on the way
+--- file main.primer
+module main
+import primer.console
+
+// Each calls itself with what it was given in other places: in a ring, two that change places, one twice.
+function ring(left: Integer, a: Integer, b: Integer, c: Integer, d: Integer, e: Integer, f: Integer) returns Integer
+    if left == 0
+        return a * 100000 + b * 10000 + c * 1000 + d * 100 + e * 10 + f
+    end
+    return ring(left - 1, a: b, b: c, c: d, d: e, e: f, f: a)
+end
+
+function swapped(left: Integer, a: Integer, b: Integer, c: Integer, d: Integer) returns Integer
+    if left == 0
+        return a * 1000 + b * 100 + c * 10 + d
+    end
+    return swapped(left - 1, a: b, b: a, c: d, d: c)
+end
+
+function doubled(a: Integer, b: Integer, c: Integer, left: Integer) returns Integer
+    if left == 0
+        return a * 10000 + b * 100 + c
+    end
+    return doubled(b, b: a, c: a + b, left: left - 1)
+end
+
+function turned(by: function(Integer, Integer, Integer) returns Integer, a: Integer, b: Integer, c: Integer) returns Integer
+    return by(c, a, b) * 1000 + by(b, c, a)
+end
+
+function digits(a: Integer, b: Integer, c: Integer) returns Integer
+    return a * 100 + b * 10 + c
+end
+
+function main()
+    uses console
+    for left in range(0, to: 6)
+        console.print("{ring(left, a: 1, b: 2, c: 3, d: 4, e: 5, f: 6)} {swapped(left, a: 1, b: 2, c: 3, d: 4)} {doubled(1, b: 2, c: 3, left: left)}")
+    end
+    console.print("{turned(digits, a: 1, b: 2, c: 3)}")
+end
+--- run
+--- prints
+123456 1234 10203
+234561 2143 20103
+345612 1234 10203
+456123 2143 20103
+561234 1234 10203
+612345 2143 20103
+123456 1234 10203
+312231

@@ -11,7 +11,8 @@
 //     const good = try crypto.check_password(attempt, hash: stored)
 //     const token = crypto.new_token()                        // for a session or a link
 //
-// All of it is written in Primer: SECURITY.md says how it was checked.
+// It is written in Primer, but for the compression of SHA-256 in a program for a Mac with Apple's
+// processors, which their own instructions do. SECURITY.md says how it was checked.
 module crypto
 
 import primer.aead
@@ -55,45 +56,21 @@ function word_at(data: Bytes, position: Integer) returns UInt32
     return word
 end
 
-// The SHA-256 hash of `data`: 32 bytes that change completely when any bit of `data` changes.
-// The names of the steps are those of the standard that defines it, FIPS 180-4.
-public function sha256(data: Bytes) returns Bytes
-    example sha256([]).length() == 32
-    example sha256("abc".to_bytes()).slice(0, length: 4) == [0xba, 0x78, 0x16, 0xbf]
-
-    // The message is the data, one bit that is 1, zeros, and the length of the data in bits as
-    // eight bytes, so that the whole is a number of blocks of 64 bytes. The blocks that are all data
-    // are read where they are, and only the end is made again: the data is not copied.
-    const in_blocks = data.length() - data.length() % 64
-    var ending = data.slice(in_blocks, length: data.length() - in_blocks)
-    ending.add(0x80)
-    while ending.length() % 64 != 56
-        ending.add(0)
-    end
-    const bit_count = data.length() * 8
-    var shift = 56
-    while shift >= 0
-        ending.add(bit_count.shifted_right(shift).bit_and(0xFF).to_byte() else 0)
-        shift = shift - 8
-    end
-
-    // The first 32 bits of the fractional parts of the square roots of the first 8 prime numbers.
-    var state: List<UInt32> = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+// `count` blocks of 64 bytes of `data`, the first at `start`, worked into the 8 words of `state`, one
+// after another: the compression of SHA-256. A program built for a Mac with Apple's processors calls their
+// own instructions for SHA-256 in its place (compiler/arm64.primer, `sha256_blocks`), which work out the
+// same, and come here for a call that is not for 8 words and whole blocks within `data`.
+function sha256_blocks(change state: List<UInt32>, data: Bytes, start: Integer, count: Integer)
     const constants = round_constants()
     var words: List<UInt32> = []  // the 64 words of each block, in the same list each time
     for index in range(0, to: 63)
         words.add(0)
     end
-    var start = 0
-    while start < in_blocks + ending.length()
-        if start < in_blocks
-            for index in range(0, to: 15)
-                words[index] = word_at(data, position: start + index * 4)
-            end
-        else
-            for index in range(0, to: 15)
-                words[index] = word_at(ending, position: start - in_blocks + index * 4)
-            end
+    var position = start
+    var left = count
+    while left > 0
+        for index in range(0, to: 15)
+            words[index] = word_at(data, position: position + index * 4)
         end
         for index in range(16, to: 63)
             const early = words[index - 15]
@@ -135,8 +112,37 @@ public function sha256(data: Bytes) returns Bytes
         state[5] = state[5].wrapping_add(f)
         state[6] = state[6].wrapping_add(g)
         state[7] = state[7].wrapping_add(h)
-        start = start + 64
+        position = position + 64
+        left = left - 1
     end
+end
+
+// The SHA-256 hash of `data`: 32 bytes that change completely when any bit of `data` changes.
+// The names of the steps are those of the standard that defines it, FIPS 180-4.
+public function sha256(data: Bytes) returns Bytes
+    example sha256([]).length() == 32
+    example sha256("abc".to_bytes()).slice(0, length: 4) == [0xba, 0x78, 0x16, 0xbf]
+
+    // The message is the data, one bit that is 1, zeros, and the length of the data in bits as
+    // eight bytes, so that the whole is a number of blocks of 64 bytes. The blocks that are all data
+    // are read where they are, and only the end is made again: the data is not copied.
+    const in_blocks = data.length() - data.length() % 64
+    var ending = data.slice(in_blocks, length: data.length() - in_blocks)
+    ending.add(0x80)
+    while ending.length() % 64 != 56
+        ending.add(0)
+    end
+    const bit_count = data.length() * 8
+    var shift = 56
+    while shift >= 0
+        ending.add(bit_count.shifted_right(shift).bit_and(0xFF).to_byte() else 0)
+        shift = shift - 8
+    end
+
+    // The first 32 bits of the fractional parts of the square roots of the first 8 prime numbers.
+    var state: List<UInt32> = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19]
+    sha256_blocks(change state, data: data, start: 0, count: in_blocks.divided_by(64))
+    sha256_blocks(change state, data: ending, start: 0, count: ending.length().divided_by(64))
 
     var digest: Bytes = []
     for word in state
