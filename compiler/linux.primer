@@ -8280,11 +8280,6 @@ function vm_cleanup(vm: Integer)
         const _ = close(vcpu_fd)
         memory.write_integer(memory.as_address(vm), at: 72, value: -1)
     end
-    const vgic_fd = memory.read_integer(memory.as_address(vm), at: 112)
-    if vgic_fd >= 0
-        const _ = close(vgic_fd)
-        memory.write_integer(memory.as_address(vm), at: 112, value: -1)
-    end
     const ram = memory.read_integer(memory.as_address(vm), at: 48)
     const ram_size = memory.read_integer(memory.as_address(vm), at: 56)
     if ram != 0
@@ -8303,8 +8298,9 @@ function vm_cleanup(vm: Integer)
     end
 end
 
+// The number KVM knows a register by, or -1 for a register that `vm.set_reg` does not have.
 function kvm_reg_id(reg: Integer) returns Integer
-    const base = 6931039826101501952  // 0x6030_0000_0010_0000 (KVM_REG_ARM64 | KVM_REG_SIZE_U64 | KVM_REG_ARM_CORE)
+    const base = 0x6030_0000_0010_0000  // KVM_REG_ARM64 | KVM_REG_SIZE_U64 | KVM_REG_ARM_CORE
     if reg >= 0 and reg <= 30
         return base + reg * 2
     else if reg == 31  // SP_EL1 (kvm_regs.sp_el1 at offset 34*8 -> u32 index 68)
@@ -8314,39 +8310,44 @@ function kvm_reg_id(reg: Integer) returns Integer
     else if reg == 33  // PSTATE (regs.pstate at offset 33*8 -> u32 index 66)
         return base + 66
     end
-    return base
+    return -1
 end
 
-function kvm_setup_vgic(vm_fd: Integer) returns Integer
+// Has KVM give the hypercalls of the guest to the program, PSCI's too, as Hypervisor.framework does: by
+// itself it answers those it knows and refuses the others. Those from 0x8000_0000 and from 0xC000_0000,
+// 65,536 each, KVM keeps. Linux has this from 6.4: before, no hypercall comes to the program, and PSCI's
+// SYSTEM_OFF ends `vm.run` by itself.
+function kvm_forward_hypercalls(vm_fd: Integer)
     uses hardware
-    const dev = allocate(32)
-    memory.write_integer(memory.as_address(dev), at: 0, value: 5)      // type=KVM_DEV_TYPE_ARM_VGIC_V2(5), fd=0
-    memory.write_integer(memory.as_address(dev), at: 8, value: 0)      // flags=0
-    const rc = call(29, first: vm_fd, second: 3222056672, third: dev)  // KVM_CREATE_DEVICE
-    if rc < 0
-        free(dev)
-        return -1
+    const asked = allocate(48)
+    memory.write_integer(memory.as_address(asked), at: 0, value: 0)            // flags=0, group=0 (KVM_ARM_VM_SMCCC_CTRL)
+    memory.write_integer(memory.as_address(asked), at: 8, value: 0)            // attr=0 (KVM_ARM_VM_SMCCC_FILTER)
+    memory.write_integer(memory.as_address(asked), at: 16, value: asked + 24)  // where the kvm_smccc_filter is
+    memory.write_integer(memory.as_address(asked), at: 32, value: 2)           // action=KVM_SMCCC_FILTER_FWD_TO_USER
+    memory.write_integer(memory.as_address(asked), at: 40, value: 0)
+    var part = 0
+    while part < 4                                                             // the first number, and how many
+        var from = part * 0x4000_0000
+        var count = 0x4000_0000
+        if part >= 2
+            from = from + 0x1_0000
+            count = count - 0x1_0000
+        end
+        memory.write_integer(memory.as_address(asked), at: 24, value: from + count * 0x1_0000_0000)
+        const _ = call(29, first: vm_fd, second: 1075359457, third: asked)  // KVM_SET_DEVICE_ATTR
+        part = part + 1
     end
-    const vgic_fd = memory.read_integer(memory.as_address(dev), at: 4).bit_and(4294967295)
-    // Set GICD base = 0x0800_0000 (group=0, attr=0) and GICC base = 0x0801_0000 (group=0, attr=1)
-    const addr_slot = dev + 24
-    memory.write_integer(memory.as_address(addr_slot), at: 0, value: 134217728)  // 0x0800_0000
-    memory.write_integer(memory.as_address(dev), at: 0, value: 0)                // flags=0, group=0 (VGIC_GRP_ADDR)
-    memory.write_integer(memory.as_address(dev), at: 8, value: 0)                // attr=0 (DIST_ADDR)
-    memory.write_integer(memory.as_address(dev), at: 16, value: addr_slot)
-    const r_dist = call(29, first: vgic_fd, second: 1075359457, third: dev)      // KVM_SET_DEVICE_ATTR
+    free(asked)
+end
 
-    memory.write_integer(memory.as_address(addr_slot), at: 0, value: 134283264)  // 0x0801_0000
-    memory.write_integer(memory.as_address(dev), at: 8, value: 1)                // attr=1 (CPU_ADDR)
-    const r_cpu = call(29, first: vgic_fd, second: 1075359457, third: dev)       // KVM_SET_DEVICE_ATTR
-
-    // Initialize VGIC (group=4 KVM_DEV_ARM_VGIC_GRP_CTRL, attr=0 KVM_DEV_ARM_VGIC_CTRL_INIT)
-    memory.write_integer(memory.as_address(dev), at: 0, value: 4 * 4294967296)  // flags=0, group=4
-    memory.write_integer(memory.as_address(dev), at: 8, value: 0)               // attr=0
-    memory.write_integer(memory.as_address(dev), at: 16, value: 0)
-    const r_init = call(29, first: vgic_fd, second: 1075359457, third: dev)
-    free(dev)
-    return vgic_fd
+// What `hypervisor.create` made before something was refused, given back.
+function kvm_undone(kvm_fd: Integer, vm_fd: Integer, vcpu_fd: Integer, ram: Integer, ram_size: Integer)
+    if vcpu_fd >= 0
+        const _ = close(vcpu_fd)
+    end
+    const unmapped = call(215, first: ram, second: ram_size, third: 0)
+    const closed = close(vm_fd)
+    const closed_too = close(kvm_fd)
 end
 
 public function hypervisor_create(memory_mb: Integer, line: Integer) returns Integer fails HypervisorError
@@ -8359,6 +8360,13 @@ public function hypervisor_create(memory_mb: Integer, line: Integer) returns Int
     const kvm_fd = memory.system_call(56, first: -100, second: path_bytes("/dev/kvm"), third: 524290, fourth: 0, fifth: 0, sixth: 0)  // openat O_RDWR|O_CLOEXEC
     if kvm_fd < 0
         fail HypervisorError(message: "Cannot open /dev/kvm (errno {-kvm_fd}).")
+    end
+    // The guest has no interrupt controller of KVM's: the program is told of its timer, and gives it its
+    // interrupts, as on macOS. A controller of KVM's would have to be the one the machine has, which is
+    // GICv2 on few.
+    if call(29, first: kvm_fd, second: 44547, third: 144) <= 0  // KVM_CHECK_EXTENSION, KVM_CAP_ARM_USER_IRQ
+        const r0 = close(kvm_fd)
+        fail HypervisorError(message: "/dev/kvm cannot leave the interrupts of an ARM64 guest to the program (KVM_CAP_ARM_USER_IRQ).")
     end
     const vm_fd = call(29, first: kvm_fd, second: 44545, third: 0)  // KVM_CREATE_VM
     if vm_fd < 0
@@ -8382,17 +8390,14 @@ public function hypervisor_create(memory_mb: Integer, line: Integer) returns Int
     const rc_mem = call(29, first: vm_fd, second: 1075883590, third: region)  // KVM_SET_USER_MEMORY_REGION
     free(region)
     if rc_mem < 0
-        const r4 = call(215, first: ram, second: ram_size, third: 0)
-        const r5 = close(vm_fd)
-        const r6 = close(kvm_fd)
+        kvm_undone(kvm_fd, vm_fd: vm_fd, vcpu_fd: -1, ram: ram, ram_size: ram_size)
         fail HypervisorError(message: "KVM_SET_USER_MEMORY_REGION failed (errno {-rc_mem}).")
     end
+    kvm_forward_hypercalls(vm_fd)
 
     const vcpu_fd = call(29, first: vm_fd, second: 44609, third: 0)  // KVM_CREATE_VCPU
     if vcpu_fd < 0
-        const r7 = call(215, first: ram, second: ram_size, third: 0)
-        const r8 = close(vm_fd)
-        const r9 = close(kvm_fd)
+        kvm_undone(kvm_fd, vm_fd: vm_fd, vcpu_fd: -1, ram: ram, ram_size: ram_size)
         fail HypervisorError(message: "KVM_CREATE_VCPU failed (errno {-vcpu_fd}).")
     end
 
@@ -8403,25 +8408,22 @@ public function hypervisor_create(memory_mb: Integer, line: Integer) returns Int
         memory.write_integer(memory.as_address(init_buf), at: iz, value: 0)
         iz = iz + 8
     end
-    const rc_pref = call(29, first: vm_fd, second: 2149625519, third: init_buf)  // KVM_ARM_PREFERRED_TARGET
-    if rc_pref == 0
+    var rc_init = call(29, first: vm_fd, second: 2149625519, third: init_buf)  // KVM_ARM_PREFERRED_TARGET
+    if rc_init >= 0
         const f0 = memory.read_integer(memory.as_address(init_buf), at: 4).bit_and(4294967295)
         memory.write_integer(memory.as_address(init_buf), at: 4, value: f0.bit_or(4))  // KVM_ARM_VCPU_PSCI_0_2 = bit 2
-        const r10 = call(29, first: vcpu_fd, second: 1075883694, third: init_buf)      // KVM_ARM_VCPU_INIT
+        rc_init = call(29, first: vcpu_fd, second: 1075883694, third: init_buf)        // KVM_ARM_VCPU_INIT
     end
     free(init_buf)
+    if rc_init < 0
+        kvm_undone(kvm_fd, vm_fd: vm_fd, vcpu_fd: vcpu_fd, ram: ram, ram_size: ram_size)
+        fail HypervisorError(message: "KVM_ARM_VCPU_INIT failed (errno {-rc_init}).")
+    end
 
-    const vgic_fd = kvm_setup_vgic(vm_fd)
     const run_size = call(29, first: kvm_fd, second: 44548, third: 0)                                                   // KVM_GET_VCPU_MMAP_SIZE
     const run_ptr = memory.system_call(222, first: 0, second: run_size, third: 3, fourth: 1, fifth: vcpu_fd, sixth: 0)  // MAP_SHARED
     if run_ptr < 0 and run_ptr > -4096
-        if vgic_fd >= 0
-            const r10b = close(vgic_fd)
-        end
-        const r11 = close(vcpu_fd)
-        const r12 = call(215, first: ram, second: ram_size, third: 0)
-        const r13 = close(vm_fd)
-        const r14 = close(kvm_fd)
+        kvm_undone(kvm_fd, vm_fd: vm_fd, vcpu_fd: vcpu_fd, ram: ram, ram_size: ram_size)
         fail HypervisorError(message: "Cannot mmap kvm_run.")
     end
 
@@ -8441,7 +8443,7 @@ public function hypervisor_create(memory_mb: Integer, line: Integer) returns Int
     memory.write_integer(memory.as_address(vm), at: 88, value: 1)
     memory.write_integer(memory.as_address(vm), at: 96, value: kvm_fd)
     memory.write_integer(memory.as_address(vm), at: 104, value: run_size)
-    memory.write_integer(memory.as_address(vm), at: 112, value: vgic_fd)
+    memory.write_integer(memory.as_address(vm), at: 112, value: 0)  // 1 from when `vm.run` says the timer fired to `vm.unmask_vtimer`
     memory.write_integer(memory.as_address(vm), at: 120, value: vm_fd)
 
     // Initialize EL1h CPSR = 0x3c5
@@ -8507,10 +8509,14 @@ public function vm_set_reg(vm: Integer, reg: Integer, value: Integer)
     if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
         return
     end
+    const id = kvm_reg_id(reg)
+    if id < 0
+        return
+    end
     const vcpu_fd = memory.read_integer(memory.as_address(vm), at: 72)
     memory.write_integer(memory.as_address(vm), at: 176, value: value)
     const req = vm + 160
-    memory.write_integer(memory.as_address(req), at: 0, value: kvm_reg_id(reg))
+    memory.write_integer(memory.as_address(req), at: 0, value: id)
     memory.write_integer(memory.as_address(req), at: 8, value: vm + 176)
     const _ = call(29, first: vcpu_fd, second: 1074835116, third: req)  // KVM_SET_ONE_REG
 end
@@ -8519,10 +8525,14 @@ public function vm_get_reg(vm: Integer, reg: Integer) returns Integer
     if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
         return 0
     end
+    const id = kvm_reg_id(reg)
+    if id < 0
+        return 0
+    end
     const vcpu_fd = memory.read_integer(memory.as_address(vm), at: 72)
     memory.write_integer(memory.as_address(vm), at: 176, value: 0)
     const req = vm + 160
-    memory.write_integer(memory.as_address(req), at: 0, value: kvm_reg_id(reg))
+    memory.write_integer(memory.as_address(req), at: 0, value: id)
     memory.write_integer(memory.as_address(req), at: 8, value: vm + 176)
     const _ = call(29, first: vcpu_fd, second: 1074835115, third: req)  // KVM_GET_ONE_REG
     return memory.read_integer(memory.as_address(vm), at: 176)
@@ -8538,12 +8548,15 @@ public function vm_set_irq(vm: Integer, pending: Boolean)
         level = 1
     end
     const irq_req = vm + 160
-    memory.write_integer(memory.as_address(irq_req), at: 0, value: 16777216 + level * 4294967296)  // KVM_ARM_IRQ_TYPE_CPU (0) | irq=0 (IRQ)
-    const _ = call(29, first: vm_fd, second: 1074310753, third: irq_req)                           // KVM_IRQ_LINE
+    memory.write_integer(memory.as_address(irq_req), at: 0, value: level * 4294967296)  // irq=0: KVM_ARM_IRQ_TYPE_CPU, vCPU 0, KVM_ARM_IRQ_CPU_IRQ
+    const _ = call(29, first: vm_fd, second: 1074310753, third: irq_req)                // KVM_IRQ_LINE
 end
 
 public function vm_unmask_vtimer(vm: Integer)
-    return
+    if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
+        return
+    end
+    memory.write_integer(memory.as_address(vm), at: 112, value: 0)
 end
 
 public function vm_mmio_reply(vm: Integer, value: Integer)
@@ -8569,23 +8582,49 @@ public function vm_run(vm: Integer, line: Integer) returns VmExit fails Hypervis
     end
     const vcpu_fd = memory.read_integer(memory.as_address(vm), at: 72)
     const run_ptr = memory.read_integer(memory.as_address(vm), at: 80)
-    const rc = call(29, first: vcpu_fd, second: 44672, third: 0)  // KVM_RUN
-    if rc < 0
-        fail HypervisorError(message: "KVM_RUN failed (errno {-rc}).")
+    var reason = 10
+    while reason == 10  // KVM_EXIT_INTR: the timer changed, or a signal came
+        // The timer's line as KVM last saw it (KVM_ARM_DEV_EL1_VTIMER in kvm_run's device_irq_level), which only
+        // the guest changes. It is told of once, until `vm.unmask_vtimer`, as on macOS.
+        const timer = memory.read_integer(memory.as_address(run_ptr), at: 304).bit_and(1)
+        if timer != 0 and memory.read_integer(memory.as_address(vm), at: 112) == 0
+            memory.write_integer(memory.as_address(vm), at: 112, value: 1)
+            return VmExit(kind: 4, address: 0, size: 0, reg: 0, value: 27, pc: vm_get_reg(vm, reg: 32))
+        end
+        const rc = call(29, first: vcpu_fd, second: 44672, third: 0)  // KVM_RUN
+        if rc == -4
+            checkpoint()
+        else if rc < 0
+            fail HypervisorError(message: "KVM_RUN failed (errno {-rc}).")
+        else
+            reason = memory.read_integer(memory.as_address(run_ptr), at: 8).bit_and(4294967295)
+        end
     end
-    const reason = memory.read_integer(memory.as_address(run_ptr), at: 8).bit_and(4294967295)
     const pc = vm_get_reg(vm, reg: 32)
     if reason == 6  // KVM_EXIT_MMIO
         const phys = memory.read_integer(memory.as_address(run_ptr), at: 32)
-        const val = memory.read_integer(memory.as_address(run_ptr), at: 40)
+        var val = memory.read_integer(memory.as_address(run_ptr), at: 40)
         const width = memory.read_integer(memory.as_address(run_ptr), at: 48).bit_and(4294967295)
         const is_write = memory.read_byte(memory.as_address(run_ptr), at: 52).to_integer()
         if is_write != 0
+            if width < 8  // KVM writes only as many bytes: the others are of an exit before
+                val = val.bit_and(1.shifted_left(width * 8) - 1)
+            end
             return VmExit(kind: 2, address: phys, size: width, reg: 0, value: val, pc: pc)
         end
         return VmExit(kind: 1, address: phys, size: width, reg: 0, value: 0, pc: pc)
     end
-    if reason == 24  // KVM_EXIT_SYSTEM_EVENT (PSCI SYSTEM_OFF)
+    if reason == 3  // KVM_EXIT_HYPERCALL
+        if memory.read_integer(memory.as_address(run_ptr), at: 96).bit_and(1) != 0  // an SMC, which macOS gives as this
+            return VmExit(kind: 6, address: 0, size: 23, reg: 0, value: 0, pc: pc)
+        end
+        const x0 = vm_get_reg(vm, reg: 0)
+        if x0 == 2214592520  // 0x8400_0008 PSCI SYSTEM_OFF
+            return VmExit(kind: 5, address: 0, size: 0, reg: 0, value: x0, pc: pc)
+        end
+        return VmExit(kind: 3, address: 0, size: 0, reg: 0, value: x0, pc: pc)
+    end
+    if reason == 24  // KVM_EXIT_SYSTEM_EVENT: PSCI's SYSTEM_OFF, where KVM keeps the hypercalls
         return VmExit(kind: 5, address: 0, size: 0, reg: 0, value: 2214592520, pc: pc)
     end
     return VmExit(kind: 6, address: 0, size: reason, reg: 0, value: 0, pc: pc)
