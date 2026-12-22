@@ -1,0 +1,57 @@
+// An EL0 user-space program written in Primer, compiled with `primer build --target user-arm64`
+// into a W^X 2-segment ELF64 executable and loaded directly by `examples/os/kernel.primer`.
+module main
+
+import primer.console
+import primer.hardware
+
+function allocate(size: Integer) returns Integer
+    uses hardware
+    var next = hardware.read_word(0x4049_fff0)
+    if next == 0
+        next = 0x404a_0000
+    end
+    const aligned = (size + 15).divided_by(16) * 16
+    hardware.write_word(0x4049_fff0, value: next + aligned)
+    return next
+end
+
+function free(address: Integer)
+end
+
+// Routes `console.print` through syscall #1: write(user_buffer, length).
+function print(text: Text)
+    uses hardware
+    const buf = 0x4048_0000
+    var at = 0
+    for byte in text.bytes()
+        hardware.write_byte(buf + at, value: byte)
+        at = at + 1
+    end
+    hardware.write_byte(buf + at, value: 10)
+    const _ = hardware.svc(1, first: buf, second: at + 1, third: 0)
+end
+
+function main() returns Integer
+    uses console, hardware
+    const arg = hardware.boot_info()
+    console.print("user(EL0): hello from Primer! arg={arg}")
+
+    // Syscall #2: ask the kernel to copy "OK!" into our user buffer via `copy_to_user`.
+    const reply = 0x4048_1000
+    const got = hardware.svc(2, first: reply, second: 3, third: 0)
+    if got == 3 and hardware.read_byte(reply) == 79 and hardware.read_byte(reply + 1) == 75 and hardware.read_byte(reply + 2) == 33
+        console.print("user(EL0): copy_to_user verified")
+    end
+
+    // Syscall #3: pass a kernel-only address (0x4020_1000) to verify EL0 isolation (`ldtrb`/`sttrb`).
+    const leaked = hardware.svc(3, first: 0x4020_1000, second: 8, third: 0)
+    if leaked == 0
+        console.print("user(EL0): kernel isolation verified (0 bytes leaked)")
+    end
+
+    // Syscall #4: exercise all 6 syscall argument registers via `svc6`.
+    const sum = hardware.svc6(4, first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6)
+    console.print("user(EL0): svc6(1..6) = {sum}")
+    return sum
+end

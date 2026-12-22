@@ -150,6 +150,8 @@ the reference.
 - [Reference](docs/reference.md): every rule, built-in function, standard module and tool, and what is
   [not built yet](docs/reference.md#not-built-yet)
 - [The pages of the standard modules](docs/library/index.md)
+- [Bare-metal ARM64 kernels (`--kernel`, `--target user-arm64`)](docs/kernel.md)
+- [Hardware virtualization (`primer.hypervisor`)](docs/hypervisor.md)
 - [Why Primer is the way it is](docs/design.md)
 - [Roadmap](docs/roadmap.md)
 - [Editors](docs/reference.md#in-an-editor): the language server, and an extension for VS Code

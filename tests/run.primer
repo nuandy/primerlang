@@ -82,6 +82,13 @@
 //
 //     --- needs the native backend
 //
+// or virtual machines of ARM64: Hypervisor.framework on a Mac with Apple's processors, or a /dev/kvm that
+// may be opened, on Linux; the second also gives a guest its interrupts, which KVM inside a virtual machine
+// on such a Mac does not (its processor is then Apple's too):
+//
+//     --- needs a hypervisor
+//     --- needs a hypervisor that interrupts its guests
+//
 // What it is given:
 //
 //     --- arguments                what the program is started with, one on each line
@@ -1016,6 +1023,9 @@ function main() fails TestsFailed
         else if trial.needs == "the native backend"
             const machine = process.run("/bin/sh", arguments: ["-c", 'case "$(uname -s)-$(uname -m)" in Darwin-arm64 | Darwin-x86_64 | Linux-aarch64 | Linux-arm64 | Linux-x86_64 | Linux-amd64) exit 0 ;; *) exit 1 ;; esac']) else process_failed()
             there = machine.exit_code == 0
+        else if trial.needs == "a hypervisor" or trial.needs == "a hypervisor that interrupts its guests"
+            const found = process.run("/bin/sh", arguments: ["-c", 'case "$(uname -s)-$(uname -m)-${PRIMER_HOST:-}" in Darwin-arm64- | Darwin-arm64-macos-arm64) [ "$(sysctl -n kern.hv_support)" = 1 ] ;; Linux-aarch64- | Linux-aarch64-linux-arm64) [ -r /dev/kvm ] && [ -w /dev/kvm ] && { [ "$1" = "a hypervisor" ] || ! grep -q "implementer.*0x61" /proc/cpuinfo; } ;; *) exit 1 ;; esac', "sh", trial.needs.copy()]) else process_failed()
+            there = found.exit_code == 0
         else if trial.needs == "a file size limit that holds for appends"
             const kept = process.run("/bin/sh", arguments: ["-c", 'file=$(mktemp) && printf x > "$file" && (trap "" XFSZ; ulimit -f 1; head -c 2000 /dev/zero >> "$file") 2> /dev/null; size=$(wc -c < "$file"); rm -f "$file"; [ $size -le 1024 ]']) else process_failed()
             there = kept.exit_code == 0

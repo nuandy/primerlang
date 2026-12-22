@@ -1,0 +1,290 @@
+=== kernel: EL0 traps, cache and TLB ops, and expanded system registers
+--- file main.primer
+module main
+
+import primer.hardware
+import primer.kernel
+
+function trapped(frame: Integer, entry: Integer, syndrome: Integer, address: Integer) returns Integer
+    uses hardware
+    const ec = syndrome.shifted_right(26).bit_and(63)
+    if entry == 8 and ec == 21
+        hardware.write_word(frame, value: address)
+    end
+    return frame
+end
+
+function main()
+    uses hardware
+    const el = hardware.read_system("currentel")
+    const mpidr = hardware.read_system("mpidr_el1")
+    const mmfr0 = hardware.read_system("id_aa64mmfr0_el1")
+    const ctr = hardware.read_system("ctr_el0")
+    const pct = hardware.read_system("cntpct_el0")
+    const vbar = hardware.read_system("vbar_el1")
+    const cpacr = hardware.read_system("cpacr_el1")
+    hardware.write_system("ttbr1_el1", value: 0x4100_0000)
+    hardware.write_system("sp_el0", value: 0x4041_0000)
+    hardware.write_system("elr_el1", value: 0x4040_0000)
+    hardware.write_system("spsr_el1", value: 0)
+    hardware.write_system("esr_el1", value: 0)
+    hardware.write_system("far_el1", value: 0)
+    hardware.write_system("vbar_el1", value: vbar)
+    hardware.write_system("tpidr_el1", value: el + mpidr + mmfr0 + ctr + pct)
+    hardware.write_system("cntp_tval_el0", value: 1000)
+    hardware.write_system("cntp_ctl_el0", value: 0)
+    hardware.write_system("cpacr_el1", value: cpacr)
+    hardware.write_system("contextidr_el1", value: 1)
+    hardware.forget_translations()
+    hardware.forget_all_translations()
+    hardware.forget_translation(0x4040_0000)
+    hardware.clean_data_cache(0x4040_0000)
+    hardware.flush_data_cache(0x4040_0000)
+    hardware.invalidate_data_cache(0x4040_0000)
+    hardware.invalidate_instruction_cache()
+    hardware.invalidate_instruction_cache_at(0x4040_0000)
+    hardware.barrier()
+    hardware.instruction_barrier()
+    const frame = kernel.user_frame(0x4102_0000, size: 65536, code: 0x4040_0000, user_stack: 0x4041_0000, first: 1, second: 2, third: 3)
+    hardware.enter_user(frame, stack: 0x4103_0000)
+end
+--- check
+--- prints
+main.primer: no errors.
+--- primer build main.primer --kernel --load-address 0x4020_0000 -o custom.elf
+--- prints
+Built the kernel custom.elf. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel custom.elf
+--- primer build main.primer --kernel --load-address 0xffff000040080000 -o high.elf
+--- prints
+Built the kernel high.elf. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel high.elf
+--- primer build main.primer --kernel --load-address 1075838976 -o decimal.elf
+--- prints
+Built the kernel decimal.elf. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel decimal.elf
+=== kernel: writing a read-only system register is rejected
+--- file main.primer
+module main
+
+import primer.hardware
+
+function main()
+    uses hardware
+    hardware.write_system("mpidr_el1", value: 0)
+end
+--- primer check main.primer
+--- status 1
+--- says
+main.primer:7: error: writing the read-only system register `mpidr_el1`: the compiler cannot make this yet
+
+1 error(s). The program was not run.
+=== kernel: wrong trapped hook signature is rejected
+--- file main.primer
+module main
+
+import primer.hardware
+
+function trapped(frame: Integer) returns Integer
+    return frame
+end
+
+function main()
+    uses hardware
+    hardware.barrier()
+end
+--- primer check main.primer
+--- status 1
+--- says
+main.primer:5: error: `trapped` is a function of the kernel's, which the native backend calls, so it is `function trapped(frame: Integer, entry: Integer, syndrome: Integer, address: Integer) returns Integer`
+
+1 error(s). The program was not run.
+=== kernel: --load-address validation errors
+--- file main.primer
+module main
+
+import primer.hardware
+
+function main()
+    uses hardware
+    hardware.barrier()
+end
+--- primer build main.primer --kernel --load-address
+--- status 64
+--- says
+`--load-address` expects an address, such as `0x40200000`.
+--- primer build main.primer --kernel --load-address 0x40080004
+--- status 64
+--- says
+`--load-address 0x40080004` must be aligned to a 4096-byte page boundary.
+--- primer build main.primer --kernel --load-address not_a_number
+--- status 64
+--- says
+`--load-address not_a_number` is not a valid address: give a hexadecimal (`0x40200000`) or non-negative decimal address.
+--- primer build main.primer --load-address 0x40200000
+--- status 64
+--- says
+`--load-address` is only for `--kernel` builds.
+=== kernel: SMP boot, PSCI hvc/smc, boot info, image bounds, ASID TLB, and --format bin/image
+--- file main.primer
+module main
+
+import primer.hardware
+
+function core_started(context: Integer)
+    uses hardware
+    hardware.memory_barrier()
+    hardware.send_event()
+    while context != 0
+        hardware.wait_event()
+    end
+end
+
+function main()
+    uses hardware
+    const dtb = hardware.boot_info()
+    const start = hardware.image_start()
+    const c_end = hardware.code_end()
+    const i_end = hardware.image_end()
+    const sec = hardware.secondary_entry()
+    hardware.forget_asid(1)
+    hardware.forget_translation_asid(0x4040_0000, asid: 1)
+    hardware.zero_cache_line(0x4109_0000)
+    hardware.memory_barrier()
+    hardware.send_event()
+    hardware.wait_event()
+    const r1 = hardware.hvc(0x8400_0000, first: dtb, second: start, third: c_end)
+    const r2 = hardware.smc(0x8400_0000, first: i_end, second: sec, third: r1)
+    if r2 == 0
+        hardware.barrier()
+    end
+end
+--- check
+--- prints
+main.primer: no errors.
+--- primer build main.primer --kernel --format bin -o kernel.bin
+--- prints
+Built the raw kernel binary kernel.bin.
+--- primer build main.primer --kernel --format image -o kernel.img
+--- prints
+Built the ARM64 boot image kernel.img. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel kernel.img
+=== kernel: wrong core_started hook signature is rejected
+--- file main.primer
+module main
+
+import primer.hardware
+
+function core_started()
+end
+
+function main()
+    uses hardware
+    hardware.barrier()
+end
+--- primer check main.primer
+--- status 1
+--- says
+main.primer:5: error: `core_started` is a function of the kernel's, which the native backend calls, so it is `function core_started(context: Integer)`
+
+1 error(s). The program was not run.
+=== kernel: --format validation errors
+--- file main.primer
+module main
+
+import primer.hardware
+
+function main()
+    uses hardware
+    hardware.barrier()
+end
+--- primer build main.primer --kernel --format
+--- status 64
+--- says
+`--format` expects `elf`, `bin`, or `image`.
+--- primer build main.primer --kernel --format bogus
+--- status 64
+--- says
+`--format bogus` is not supported: use `elf`, `bin`, or `image`.
+--- primer build main.primer --format bin
+--- status 64
+--- says
+`--format` is only for `--kernel` builds.
+=== kernel: copy_from_user, copy_to_user, svc/svc6, and --target user-arm64
+--- file kernel.primer
+module main
+
+import primer.hardware
+
+function main()
+    uses hardware
+    const a = hardware.copy_from_user(0x4105_0000, from: 0x4048_0000, length: 16)
+    const b = hardware.copy_to_user(0x4048_1000, from: 0x4105_0000, length: a)
+    if b == 0
+        hardware.barrier()
+    end
+end
+--- file user.primer
+module main
+
+import primer.hardware
+
+function allocate(size: Integer) returns Integer
+    return 0x404a_0000
+end
+
+function free(address: Integer)
+end
+
+function exited(status: Integer)
+    uses hardware
+    const _ = hardware.svc(93, first: status, second: 0, third: 0)
+end
+
+function main() returns Integer
+    uses hardware
+    const c = hardware.svc(1, first: 1, second: 2, third: 3)
+    const d = hardware.svc6(4, first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: c)
+    return d
+end
+--- primer check kernel.primer
+--- prints
+kernel.primer: no errors.
+--- primer check user.primer
+--- prints
+user.primer: no errors.
+--- primer build kernel.primer --kernel -o k.elf
+--- prints
+Built the kernel k.elf. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel k.elf
+--- primer build user.primer --target user-arm64 -o u.elf
+--- prints
+Built the EL0 user program u.elf.
+--- primer build user.primer --target user-arm64 --format bin --load-address 0x4040_0000 -o u.bin
+--- prints
+Built the raw EL0 user binary u.bin.
+--- primer build user.primer --target user-arm64 --format image -o u.img
+--- status 64
+--- says
+`--format image` is only for `--kernel` builds; use `elf` or `bin` for `--target user-arm64`.
+=== kernel: wrong exited hook signature is rejected
+--- file main.primer
+module main
+
+import primer.hardware
+
+function exited()
+end
+
+function main()
+    uses hardware
+    hardware.barrier()
+end
+--- primer check main.primer
+--- status 1
+--- says
+main.primer:5: error: `exited` is a function of the kernel's, which the native backend calls, so it is `function exited(status: Integer)`
+
+1 error(s). The program was not run.
+=== kernel: examples/os kernel and user-arm64 build cleanly with W^X ELF64 headers
+--- primer build $PRIMER/examples/os/user.primer --target user-arm64 -o user.elf
+--- prints
+Built the EL0 user program user.elf.
+--- primer build $PRIMER/examples/os/kernel.primer --kernel --format image -o kernel.img
+--- prints
+Built the ARM64 boot image kernel.img. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel kernel.img
