@@ -37,4 +37,10 @@ OpenSSL's, and its ML-KEM and ML-DSA against OpenSSL's, both ways. A test runs t
 under Valgrind with the key marked as unknown, so that a branch or a memory access that depends on a
 secret is found.
 
+One part is not written in Primer: in a program for a Mac with Apple's processors, the compression of
+SHA-256, which HMAC and HKDF put keys through, is done by the processor's own instructions for it, written
+in the compiler (`sha256_blocks` in `compiler/arm64.primer`). No branch and no memory access in it depends
+on what the bytes are, only on how many there are, and it gives the same hashes in the tests, but the test
+under Valgrind on Linux does not reach it.
+
 None of this is a proof. The cryptography has not had an outside audit.
