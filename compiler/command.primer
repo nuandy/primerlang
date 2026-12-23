@@ -599,7 +599,9 @@ function x64_written(setting: Setting, unit: ir.Unit, system: Text, foreign: For
         image = macho.executable_x86_64(code, writable: writable, name: paths.name(output), imports: x64.macos_imports(), slots: x64.label_at(ops, name: "primer_imports") - writable)
     else
         image = elf.x86_64_image(code, base: 4194304)  // 0x40_0000
-        if not sources.is_empty()                      // `--debug`: what a debugger reads, in the file
+        if sources.is_empty()
+            image = elf.with_sections(image, code_at: 4096, base: 4194304, text_size: x64.label_at(ops, name: "primer_writable"), names: [], sections: [])
+        else  // `--debug`: what a debugger reads, in the file
             image = with_debug_sections(image, unit: unit, places: x64.label_places(ops), code: code, sources: sources, output: output, processor: "x86_64")
         end
     end
@@ -770,7 +772,7 @@ end
 function with_debug_sections(image: Bytes, unit: ir.Unit, places: Map<Text, Integer>, code: Bytes, sources: Map<Text, Text>, output: Text, processor: Text) returns Bytes
     const size = places.get("primer_writable") else code.length()
     const made = debug_sections(unit, places: places, sources: sources, processor: processor, base: 4194304, size: size, name: paths.name(output))
-    return elf.with_debug(image, code_at: 4096, base: 4194304, text_size: size, names: [".debug_line", ".debug_info", ".debug_abbrev", ".debug_frame", ".debug_aranges"], sections: [move made.line, move made.info, move made.abbrev, move made.frame, move made.aranges])
+    return elf.with_sections(image, code_at: 4096, base: 4194304, text_size: size, names: [".debug_line", ".debug_info", ".debug_abbrev", ".debug_frame", ".debug_aranges"], sections: [move made.line, move made.info, move made.abbrev, move made.frame, move made.aranges])
 end
 
 // What compiler/dwarf.primer makes of where the backend's labels are (`places`, from the start of the
