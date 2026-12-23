@@ -4288,7 +4288,7 @@ function for_loop(change state: Lowering, s: tree.Stmt, name: Text, items: tree.
                             step(change state, made: ir.Step.copy(into: count, from: whole(change state, number: 0)))
                             const none = fresh_label(change state)
                             step(change state, made: ir.Step.jump_if_zero(value: held, target: none))
-                            step(change state, made: ir.Step.copy(into: count, from: word_at(change state, base: held, offset: 0, line: s.line)))
+                            step(change state, made: ir.Step.copy(into: count, from: word_at(change state, base: held, offset: 40, line: s.line)))
                             step(change state, made: ir.Step.label(number: none))
                         end
                     else
@@ -4341,10 +4341,12 @@ function for_loop(change state: Lowering, s: tree.Stmt, name: Text, items: tree.
         collection = hold(change state, e: items)
         is_map = types.is_map(collection_type)
         item_at = kernel_function("map_key")
+        var written_at = 40  // the places of a set's or a map's entries, with the gaps
         if types.is_queue(collection_type)
             item_at = kernel_function("queue_item")
+            written_at = 0
         end
-        count = word_at(change state, base: collection, offset: 0, line: s.line)
+        count = word_at(change state, base: collection, offset: written_at, line: s.line)
         first = whole(change state, number: 0)
     end
     if first < 0
@@ -4370,7 +4372,21 @@ function for_loop(change state: Lowering, s: tree.Stmt, name: Text, items: tree.
     end
     const counter = fresh(change state)
     step(change state, made: ir.Step.copy(into: counter, from: first))
+    const has_gaps = collection >= 0 and item_at == kernel_function("map_key")
+    var counted = counter  // the position that the program is given: in a set, of the items alone
+    if has_gaps and not is_map and not position.is_empty()
+        counted = fresh(change state)
+        step(change state, made: ir.Step.copy(into: counted, from: whole(change state, number: -1)))
+    end
     step(change state, made: ir.Step.label(number: top))
+    if has_gaps  // where an entry was taken out
+        const gap = called(change state, name: kernel_function("map_gap"), arguments: [collection, counter])
+        step(change state, made: ir.Step.jump_if_not_zero(value: gap, target: next))
+        if counted != counter
+            const one = whole(change state, number: 1)
+            step(change state, made: ir.Step.arithmetic(into: counted, operator: "wrapping_+", left: counted, right: one, line: s.line))
+        end
+    end
     state.scopes.add(Scope(names: [:], owned: [], loop: true))
     if collection >= 0  // which the set, queue, or map owns
         if is_map and not position.is_empty()
@@ -4382,7 +4398,7 @@ function for_loop(change state: Lowering, s: tree.Stmt, name: Text, items: tree.
             const item = called(change state, name: item_at.copy(), arguments: [collection, counter])
             declare(change state, name: name, value: item)
             if not position.is_empty()
-                declare(change state, name: position, value: counter)
+                declare(change state, name: position, value: counted)
             end
         end
     else if data >= 0  // the item or byte at the counter, which the list or the text owns
@@ -7491,14 +7507,17 @@ function log_call(change state: Lowering, e: tree.Expr, name: Text, arguments: L
                 if val_t == types.Type.integer or val_t == types.Type.float or val_t == types.Type.decimal or val_t == types.Type.boolean or types.is_small(val_t)
                     kind = "n"
                 end
-                const count = word_at(change state, base: map_val, offset: 0, line: e.line)
+                const count = word_at(change state, base: map_val, offset: 40, line: e.line)
                 const idx = fresh(change state)
                 step(change state, made: ir.Step.copy(into: idx, from: whole(change state, number: 0)))
                 const top = fresh_label(change state)
+                const next = fresh_label(change state)
                 const done = fresh_label(change state)
                 step(change state, made: ir.Step.label(number: top))
                 const more = comparison(change state, operator: "<", left: idx, right: count)
                 step(change state, made: ir.Step.jump_if_zero(value: more, target: done))
+                const gap = called(change state, name: kernel_function("map_gap"), arguments: [map_val, idx])
+                step(change state, made: ir.Step.jump_if_not_zero(value: gap, target: next))
                 open_temps(change state)
                 step(change state, made: ir.Step.call(into: -1, name: kernel_function("list_add"), arguments: [fields, text_literal(change state, text: kind)]))
                 const k = called(change state, name: kernel_function("map_key"), arguments: [map_val, idx])
@@ -7507,6 +7526,7 @@ function log_call(change state: Lowering, e: tree.Expr, name: Text, arguments: L
                 const v_text = render_shown(change state, value: v, t: val_t, line: e.line)
                 step(change state, made: ir.Step.call(into: -1, name: kernel_function("list_add"), arguments: [fields, copy_value(change state, value: v_text, given: types.Type.text)]))
                 close_temps(change state)
+                step(change state, made: ir.Step.label(number: next))
                 step(change state, made: ir.Step.arithmetic(into: idx, operator: "+", left: idx, right: whole(change state, number: 1), line: e.line))
                 step(change state, made: ir.Step.jump(target: top))
                 step(change state, made: ir.Step.label(number: done))
