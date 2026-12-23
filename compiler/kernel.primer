@@ -7937,7 +7937,7 @@ function json_read(data: memory.Address, length: Integer, cursor: memory.Address
             past = past + 1
             digits = digits + 1
         end
-        if digits == 0
+        if digits == 0 or (digits > 1 and json_byte(data, length: length, at: past - digits) == 48)  // no digits, or `007`: JSON has no zero before others
             return memory.as_address(0)
         end
         if json_byte(data, length: length, at: past) == 46  // . and JSON has a digit on both sides of it
