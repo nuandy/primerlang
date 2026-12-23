@@ -120,11 +120,13 @@ function image_for(code: Bytes, base: UInt64, code_end: Integer, machine: Intege
     return image
 end
 
-// The image with what a debugger reads in sections after it (`primer build --debug`): a table of sections,
-// which an image has none of otherwise, naming `.text` (the code, at `base`, from `code_at` of the file,
-// `text_size` bytes), the sections of DWARF that compiler/dwarf.primer makes, named in `names`, and the
-// names of them all. Nothing of it is loaded: the segment ends before it.
-public function with_debug(image: Bytes, code_at: Integer, base: Integer, text_size: Integer, names: List<Text>, sections: List<Bytes>) returns Bytes
+// The image with a table of sections after it, naming `.text` (the code, at `base`, from `code_at` of the
+// file, `text_size` bytes), `.data` (the rest of what is loaded), the sections in `sections`, named in
+// `names`, and the names of them all. Nothing of it is loaded: the segment ends before it. For
+// `primer build --debug` the sections are those of DWARF that compiler/dwarf.primer makes, which a debugger
+// reads. A program for Linux on x86-64 has the table without them too: Rosetta, where it keeps what it
+// translates (`rosettad`), makes an empty file of a program without the table, and then cannot start it.
+public function with_sections(image: Bytes, code_at: Integer, base: Integer, text_size: Integer, names: List<Text>, sections: List<Bytes>) returns Bytes
     var made = image.copy()
     var places: List<Integer> = []
     for one in sections
@@ -133,7 +135,7 @@ public function with_debug(image: Bytes, code_at: Integer, base: Integer, text_s
     end
     var strings: Bytes = [0]
     var name_at: List<Integer> = []
-    for one in [".text"]
+    for one in [".text", ".data"]
         name_at.add(strings.length())
         strings.add_all(one.to_bytes())
         strings.add(0)
@@ -152,13 +154,14 @@ public function with_debug(image: Bytes, code_at: Integer, base: Integer, text_s
         made.add(0)
     end
     const table_at = made.length()
-    section_header(change made, name: 0, kind: 0, flags: 0, address: 0, at: 0, size: 0)                            // the one with no name, first
-    section_header(change made, name: name_at[0], kind: 1, flags: 6, address: base, at: code_at, size: text_size)  // .text: SHT_PROGBITS, SHF_ALLOC and SHF_EXECINSTR
+    section_header(change made, name: 0, kind: 0, flags: 0, address: 0, at: 0, size: 0)                                                                               // the one with no name, first
+    section_header(change made, name: name_at[0], kind: 1, flags: 6, address: base, at: code_at, size: text_size)                                                     // .text: SHT_PROGBITS, SHF_ALLOC and SHF_EXECINSTR
+    section_header(change made, name: name_at[1], kind: 1, flags: 3, address: base + text_size, at: code_at + text_size, size: image.length() - code_at - text_size)  // .data: SHT_PROGBITS, SHF_WRITE and SHF_ALLOC
     for position, one in sections
-        section_header(change made, name: name_at[position + 1], kind: 1, flags: 0, address: 0, at: places[position], size: one.length())
+        section_header(change made, name: name_at[position + 2], kind: 1, flags: 0, address: 0, at: places[position], size: one.length())
     end
     section_header(change made, name: strings_name, kind: 3, flags: 0, address: 0, at: strings_at, size: strings.length())  // SHT_STRTAB
-    const count = sections.length() + 3
+    const count = sections.length() + 4
     put_number(change made, at: 40, number: table_at, size: 8)                                                              // e_shoff
     put_number(change made, at: 58, number: 64, size: 2)                                                                    // e_shentsize
     put_number(change made, at: 60, number: count, size: 2)                                                                 // e_shnum
