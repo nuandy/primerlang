@@ -5587,3 +5587,38 @@ end
 612345 2143 20103
 123456 1234 10203
 312231
+=== functions: one whose code is longer than a conditional branch of ARM64 reaches, a mebibyte
+--- file main.primer
+module main
+import primer.files
+
+function listed(count: Integer, item: function(Integer) returns Text) returns Text
+    var items: List<Text> = []
+    for n in range(0, below: count)
+        items.add(item(n))
+    end
+    return items.join(", ")
+end
+
+// Each function is a list written out in full, with a branch that has to go over it.
+function main() fails FileError
+    uses files
+    const texts = listed(24000, item: function(n) "\"w{n % 50}\"")
+    const floats = listed(50000, item: function(n) "{n % 900}.5")
+    var made = "module long\nimport primer.console\n"
+    made = made + "function either(n: Integer) returns Integer\n var total = 1\n if n > 5\n  const all = [{texts}]\n  total = all.join(\"\").length() + n\n end\n return total\nend\n"
+    made = made + "function turns(n: Integer) returns Integer\n var total = 0\n var left = n\n while left > 0\n  const all = [{texts}]\n  total = total + all.join(\"\").length()\n  left = left - 1\n end\n return total\nend\n"
+    made = made + "function halves() returns List<Float>\n return [{floats}]\nend\n"
+    made = made + "function main()\n uses console\n console.print(\"\{either(1)\} \{either(7)\} \{turns(0)\} \{turns(3)\}\")\n"
+    made = made + " const some = halves()\n console.print(\"\{some.length()\} \{some[49999]\} \{some.sum()\}\")\nend\n"
+    try files.write("long.primer", contents: made)
+end
+--- run
+--- prints
+--- primer build long.primer -o long
+--- prints
+Built long
+--- start long
+--- prints
+1 67207 0 201600
+50000 499.5 22400000.0

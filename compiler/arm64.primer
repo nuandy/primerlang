@@ -2848,6 +2848,7 @@ function routine_ops(change ops: List<Op>, routine: ir.Function, number: Integer
         ops.add(one.copy())
     end
     without_moves_back(change ops, from: start)
+    reach_far(change ops, from: start, owner: number, constants: constants)
     if not constants.is_empty()
         var bytes: List<Integer> = []
         ops.add(Op.align(to: 8))
@@ -2865,6 +2866,66 @@ function routine_ops(change ops: List<Op>, routine: ir.Function, number: Integer
     if debugged
         ops.add(Op.label(name: ir.frame_label("end", routine: routine.name)))
     end
+end
+
+// A branch that tests, and the load of a Float from the function's pool, reach 1 MiB, and a function can be
+// longer: a list of 60,000 numbers written in it is. In such a function each branch that tests becomes the
+// opposite test, which goes past a `b`, which reaches 128 MiB, and the bits of a Float are made in x17,
+// which holds nothing from one instruction to the next. Every other function stays as it is.
+function reach_far(change ops: List<Op>, from: Integer, owner: Integer, constants: List<Integer>)
+    var length = constants.length() * 8 + 8
+    var index = from
+    while index < ops.length()
+        length = length + size_of(ops[index], at: length)
+        match ops[index]
+            case to_label(kind, register, condition, target)
+                if kind == "adr"  // up to 28 bytes, once it is made to reach the data
+                    length = length + 24
+                end
+            else
+        end
+        index = index + 1
+    end
+    if length < 1048576
+        return
+    end
+    var numbers: Map<Text, Integer> = [:]
+    for place, value in constants
+        numbers.set(".Lk{owner}_{place}", value: value)
+    end
+    var own: List<Op> = []
+    index = from
+    while index < ops.length()
+        const past = ".Lnear{owner}_{index}"
+        index = index + 1
+        match ops[index - 1]
+            case to_label(kind, register, condition, target)
+                if kind == "ldr_d"
+                    constant(change own, register: 17, number: numbers[target])
+                    own.add(whole_to_float(register, from: 17))
+                    continue
+                end
+                if kind == "b.cond" or kind == "cbz" or kind == "cbnz"
+                    var opposite = kind.copy()
+                    if kind == "cbz"
+                        opposite = "cbnz"
+                    else if kind == "cbnz"
+                        opposite = "cbz"
+                    end
+                    // the conditions are in pairs of opposites, which differ in the lowest bit
+                    own.add(Op.to_label(kind: move opposite, register: register, condition: condition.bit_xor(1), target: past.copy()))
+                    own.add(to_label("b", register: 0, target: target))
+                    own.add(Op.label(name: past.copy()))
+                    continue
+                end
+            else
+        end
+        own.add(ops[index - 1].copy())
+    end
+    while ops.length() > from
+        const dropped = ops.pop()
+    end
+    ops.add_all(own)
 end
 
 // The number a function's own labels are made with: from its name, so that its code is the same whatever
