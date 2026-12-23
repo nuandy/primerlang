@@ -83,23 +83,66 @@ function stat_size(stat: Integer) returns Integer
     return memory.read_integer(memory.as_address(stat), at: 96)
 end
 
+// macOS makes a socket first, and takes in a second call that it is closed on exec. A program that another task
+// starts between the two would have it too, for as long as it runs: whoever reads from a pipe of such sockets
+// would wait for that program to end. So one lock, at 2024 of the program's own place, is held while a socket is
+// made and marked, and while the program divides in two (`fork`).
+function descriptors_lock() returns Integer
+    return 2024
+end
+
+function closed_on_exec(descriptor: Integer)
+    const closed = call(92, first: descriptor, second: 2, third: 1)  // fcntl: F_SETFD, FD_CLOEXEC
+end
+
+// The two copies of this program: 0 in the new one, its number in this one, or what went wrong. The system says
+// which of the two is the new one in x1, which is not seen here; the new one is given the number of one of them,
+// which its own number or its parent's is. The new one keeps the lock as it was, and may only make system calls.
+function divided() returns Integer
+    uses hardware
+    lock(descriptors_lock())
+    const forked = memory.system_call(2, first: 0, second: 0, third: 0, fourth: 0, fifth: 0, sixth: 0)                          // fork
+    if forked > 0 and (call(20, first: 0, second: 0, third: 0) == forked or call(39, first: 0, second: 0, third: 0) == forked)  // getpid, getppid
+        return 0
+    end
+    unlock(descriptors_lock())
+    return forked
+end
+
 // A socket (`kind` 1 TCP, 2 UDP), set up as `set_up` says; or what went wrong.
 function socket_new(family: Integer, kind: Integer) returns Integer
     uses hardware
+    lock(descriptors_lock())
     const socket = call(97, first: family, second: kind, third: 0)
+    if socket >= 0
+        closed_on_exec(socket)
+    end
+    unlock(descriptors_lock())
     if socket >= 0
         set_up(socket)
     end
     return socket
 end
 
-// A socket that does not wait (O_NONBLOCK), is closed on exec, and gives no SIGPIPE when the other side
-// has gone (SO_NOSIGPIPE): Linux makes one so with the flags of `socket`, `accept4` and `send`.
+// The next caller of a listener, which does not wait, as a socket that `set_up` has still to set up; or what went
+// wrong.
+function socket_taken(listener: Integer, name: Integer) returns Integer
+    uses hardware
+    lock(descriptors_lock())
+    const taken = call(30, first: listener, second: name, third: name + 32)  // accept
+    if taken >= 0
+        closed_on_exec(taken)
+    end
+    unlock(descriptors_lock())
+    return taken
+end
+
+// A socket that does not wait (O_NONBLOCK), and gives no SIGPIPE when the other side has gone (SO_NOSIGPIPE):
+// Linux makes one so, and closed on exec, with the flags of `socket`, `accept4` and `send`.
 function set_up(socket: Integer)
     uses hardware
     const flags = call(92, first: socket, second: 3, third: 0)                                                        // fcntl: F_GETFL
     const waiting = call(92, first: socket, second: 4, third: flags.bit_or(4))                                        // F_SETFL, O_NONBLOCK
-    const closed = call(92, first: socket, second: 2, third: 1)                                                       // F_SETFD, FD_CLOEXEC
     const on = own_scratch() + 176
     memory.write_integer(memory.as_address(on), at: 0, value: 1)
     const quiet = memory.system_call(105, first: socket, second: 65535, third: 4130, fourth: on, fifth: 4, sixth: 0)  // setsockopt: SO_NOSIGPIPE
@@ -3637,11 +3680,10 @@ public function process_start(program: Text, arguments: List<Text>, scope: Text,
     const err_write = err_pair.shifted_right(32)
     const rep_read = rep_pair.bit_and(4294967295)
     const rep_write = rep_pair.shifted_right(32)
-    const forked = memory.system_call(2, first: 0, second: 0, third: 0, fourth: 0, fifth: 0, sixth: 0)
-    var pid = forked
-    if forked > 0 and (call(20, first: 0, second: 0, third: 0) == forked or call(39, first: 0, second: 0, third: 0) == forked)
-        pid = 0
-    end
+    // A write to a program that has gone is to say so (EPIPE), and not to end this one by SIGPIPE. It is asked for
+    // now, while the other end is open: once the program has ended, the system refuses.
+    const quiet = call(92, first: in_write, second: 73, third: 1)  // fcntl: F_SETNOSIGPIPE
+    const pid = divided()
     if pid == 0
         const d0 = call(90, first: in_read, second: 0, third: 0)
         const d1 = call(90, first: out_write, second: 1, third: 0)
@@ -3673,10 +3715,9 @@ public function process_start(program: Text, arguments: List<Text>, scope: Text,
         fail ProcessError(message: "Cannot start {program}: {system_text(code)}")
     end
     free(pipes)
-    // Set parent pipe ends non-blocking, and F_SETNOSIGPIPE (73) on stdin_write so broken pipes return EPIPE.
+    // Set parent pipe ends non-blocking.
     const f_in = call(92, first: in_write, second: 3, third: 0)
     const nb_in = call(92, first: in_write, second: 4, third: f_in.bit_or(4))
-    const nosig = call(92, first: in_write, second: 73, third: 1)
     const f_out = call(92, first: out_read, second: 3, third: 0)
     const nb_out = call(92, first: out_read, second: 4, third: f_out.bit_or(4))
     const f_err = call(92, first: err_read, second: 3, third: 0)
@@ -4164,14 +4205,8 @@ function program_start_in(program: Text, arguments: List<Text>, input: Integer, 
     const output_write = output_pair.shifted_right(32)
     const report_read = report_pair.bit_and(4294967295)
     const report_write = report_pair.shifted_right(32)
-    // fork: the system says which of the two is the new one in x1, which is not seen here; the new one is
-    // given the number of one of them, which its own number or its parent's is
-    const forked = memory.system_call(2, first: 0, second: 0, third: 0, fourth: 0, fifth: 0, sixth: 0)
-    var child = forked
-    if forked > 0 and (call(20, first: 0, second: 0, third: 0) == forked or call(39, first: 0, second: 0, third: 0) == forked)  // getpid, getppid
-        child = 0
-    end
-    if child == 0  // the program's own copy: system calls alone, then the program
+    const child = divided()
+    if child == 0                                                            // the program's own copy: system calls alone, then the program
         const read_in = call(90, first: reading, second: 0, third: 0)  // dup2
         const write_out = call(90, first: output_write, second: 1, third: 0)
         const write_errors = call(90, first: errors, second: 2, third: 0)
@@ -4345,14 +4380,16 @@ end
 // A pair of connected ends, as a pipe is, as two numbers of 32 bits at `ends`, closed on exec: 0, or what went
 // wrong. The call `pipe` gives its second end in x1, which is not seen here; `socketpair` writes both.
 function pipe_pair(ends: Integer) returns Integer
+    uses hardware
+    lock(descriptors_lock())
     const made = memory.system_call(135, first: 1, second: 1, third: 0, fourth: ends, fifth: 0, sixth: 0)  // socketpair: AF_UNIX, SOCK_STREAM
-    if made < 0
-        return made
+    if made >= 0
+        const pair = memory.read_integer(memory.as_address(ends), at: 0)
+        closed_on_exec(pair.bit_and(4294967295))
+        closed_on_exec(pair.shifted_right(32))
     end
-    const pair = memory.read_integer(memory.as_address(ends), at: 0)
-    const first = call(92, first: pair.bit_and(4294967295), second: 2, third: 1)  // fcntl: F_SETFD, FD_CLOEXEC
-    const second = call(92, first: pair.shifted_right(32), second: 2, third: 1)
-    return 0
+    unlock(descriptors_lock())
+    return made.minimum(0)
 end
 
 // Waits for the program to be over: its status, as wait4 gives it.
@@ -7000,7 +7037,7 @@ public function listener_accept(listener: Integer, module_name: Text, line: Inte
         else
             const named = own_scratch() + 96
             memory.write_integer(memory.as_address(named + 32), at: 0, value: 28)
-            const taken = call(30, first: socket, second: named, third: named + 32)  // accept
+            const taken = socket_taken(socket, name: named)
             if taken >= 0
                 set_up(taken)
                 var address = "".to_bytes()

@@ -2613,3 +2613,65 @@ end
 main.primer:6:23 Decimal has no function `log`. A Decimal keeps exact digits, and the result of `log` rarely has them: `.to_float().log()` works it out as a Float.
 main.primer:6:33 Decimal has no function `gcd`. An Integer has it: `.to_integer().gcd()`.
 main.primer:6:50 `power` expects Integer for `exponent`, but this is Decimal.
+=== low level: a Float is read as the nearest one, by the short way and by the long
+--- file main.primer
+module main
+
+import primer.console
+import primer.json
+
+record Held implements Json
+    v: Float
+end
+
+// The number read alone and from JSON, which have to be the same.
+function shown(text: Text) returns Text
+    const alone = text.to_float() else return "no"
+    const held = json.decode<Held>("\{\"v\":{text}\}") else return "{alone}, not in JSON"
+    if held.v != alone
+        return "{alone} and {held.v}"
+    end
+    return "{alone}"
+end
+
+function main()
+    uses console
+    // Digits below 2 to 53 and a power of ten up to 22 go the short way; the others are beside its edges
+    for text in ["0", "-12", "007.50", "0.1", "2.675", "9007199254740989", "9007199254740993", "9007199254740993e-1", "4503599627370497.5", "1e22", "1e23", "1e-22", "1e-23", "15e+21", "1E5", "1.7976931348623157e308", "5e-324", "1e-400"]
+        console.print("{text} {shown(text)}")
+    end
+    for text in ["", "-", ".5", "5.", "1e", "1e+", "1.2.3", "1e5.5", "1_0", "+5", "1e309"]
+        console.print("[{text}] {text.to_float() else 7.0}")
+    end
+end
+--- run
+--- prints
+0 0.0
+-12 -12.0
+007.50 7.5
+0.1 0.1
+2.675 2.675
+9007199254740989 9007199254740989.0
+9007199254740993 9007199254740992.0
+9007199254740993e-1 900719925474099.2
+4503599627370497.5 4503599627370498.0
+1e22 1.0e22
+1e23 1.0e23
+1e-22 1.0e-22
+1e-23 1.0e-23
+15e+21 1.5e22
+1E5 100000.0
+1.7976931348623157e308 1.7976931348623157e308
+5e-324 5.0e-324
+1e-400 0.0
+[] 7.0
+[-] 7.0
+[.5] 7.0
+[5.] 7.0
+[1e] 7.0
+[1e+] 7.0
+[1.2.3] 7.0
+[1e5.5] 7.0
+[1_0] 7.0
+[+5] 7.0
+[1e309] 7.0

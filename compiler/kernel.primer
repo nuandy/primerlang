@@ -3949,6 +3949,9 @@ public function text_to_float(text: memory.Address, into: memory.Address) return
     while to > from and is_space(memory.read_byte(data, at: to - 1).to_integer())
         to = to - 1
     end
+    if short_float(data, from: from, to: to, into: into)
+        return 0
+    end
     var at = from
     const negative = at < to and memory.read_byte(data, at: at).to_integer() == 45
     if negative
@@ -4014,6 +4017,92 @@ public function text_to_float(text: memory.Address, into: memory.Address) return
     end
     memory.write_integer(into, at: 0, value: memory.float_bits(value))
     return 0
+end
+
+// The Float of a number that is short, as nearly all are: its digits, as a whole number, are less than 2 to 53,
+// and the power of ten is at most 22 either way. Both are then Floats exactly, so that one multiplication or
+// division, which rounds once, gives the nearest Float (Clinger's fast path). False, with nothing written, for
+// any other text, also one that is not a number.
+function short_float(data: memory.Address, from: Integer, to: Integer, into: memory.Address) returns Boolean
+    var at = from
+    const negative = at < to and memory.read_byte(data, at: at).to_integer() == 45
+    if negative
+        at = at + 1
+    end
+    var whole = 0
+    var power = 0
+    var digits = 0
+    var point = false
+    while at < to
+        const byte = memory.read_byte(data, at: at).to_integer()
+        if is_digit_byte(byte)
+            if whole > 900719925474098  // one more digit could pass 2 to 53
+                return false
+            end
+            whole = whole * 10 + byte - 48
+            digits = digits + 1
+            if point
+                power = power - 1
+            end
+        else if byte == 46 and not point and digits > 0
+            point = true
+            digits = 0  // and there has to be one after the point
+        else
+            break
+        end
+        at = at + 1
+    end
+    if digits == 0
+        return false
+    end
+    if at < to
+        const e = memory.read_byte(data, at: at).to_integer()
+        if e != 101 and e != 69
+            return false
+        end
+        at = at + 1
+        var minus = false
+        if at < to and (memory.read_byte(data, at: at).to_integer() == 43 or memory.read_byte(data, at: at).to_integer() == 45)
+            minus = memory.read_byte(data, at: at).to_integer() == 45
+            at = at + 1
+        end
+        if at == to
+            return false
+        end
+        var exponent = 0
+        while at < to
+            const byte = memory.read_byte(data, at: at).to_integer()
+            if not is_digit_byte(byte) or exponent > 1000
+                return false
+            end
+            exponent = exponent * 10 + byte - 48
+            at = at + 1
+        end
+        if minus
+            exponent = 0 - exponent
+        end
+        power = power + exponent
+    end
+    if power < -22 or power > 22
+        return false
+    end
+    var ten: Float = 1.0
+    var left = power.absolute()
+    while left > 0
+        ten = ten * 10.0
+        left = left - 1
+    end
+    var value = whole.to_float()
+    if power < 0
+        value = value / ten
+    else
+        value = value * ten
+    end
+    if negative
+        value = -value
+    end
+    memory.write_integer(into, at: 0, value: memory.float_bits(value))
+    return true
 end
 
 function is_digit_byte(byte: Integer) returns Boolean
@@ -7706,7 +7795,7 @@ function json_read(data: memory.Address, length: Integer, cursor: memory.Address
     else if json_word(data, length: length, cursor: cursor, word: "false")
         return json_node(1)
     end
-    if first == 45 or (first >= 48 and first <= 57)  // what strtod reads of a number written with digits
+    if first == 45 or (first >= 48 and first <= 57)
         var past = at
         if first == 45
             past = past + 1
@@ -7717,9 +7806,13 @@ function json_read(data: memory.Address, length: Integer, cursor: memory.Address
             past = past + 1
             digits = digits + 1
         end
-        if json_byte(data, length: length, at: past) == 46  // .
+        if digits == 0
+            return memory.as_address(0)
+        end
+        if json_byte(data, length: length, at: past) == 46  // . and JSON has a digit on both sides of it
             past = past + 1
             whole = false
+            digits = 0
             while json_byte(data, length: length, at: past) >= 48 and json_byte(data, length: length, at: past) <= 57
                 past = past + 1
                 digits = digits + 1
@@ -7752,7 +7845,7 @@ function json_read(data: memory.Address, length: Integer, cursor: memory.Address
         const slot = block(8)
         if text_to_float(text, into: slot) == 0
             memory.write_integer(node, at: 8, value: memory.read_integer(slot, at: 0))
-        else if first == 45  // too large for a Float: the largest there is, as strtod gives
+        else if first == 45  // too large for a Float: infinity, which `json_take_float` refuses
             memory.write_integer(node, at: 8, value: -4503599627370496)
         else
             memory.write_integer(node, at: 8, value: 9218868437227405312)
@@ -8107,7 +8200,11 @@ public function json_take_float(node: memory.Address, path: memory.Address, slot
     if json_kind(node) != 3
         return json_expected(path, what: memory.address_of("a number"), node: node)
     end
-    memory.write_integer(slot, at: 0, value: memory.read_integer(node, at: 8))
+    const bits = memory.read_integer(node, at: 8)
+    if bits == 9218868437227405312 or bits == -4503599627370496
+        return json_wrong(path, what: memory.address_of("this number is too large for a Float"))
+    end
+    memory.write_integer(slot, at: 0, value: bits)
     return memory.as_address(0)
 end
 

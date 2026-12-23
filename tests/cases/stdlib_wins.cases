@@ -1096,6 +1096,117 @@ end
 cat=0:hello streaming
 sh=7:out_line:err_line
 killed=true
+=== a program started while other tasks start programs and take callers has nothing open of theirs
+--- file main.primer
+module main
+import primer.console
+import primer.network
+import primer.process
+
+// How many files a new program has open
+function open_files() returns Integer
+    uses process
+    const child = process.start("/bin/sh", arguments: ["-c", "ls /dev/fd | wc -l"]) else return -1
+    var said = "".to_bytes()
+    while true
+        const maybe = child.read_output(100) else return -1
+        const more = move maybe else return (said.to_text() else "").trim().to_integer() else -1
+        said.add_all(more)
+    end
+    return -1
+end
+
+function others(usual: Integer) returns Integer
+    uses process
+    var count = 0
+    for i in range(1, to: 40)
+        if open_files() != usual
+            count = count + 1
+        end
+    end
+    return count
+end
+
+function callers() returns Integer
+    uses network
+    const listener = network.listen("127.0.0.1", port: 0) else return 1
+    for i in range(1, to: 400)
+        const calling = network.connect("127.0.0.1", port: listener.port()) else return 1
+        const called = listener.accept() else return 1
+    end
+    return 0
+end
+
+function main()
+    uses console, network, process
+    const usual = open_files()
+    var counts: List<Integer> = []
+    together
+        for i in range(1, to: 8)
+            start others(usual)
+        end
+        start callers()
+    end into counts
+    console.print("{usual > 0} {counts}")
+end
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start made
+--- prints
+true [0, 0, 0, 0, 0, 0, 0, 0, 0]
+=== a write to a started program that has just ended fails, and does not end this one
+--- file ends.primer
+module ends
+function main()
+end
+--- file main.primer
+module main
+import primer.console
+import primer.process
+
+function written(child: process.Child) returns Boolean
+    child.write_input("too late".to_bytes()) else return false
+    return true
+end
+
+// How many of the writes failed: not all, as a program that another task is just starting has the pipe open for a moment
+function refused(rounds: Integer) returns Integer
+    uses process
+    var count = 0
+    for i in range(1, to: rounds)
+        const child = process.start("./ends", arguments: []) else return -1000
+        const code = child.wait() else return -1000
+        if not written(child)
+            count = count + 1
+        end
+    end
+    return count
+end
+
+function main()
+    uses console, process
+    var counts: List<Integer> = []
+    together
+        for i in range(1, to: 60)
+            start refused(15)
+        end
+    end into counts
+    var sum = 0
+    for count in counts
+        sum = sum + count
+    end
+    console.print("went on: {sum > 0}")
+end
+--- primer build ends.primer -o ends
+--- prints
+Built ends
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start made
+--- prints
+went on: true
 === network.bind_udp binds ephemeral port, closes cleanly, and rejects closed socket calls
 --- file main.primer
 module main
