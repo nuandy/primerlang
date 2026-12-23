@@ -172,7 +172,7 @@ and `end`. It cannot change what is around it: use a `for` loop for that. A Text
 | `primer.encoding` | `to_base64(bytes)`, `from_base64(text)`, `to_hex(bytes)`, `from_hex(text)`, with `text.to_bytes()` and `bytes.to_text()` (can fail) |
 | `primer.url` | `url.encode(text)`, `url.decode(text)` (can fail, and leaves `+` as it is), `url.parse(text)` |
 | `primer.collections` | A heap: `var heap = collections.heap<Integer>()`, `heap.push(3)`, `heap.pop()` (the smallest, `T?`) |
-| `primer.math` | `math.pi()`, `math.clamp_integer(x, low: 0, high: 9)` |
+| `primer.math` | `math.pi()`, `math.clamp_integer(x, low: 0, high: 9)`, `math.sum_of_products(a, start: 0, other: b, other_start: 0, count: a.length())` on lists of Floats |
 | `primer.console`, `primer.files`, `primer.clock`, `primer.random` | `console.print(text)`, `files.read(path)`, `clock.now()`: these need `uses` |
 
 ## A second program: owning, changing, failing

@@ -800,6 +800,26 @@ public function float_operation(name: Text, into: Integer, from: Integer) return
     return with_registers([0xF2], wide: false, opcode: [0x0F, opcode], field: into, other: from, bytes: false, text: "{name} xmm{into}, xmm{from}")
 end
 
+// The operations of two pairs of Floats at once, into the first: addpd, mulpd, xorpd; and unpckhpd, which
+// makes both halves the upper one when the two are the same register.
+function pair_operation(name: Text, into: Integer, from: Integer) returns Op
+    var opcode = 0x58
+    if name == "mulpd"
+        opcode = 0x59
+    else if name == "xorpd"
+        opcode = 0x57
+    else if name == "unpckhpd"
+        opcode = 0x15
+    end
+    return with_registers([0x66], wide: false, opcode: [0x0F, opcode], field: into, other: from, bytes: false, text: "{name} xmm{into}, xmm{from}")
+end
+
+// movupd xmm, xmmword ptr [base + displacement]: two Floats, wherever they are
+function pair_load(into: Integer, base: Integer, displacement: Integer) returns Op
+    const place = at_place(base, displacement: displacement)
+    return with_place([0x66], wide: false, opcode: [0x0F, 0x10], field: into, place: place, bytes: false, text: "movupd xmm{into}, xmmword ptr {place_text(place, bits: 0)}")
+end
+
 // movsd xmm, qword ptr [place]
 public function float_load(into: Integer, place: Place) returns Op
     return with_place([0xF2], wide: false, opcode: [0x0F, 0x10], field: into, place: place, bytes: false, text: "movsd xmm{into}, {place_text(place, bits: 64)}")
@@ -2047,7 +2067,11 @@ function step_ops(change ops: List<Op>, one: ir.Step, homes: Homes, owner: Integ
             kept(change ops, homes: homes, value: into, register: made)
         case call(into, name, arguments)
             arguments_in(change ops, homes: homes, arguments: arguments)
-            ops.add(call(name))
+            if name == products_function()  // two numbers with each instruction (`products_summed`)
+                ops.add(call("primer_products_summed"))
+            else
+                ops.add(call(name))
+            end
             kept(change ops, homes: homes, value: into, register: 0)
         case label(label_number)
             ops.add(Op.label(name: label_name(owner, number: label_number)))
@@ -2722,6 +2746,9 @@ public function macos_program_with(unit: ir.Unit, prebuilt: Prebuilt, linked: Bo
     ops.add(call(unit.hooks.get("faulted") else "halt"))
     ops.add(jump("halt"))
     for position, routine in unit.functions
+        if routine.name == products_function()
+            products_summed(change ops)
+        end
         function_ops(change ops, routine: routine, owner: label_owner(routine.name), endless: unit.endless, macos: true, linked: linked)
     end
     prebuilt_ops(change ops, prebuilt: prebuilt)
@@ -2781,6 +2808,82 @@ function thread_data(change ops: List<Op>)
     ops.add(load(64, into: 7, place: at_place(10, displacement: 992)))
     ops.add(number_into(6, number: 0))
     ops.add(call("primer_import_8"))
+end
+
+// ----- a sum of products, two numbers with each instruction -----
+//
+// `primer.math`'s `sum_of_products`, which a call of it comes to in its place, as arm64.primer has it
+// (`products_summed`): every x86-64 processor has SSE2, whose registers hold two Floats. The sixteen sums of
+// the function are the two halves of xmm0 to xmm7, and they are added up in its order, so the result is the
+// same to the last bit. A processor may have wider registers, and instructions that multiply and add at
+// once: these are not used, as not every one has them, and the second would round only the sum.
+//
+// It is given what the function is: in rdi and rdx the lists, in rsi and rcx where they begin, and in r8 how
+// many numbers there are. If they are not all within the lists, or the sum is not a number that a Float may
+// be, it goes on to the function written in Primer, which stops the program as Primer does. Only registers
+// that a call does not keep are used.
+function products_function() returns Text
+    return "f_primer_math_sum_of_products"
+end
+
+function products_summed(change ops: List<Op>)
+    const written = products_function()
+    ops.add(Op.label(name: "primer_products_summed"))
+    ops.add(operation("test", into: 8, from: 8))
+    ops.add(jump_if("s", target: written))
+    for side in [0, 1]  // each list, and the place of its first number: into r9 and r10
+        const list = [7, 2][side]
+        const start = [6, 1][side]
+        ops.add(operation("test", into: start, from: start))
+        ops.add(jump_if("s", target: written))
+        ops.add(load(64, into: 0, place: at_place(list, displacement: 0)))  // how many numbers it has, and how many from the first
+        ops.add(operation("sub", into: 0, from: start))
+        ops.add(operation("cmp", into: 8, from: 0))
+        ops.add(jump_if("g", target: written))
+        ops.add(load(64, into: 9 + side, place: at_place(list, displacement: 16)))
+        ops.add(address_of(9 + side, place: at_index(9 + side, index: start, scale: 8, displacement: 0)))
+    end
+    for sum in range(0, to: 7)
+        ops.add(pair_operation("xorpd", into: sum, from: sum))
+    end
+    ops.add(moved(11, from: 8))  // how many are left, less 16
+    ops.add(operation_number("sub", into: 11, number: 16))
+    ops.add(jump_if("l", target: "primer_products_together"))
+    ops.add(Op.label(name: "primer_products_sixteen"))
+    for sum in range(0, to: 7)
+        ops.add(pair_load(8, base: 9, displacement: sum * 16))
+        ops.add(pair_load(9, base: 10, displacement: sum * 16))
+        ops.add(pair_operation("mulpd", into: 8, from: 9))
+        ops.add(pair_operation("addpd", into: sum, from: 8))
+    end
+    ops.add(operation_number("sub", into: 9, number: -128))  // 128 more, in a byte
+    ops.add(operation_number("sub", into: 10, number: -128))
+    ops.add(operation_number("sub", into: 11, number: 16))
+    ops.add(jump_if("ge", target: "primer_products_sixteen"))
+    ops.add(Op.label(name: "primer_products_together"))
+    for half in [4, 2, 1]
+        for sum in range(0, below: half)
+            ops.add(pair_operation("addpd", into: sum, from: sum + half))
+        end
+    end
+    ops.add(float_operation("movapd", into: 1, from: 0))
+    ops.add(pair_operation("unpckhpd", into: 1, from: 1))
+    ops.add(float_operation("addsd", into: 0, from: 1))
+    ops.add(operation_number("add", into: 11, number: 16))  // those left over, one at a time
+    ops.add(jump_if("e", target: "primer_products_done"))
+    ops.add(Op.label(name: "primer_products_one"))
+    ops.add(float_load(8, place: at_place(9, displacement: 0)))
+    ops.add(float_load(9, place: at_place(10, displacement: 0)))
+    ops.add(float_operation("mulsd", into: 8, from: 9))
+    ops.add(float_operation("addsd", into: 0, from: 8))
+    ops.add(operation_number("add", into: 9, number: 8))
+    ops.add(operation_number("add", into: 10, number: 8))
+    ops.add(operation_number("sub", into: 11, number: 1))
+    ops.add(jump_if("ne", target: "primer_products_one"))
+    ops.add(Op.label(name: "primer_products_done"))
+    float_checked(change ops, register: 0, target: written)
+    ops.add(bits_of_float(0, from: 0))
+    ops.add(returned())
 end
 
 // `primer_thread`: a thread of libSystem's (`pthread_create`), detached, with a stack of 8 MB that it gives
@@ -3168,6 +3271,9 @@ public function linux_program_with(unit: ir.Unit, prebuilt: Prebuilt, linked: Bo
     ops.add(call(unit.hooks.get("faulted") else "halt"))
     ops.add(jump("halt"))
     for position, routine in unit.functions
+        if routine.name == products_function()
+            products_summed(change ops)
+        end
         function_ops(change ops, routine: routine, owner: label_owner(routine.name), endless: unit.endless, macos: false, linked: linked)
     end
     prebuilt_ops(change ops, prebuilt: prebuilt)
