@@ -895,9 +895,11 @@ end
 // ----- channels -----
 //
 // A channel is a ring of the values sent and not yet received, with a lock. Whoever waits, to send to one
-// that is full or to receive from one that is empty, waits on one word that every change of every channel
-// moves on (a futex), and looks again: so a `select` waits for any of its channels the same way. A wait
-// gives up after a hundredth of a second to see whether its task is to stop.
+// that is full or to receive from one that is empty, waits on a word of that channel, which every change of
+// it moves on (a futex), and looks again. A `select` of several channels waits on one word that every change
+// of every channel moves on. Each channel counts who waits for it, in either way, so that a change wakes only
+// those it may concern, and asks nothing of the system when there are none. A wait gives up after a hundredth
+// of a second to see whether its task is to stop.
 
 record ChannelPlace layout little_endian
     lock_word: UInt32
@@ -909,6 +911,9 @@ record ChannelPlace layout little_endian
     items: UInt64
     sent: UInt64
     received: UInt64
+    changed: UInt64   // moved on by every change of this channel: who waits for it alone watches the lower 32 bits
+    waiting: UInt64   // how many threads wait for it alone
+    watching: UInt64  // how many threads wait for it or another: the channels of a `select`
 end
 
 // The count of changes: 64 bits, so that it never runs out; a futex watches the lower 32 of them.
@@ -927,11 +932,36 @@ function changes() returns hardware.Place<Counter>
     return hardware.at(Counter, address: memory.as_integer(memory.state()) + 1056)
 end
 
-// Something of a channel changed: whoever waits looks again.
-function changed()
+// Notes that a channel changed, and says whom to wake: 1 for those that wait for one of several channels, 2
+// for those that wait for this one, 3 for both. The caller has the channel's lock: once it is let go, another
+// task may take what was sent, and the channel may be freed. The word is moved on before the count is read,
+// and who waits counts itself before the system compares the word: so one of the two sees the other.
+function changed(place: hardware.Place<ChannelPlace>) returns Integer
     uses hardware
-    const seen = changes().value.add(1)
-    const woken = call(98, first: memory.as_integer(memory.state()) + 1056, second: 1, third: 2147483647)  // FUTEX_WAKE, all
+    var wakes = 0
+    const before = changes().value.add(1)
+    if place.watching.load() != 0
+        wakes = 1
+    end
+    const last = place.changed.add(1)
+    if place.waiting.load() != 0
+        wakes = wakes + 2
+    end
+    return wakes
+end
+
+// Wakes them, without the lock. The channel may be gone: then its word wakes nobody, or one who looks again.
+function wake_waiting(channel: Integer, wakes: Integer)
+    if wakes.bit_and(1) != 0
+        wake_word(memory.as_integer(memory.state()) + 1056)
+    end
+    if wakes.bit_and(2) != 0
+        wake_word(channel + 64)
+    end
+end
+
+function wake_word(address: Integer)
+    const woken = call(98, first: address, second: 1, third: 2147483647)  // FUTEX_WAKE, all
 end
 
 // A point where a task may be stopped, and where the others get their turn: the start of a `select`.
@@ -955,13 +985,75 @@ end
 // at once if the clock does not wait (PRIMER_TASKS `no-waiting`). With threads of tasks, it waits.
 public function channel_pause(seen: Integer, line: Integer, sending: Integer, timed: Integer, until: Float, channels: Integer)
     uses hardware
-    if channel_paused(seen, line: line, sending: sending, timed: timed, until: until, channels: channels)
+    var alone = 0
+    var moved = 0
+    if channels != 0 and not stepping()
+        const listed = memory.as_address(channels)
+        if memory.read_integer(listed, at: 0) == 1  // a `select` of one channel, whose last bit says that it sends to it
+            const entry = kernel.list_item(listed, index: 0)
+            const sends = entry.bit_and(1)
+            alone = entry - sends
+            moved = channel_still(alone, sending: sends)
+            if moved < 0
+                return
+            end
+        end
+    end
+    if channel_paused(seen, line: line, sending: sending, timed: timed, until: until, channels: channels, alone: alone, moved: moved)
         stop_here(current_task())
     end
 end
 
-// The same, but the task does not stop here: whether it is to, for what has to be done first.
-function channel_paused(seen: Integer, line: Integer, sending: Integer, timed: Integer, until: Float, channels: Integer) returns Boolean
+// The word of changes of a channel in which there is nothing to receive, or no room to send, and which is not closed;
+// or -1 if there is something to be done now. A change after this moves the word on, so none is missed.
+function channel_still(channel: Integer, sending: Integer) returns Integer
+    uses hardware
+    const place = hardware.at(ChannelPlace, address: channel)
+    lock_channel(place)
+    var ready = place.count != 0
+    if sending == 1
+        ready = place.count < place.size
+    end
+    if place.closed == 1
+        ready = true
+    end
+    const moved = channel_moved(place)
+    place.lock_word.store(0)
+    if ready
+        return -1
+    end
+    return moved
+end
+
+// Counts this thread among those that wait for one of the channels of a `select`, or no longer. (An address in the
+// list is one higher for a channel that is sent to.)
+function watch(channels: Integer, more: Boolean)
+    uses hardware
+    if channels == 0
+        return
+    end
+    const listed = memory.as_address(channels)
+    var at = 0
+    while at < memory.read_integer(listed, at: 0)
+        const entry = kernel.list_item(listed, index: at)
+        const place = hardware.at(ChannelPlace, address: entry - entry.bit_and(1))
+        if more
+            const before = place.watching.add(1)
+        else
+            const before = place.watching.subtract(1)
+        end
+        at = at + 1
+    end
+end
+
+function channel_moved(place: hardware.Place<ChannelPlace>) returns Integer
+    uses hardware
+    return place.changed.load().bit_and(4294967295).to_integer() else 0
+end
+
+// The same, but the task does not stop here: whether it is to, for what has to be done first. It waits for a change of
+// the channel `alone` after its word was `moved`; or, with 0, of any channel after the word of all was `seen`.
+function channel_paused(seen: Integer, line: Integer, sending: Integer, timed: Integer, until: Float, channels: Integer, alone: Integer, moved: Integer) returns Boolean
     uses hardware
     if stepping() and channels != 0  // a `select`: the others run until one of its channels has a value, all are closed, or the time is up
         const waiter = waiter_new(5, thing: channels, line: line)
@@ -969,6 +1061,28 @@ function channel_paused(seen: Integer, line: Integer, sending: Integer, timed: I
             waiter_timed(waiter, at: until)
         end
         return not step_wait(waiter)
+    end
+    var word = memory.as_integer(memory.state()) + 1056
+    var expected = seen
+    if alone != 0
+        word = alone + 64
+        expected = moved
+    end
+    // Another task often answers within a microsecond or two, sooner than the system puts a thread to sleep and wakes
+    // it: so it looks a while first, unless several sleep already.
+    var sleeping: UInt64 = 0
+    if alone != 0
+        sleeping = hardware.at(ChannelPlace, address: alone).waiting.load()
+    else if channels != 0 and memory.read_integer(memory.as_address(channels), at: 0) > 0
+        const first = kernel.list_item(memory.as_address(channels), index: 0)
+        sleeping = hardware.at(ChannelPlace, address: first - first.bit_and(1)).watching.load()
+    end
+    var looks = 0
+    while looks < 1500 and sleeping < 4
+        if hardware.at(Counter, address: word).value.load().bit_and(4294967295) != (expected.to_uint64() else 0)
+            return stop_wanted()
+        end
+        looks = looks + 1
     end
     if threads_alive().value.load() == 0 and channel_changes() == seen
         if not_waiting()
@@ -986,7 +1100,17 @@ function channel_paused(seen: Integer, line: Integer, sending: Integer, timed: I
         waiting = waiting_add(0, line: line, sending: sending == 1, seen: seen, node: 0)
         stuck_check()
     end
-    const waited = memory.system_call(98, first: memory.as_integer(memory.state()) + 1056, second: 0, third: seen, fourth: wait, fifth: 0, sixth: 0)
+    if alone == 0
+        watch(channels, more: true)
+    else
+        const others = hardware.at(ChannelPlace, address: alone).waiting.add(1)
+    end
+    const waited = memory.system_call(98, first: word, second: 0, third: expected, fourth: wait, fifth: 0, sixth: 0)
+    if alone == 0
+        watch(channels, more: false)
+    else
+        const others = hardware.at(ChannelPlace, address: alone).waiting.subtract(1)
+    end
     if waiting != 0
         waiting_remove(waiting)
     end
@@ -1013,8 +1137,8 @@ public function channel_new(capacity: Integer, line: Integer) returns Integer
     if size < 1
         size = 1
     end
-    const made = allocate(80)
-    hardware.at(ChannelPlace, address: made).write(ChannelPlace(lock_word: 0, closed: 0, capacity: capacity.to_uint64() else 0, count: 0, first: 0, size: size.to_uint64() else 1, items: allocate(size * 8).to_uint64() else 0, sent: 0, received: 0))
+    const made = allocate(88)
+    hardware.at(ChannelPlace, address: made).write(ChannelPlace(lock_word: 0, closed: 0, capacity: capacity.to_uint64() else 0, count: 0, first: 0, size: size.to_uint64() else 1, items: allocate(size * 8).to_uint64() else 0, sent: 0, received: 0, changed: 0, waiting: 0, watching: 0))
     return made
 end
 
@@ -1044,7 +1168,7 @@ public function channel_send(channel: Integer, value: Integer, line: Integer, dr
         memory.write_integer(memory.as_address(place.items.to_integer() else 0), at: (((place.first.to_integer() else 0) + count) % size) * 8, value: value)
         place.count = (count + 1).to_uint64() else 0
         place.sent = place.sent.wrapping_add(1)
-        changed()
+        wake_waiting(channel, wakes: changed(place))
         if place.capacity == 0
             const taken = waiter_new(3, thing: channel, line: line)
             memory.write_integer(memory.as_address(taken), at: 32, value: place.sent.to_integer() else 0)
@@ -1074,11 +1198,13 @@ public function channel_send(channel: Integer, value: Integer, line: Integer, dr
             place.count = (count + 1).to_uint64() else 0
             place.sent = place.sent.wrapping_add(1)
             ticket = place.sent.to_integer() else 1
+            const wakes = changed(place)
             place.lock_word.store(0)
-            changed()
+            wake_waiting(channel, wakes: wakes)
         else
+            const moved = channel_moved(place)
             place.lock_word.store(0)
-            if channel_paused(seen, line: line, sending: 1, timed: 0, until: 0.0, channels: 0)
+            if channel_paused(seen, line: line, sending: 1, timed: 0, until: 0.0, channels: 0, alone: channel, moved: moved)
                 drop(value)
                 stop_here(current_task())
                 return
@@ -1088,13 +1214,16 @@ public function channel_send(channel: Integer, value: Integer, line: Integer, dr
     if place.capacity == 0  // handed over: until it is taken
         while true
             const seen = channel_changes()
+            const moved = channel_moved(place)
             if (place.received.load().to_integer() else 0) >= ticket
                 return
             end
             if place.closed.load() == 1
                 stopped(line, message: "Cannot send to a channel that is closed.")
             end
-            channel_pause(seen, line: line, sending: 1, timed: 0, until: 0.0, channels: 0)
+            if channel_paused(seen, line: line, sending: 1, timed: 0, until: 0.0, channels: 0, alone: channel, moved: moved)
+                stop_here(current_task())
+            end
         end
     end
 end
@@ -1112,8 +1241,9 @@ public function channel_poll(channel: Integer, into: Integer) returns Integer
         place.first = ((first + 1) % (place.size.to_integer() else 1)).to_uint64() else 0
         place.count = (count - 1).to_uint64() else 0
         place.received = place.received.wrapping_add(1)
+        const wakes = changed(place)
         place.lock_word.store(0)
-        changed()
+        wake_waiting(channel, wakes: wakes)
         return 1
     end
     var answer = 0
@@ -1141,8 +1271,9 @@ public function channel_try_send(channel: Integer, value: Integer) returns Integ
         memory.write_integer(memory.as_address(place.items.to_integer() else 0), at: slot * 8, value: value)
         place.count = (count + 1).to_uint64() else 0
         place.sent = place.sent.wrapping_add(1)
+        const wakes = changed(place)
         place.lock_word.store(0)
-        changed()
+        wake_waiting(channel, wakes: wakes)
         return 1
     end
     place.lock_word.store(0)
@@ -1170,7 +1301,10 @@ public function channel_receive(channel: Integer, into: Integer, line: Integer) 
         if got != 0
             return got == 1
         end
-        channel_pause(seen, line: line, sending: 0, timed: 0, until: 0.0, channels: 0)
+        const moved = channel_still(channel, sending: 0)
+        if moved >= 0 and channel_paused(seen, line: line, sending: 0, timed: 0, until: 0.0, channels: 0, alone: channel, moved: moved)
+            stop_here(current_task())
+        end
     end
     return false
 end
@@ -1185,8 +1319,9 @@ public function channel_close(channel: Integer, line: Integer)
         stopped(line, message: "This channel is already closed.")
     end
     place.closed = 1
+    const wakes = changed(place)
     place.lock_word.store(0)
-    changed()
+    wake_waiting(channel, wakes: wakes)
 end
 
 // A channel's owner went away: what still waits in it is freed with it.
