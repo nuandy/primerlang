@@ -3195,7 +3195,7 @@ function equality(change state: Lowering, t: types.Type, number: Integer) return
             step(change state, made: ir.Step.arithmetic(into: counter, operator: "+", left: counter, right: one, line: 0))
             step(change state, made: ir.Step.jump(target: top))
         else
-            if inner == types.Type.text
+            if inner == types.Type.text or inner == types.Type.bytes
                 step(change state, made: ir.Step.jump_if_zero(value: equal_values(change state, first: first, second: second, t: inner), target: differ))
             else if is_variant(state, t: inner)
                 const tag = word_at(change state, base: first, offset: 0, line: 0)
@@ -3835,10 +3835,37 @@ function task_wrapper(change state: Lowering, target: checker.FunctionInfo, name
     return wrapper
 end
 
+// Whether this is a variable, or a field or an item of one: what a task that only reads it is lent, as the checker
+// takes it to be (`place_path`).
+function is_lent_place(state: Lowering, e: tree.Expr) returns Boolean
+    match e.kind
+        case name(identifier, name_types)
+            return fact_of(state, e: e).kind != "function"
+        case field(target, member, field_types)
+            return is_record(state, t: type_of(state, e: target)) and is_lent_place(state, e: target)
+        case index(target, position)
+            return is_lent_place(state, e: target)
+        else
+            return false
+    end
+end
+
+// Whether this is a function that the one being made was given to read: nothing can change it.
+function is_given_function(state: Lowering, e: tree.Expr) returns Boolean
+    match e.kind
+        case name(identifier, name_types)
+            const local = lookup(state, name: identifier)
+            return local.closure and not local.indirect
+        else
+            return false
+    end
+end
+
 // `start function(arguments)` in a `together` block: the function runs as a task of its own (`primer.kernel`
 // has the scheduler), with up to eight arguments; a function of a type with what it is called on first, and
-// through an interface with the function the value's box has. Each is a number or a truth value, or a variable, which
-// the block outlives, as it waits for its tasks: a new value would be freed before the task could read it.
+// through an interface with the function the value's box has. What is only read is lent if it is a variable, or
+// a field or an item of one: the block outlives the task, as it waits for it. A new value is given to the task,
+// which frees it.
 function start_task(change state: Lowering, s: tree.Stmt, started: tree.Expr)
     if state.groups.is_empty()
         refuse(change state, line: s.line, what: "`start` outside a `together` block")
@@ -3915,8 +3942,21 @@ function start_task(change state: Lowering, s: tree.Stmt, started: tree.Expr)
                     const box = borrow(change state, e: value)
                     code = word_at(change state, base: box, offset: 32 + resolved.dynamic * 8, line: 0)
                     given[0] = word_at(change state, base: box, offset: 0, line: 0)
-                else if named and target.modes[index] == "read"  // lent: the block outlives the task
-                    given[index] = borrow(change state, e: value)
+                else if target.modes[index] == "read" and is_lent_place(state, e: value)
+                    const concrete = boxing_type(state, e: value)
+                    if concrete != types.Type.unknown  // where an interface is wanted: the value is lent, and its box is the task's
+                        const before = state.temps[state.temps.length() - 1].length()
+                        given[index] = boxed(change state, e: value, concrete: concrete, consuming: false).value
+                        while state.temps[state.temps.length() - 1].length() > before
+                            state.temps[state.temps.length() - 1].remove_at(state.temps[state.temps.length() - 1].length() - 1)
+                        end
+                        freed[index] = t.copy()
+                    else if needs_freeing(state, t: t) and (types.is_copy(t) or types.is_function(types.present(t))) and not is_given_function(state, e: value)  // a Decimal or the like: it may change while the task runs, so the task has its own
+                        given[index] = copy_value(change state, value: borrow(change state, e: value), given: t)
+                        freed[index] = t.copy()
+                    else  // lent: the block outlives the task, and the checker lets nothing change it
+                        given[index] = borrow(change state, e: value)
+                    end
                 else  // made in the call, or given with `move`: the task's
                     given[index] = consume_as(change state, e: value, t: t)
                     if target.modes[index] == "move"
@@ -4288,7 +4328,7 @@ function for_loop(change state: Lowering, s: tree.Stmt, name: Text, items: tree.
                             step(change state, made: ir.Step.copy(into: count, from: whole(change state, number: 0)))
                             const none = fresh_label(change state)
                             step(change state, made: ir.Step.jump_if_zero(value: held, target: none))
-                            step(change state, made: ir.Step.copy(into: count, from: word_at(change state, base: held, offset: 0, line: s.line)))
+                            step(change state, made: ir.Step.copy(into: count, from: word_at(change state, base: held, offset: 40, line: s.line)))
                             step(change state, made: ir.Step.label(number: none))
                         end
                     else
@@ -4341,10 +4381,12 @@ function for_loop(change state: Lowering, s: tree.Stmt, name: Text, items: tree.
         collection = hold(change state, e: items)
         is_map = types.is_map(collection_type)
         item_at = kernel_function("map_key")
+        var written_at = 40  // the places of a set's or a map's entries, with the gaps
         if types.is_queue(collection_type)
             item_at = kernel_function("queue_item")
+            written_at = 0
         end
-        count = word_at(change state, base: collection, offset: 0, line: s.line)
+        count = word_at(change state, base: collection, offset: written_at, line: s.line)
         first = whole(change state, number: 0)
     end
     if first < 0
@@ -4370,7 +4412,21 @@ function for_loop(change state: Lowering, s: tree.Stmt, name: Text, items: tree.
     end
     const counter = fresh(change state)
     step(change state, made: ir.Step.copy(into: counter, from: first))
+    const has_gaps = collection >= 0 and item_at == kernel_function("map_key")
+    var counted = counter  // the position that the program is given: in a set, of the items alone
+    if has_gaps and not is_map and not position.is_empty()
+        counted = fresh(change state)
+        step(change state, made: ir.Step.copy(into: counted, from: whole(change state, number: -1)))
+    end
     step(change state, made: ir.Step.label(number: top))
+    if has_gaps  // where an entry was taken out
+        const gap = called(change state, name: kernel_function("map_gap"), arguments: [collection, counter])
+        step(change state, made: ir.Step.jump_if_not_zero(value: gap, target: next))
+        if counted != counter
+            const one = whole(change state, number: 1)
+            step(change state, made: ir.Step.arithmetic(into: counted, operator: "wrapping_+", left: counted, right: one, line: s.line))
+        end
+    end
     state.scopes.add(Scope(names: [:], owned: [], loop: true))
     if collection >= 0  // which the set, queue, or map owns
         if is_map and not position.is_empty()
@@ -4382,7 +4438,7 @@ function for_loop(change state: Lowering, s: tree.Stmt, name: Text, items: tree.
             const item = called(change state, name: item_at.copy(), arguments: [collection, counter])
             declare(change state, name: name, value: item)
             if not position.is_empty()
-                declare(change state, name: position, value: counter)
+                declare(change state, name: position, value: counted)
             end
         end
     else if data >= 0  // the item or byte at the counter, which the list or the text owns
@@ -7491,14 +7547,17 @@ function log_call(change state: Lowering, e: tree.Expr, name: Text, arguments: L
                 if val_t == types.Type.integer or val_t == types.Type.float or val_t == types.Type.decimal or val_t == types.Type.boolean or types.is_small(val_t)
                     kind = "n"
                 end
-                const count = word_at(change state, base: map_val, offset: 0, line: e.line)
+                const count = word_at(change state, base: map_val, offset: 40, line: e.line)
                 const idx = fresh(change state)
                 step(change state, made: ir.Step.copy(into: idx, from: whole(change state, number: 0)))
                 const top = fresh_label(change state)
+                const next = fresh_label(change state)
                 const done = fresh_label(change state)
                 step(change state, made: ir.Step.label(number: top))
                 const more = comparison(change state, operator: "<", left: idx, right: count)
                 step(change state, made: ir.Step.jump_if_zero(value: more, target: done))
+                const gap = called(change state, name: kernel_function("map_gap"), arguments: [map_val, idx])
+                step(change state, made: ir.Step.jump_if_not_zero(value: gap, target: next))
                 open_temps(change state)
                 step(change state, made: ir.Step.call(into: -1, name: kernel_function("list_add"), arguments: [fields, text_literal(change state, text: kind)]))
                 const k = called(change state, name: kernel_function("map_key"), arguments: [map_val, idx])
@@ -7507,6 +7566,7 @@ function log_call(change state: Lowering, e: tree.Expr, name: Text, arguments: L
                 const v_text = render_shown(change state, value: v, t: val_t, line: e.line)
                 step(change state, made: ir.Step.call(into: -1, name: kernel_function("list_add"), arguments: [fields, copy_value(change state, value: v_text, given: types.Type.text)]))
                 close_temps(change state)
+                step(change state, made: ir.Step.label(number: next))
                 step(change state, made: ir.Step.arithmetic(into: idx, operator: "+", left: idx, right: whole(change state, number: 1), line: e.line))
                 step(change state, made: ir.Step.jump(target: top))
                 step(change state, made: ir.Step.label(number: done))
@@ -9172,28 +9232,19 @@ function select_cases(change state: Lowering, s: tree.Stmt, cases: List<tree.Sel
         timed = whole(change state, number: 1)
         until = deadline
     end
-    const channels = called(change state, name: kernel_function("list_new"), arguments: [whole(change state, number: cases.length())])  // what one at a time waits for
-    const frame = state.temps.length() - 1                                                                                              // freed by a task stopped while it waits, until it is freed here
-    state.temps[frame].add(Owned(value: channels, type: types.Type.list(item: types.Type.integer)))
+    // The channels, for `channel_pause`. They are freed after it, with those made in the `select` itself; or by a task that is stopped while it waits
+    const channels = called(change state, name: kernel_function("list_new"), arguments: [whole(change state, number: cases.length())])
+    state.temps.add([Owned(value: channels, type: types.Type.list(item: types.Type.integer))])
     for one in cases
-        state.temps.add([])
         var entry = borrow(change state, e: one.channel)
         if not one.sending.is_empty()
             entry = operated(change state, operator: "wrapping_+", left: entry, right: whole(change state, number: 1), line: one.line)
         end
         step(change state, made: ir.Step.call(into: -1, name: kernel_function("list_add"), arguments: [channels, entry]))
-        free_owned(change state, items: state.temps[state.temps.length() - 1].copy())
-        state.temps.remove_at(state.temps.length() - 1)
     end
     step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "channel_pause", line: s.line), arguments: [seen, whole(change state, number: s.line), whole(change state, number: 0), timed, until, channels]))
-    step(change state, made: ir.Step.call(into: -1, name: kernel_function("list_free"), arguments: [channels]))
-    var kept: List<Owned> = []
-    for one in state.temps[frame]
-        if one.value != channels
-            kept.add(one.copy())
-        end
-    end
-    state.temps[frame] = move kept
+    free_owned(change state, items: state.temps[state.temps.length() - 1].copy())
+    state.temps.remove_at(state.temps.length() - 1)
     step(change state, made: ir.Step.jump(target: top))
     step(change state, made: ir.Step.label(number: finish))
 end

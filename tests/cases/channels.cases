@@ -2566,3 +2566,258 @@ main.primer:25:18 `Holder` holds a channel, so it cannot be copied. Lend it to t
 main.primer:27:20 `List<Channel<Integer>>` holds a channel, and `slice` would copy or compare its items. Read an item where it is, as in `for item in items` or `items[0]`, or take it out with `take_at` or `pop`.
 main.primer:29:17 `Map<Text, Channel<Integer>>` holds a channel, and `get` would copy its values. Read an entry where it is with `entries[key]` or `for key, value in entries`.
 main.primer:31:17 `Queue<Channel<Integer>>` holds a channel, and `first` would copy its items. Use `take()` or `for item in queue`.
+=== channel: every value arrives once when tasks run at the same time, however they wait
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+
+function gives(c: Channel<Integer>, from: Integer, count: Integer) returns Integer
+    for i in range(1, to: count)
+        c.send(from + i)
+    end
+    return 0
+end
+
+function takes(c: Channel<Integer>, count: Integer) returns Integer
+    var sum = 0
+    for i in range(1, to: count)
+        sum = sum + (c.receive() else -1000000000)
+    end
+    return sum
+end
+
+function chooses(a: Channel<Integer>, b: Channel<Integer>, count: Integer) returns Integer
+    var sum = 0
+    var left = count
+    while left > 0
+        select
+            case x from a
+                sum = sum + x
+            case y from b
+                sum = sum + y
+            else
+                return -1
+        end
+        left = left - 1
+    end
+    return sum
+end
+
+function offers(c: Channel<Integer>, count: Integer) returns Integer
+    uses clock
+    for i in range(1, to: count)
+        select
+            case send i to c
+            case timeout after 5.0
+                return 0
+            else
+                return 0
+        end
+    end
+    return 0
+end
+
+function main()
+    uses clock, console
+    for capacity in [0, 1, 3]
+        const a = Channel<Integer>(capacity: capacity)
+        const b = Channel<Integer>(capacity: capacity)
+        var got: List<Integer> = []
+        together
+            for k in range(0, to: 3)
+                start gives(a, from: k * 10000, count: 500)
+                start takes(a, count: 500)
+            end
+        end into got
+        console.print("{capacity}: all {got.sum()}")
+        var chosen: List<Integer> = []
+        together
+            start gives(a, from: 0, count: 600)
+            start gives(b, from: 10000, count: 600)
+            start chooses(a, b: b, count: 600)
+            start chooses(a, b: b, count: 600)
+        end into chosen
+        console.print("{capacity}: select {chosen.sum()}")
+        if capacity > 0
+            var offered: List<Integer> = []
+            together
+                start offers(a, count: 600)
+                start offers(a, count: 600)
+                start takes(a, count: 1200)
+            end into offered
+            console.print("{capacity}: offers {offered.sum()}")
+        end
+    end
+end
+--- file go.sh
+case "$(uname -s) $(uname -m)" in
+    "Darwin arm64") target="--target macos-arm64" ;;
+    "Linux aarch64") target="--target linux-arm64" ;;
+    *) target="" ;;
+esac
+"$1" build main.primer $target -o made > /dev/null || exit 1
+./made
+--- start /bin/sh go.sh $PRIMER/primer
+--- prints
+0: all 30501000
+0: select 6360600
+1: all 30501000
+1: select 6360600
+1: offers 360600
+3: all 30501000
+3: select 6360600
+3: offers 360600
+=== channel: tasks that wait for one channel are woken by it while others use another, at the same time
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+
+// Waits for one channel or for either of two, in each of the ways there are.
+function waits(quiet: Channel<Integer>, other: Channel<Integer>, how: Integer) returns Integer
+    if how == 0
+        return quiet.receive() else 7
+    else if how == 1
+        select
+            case x from quiet
+                return x
+            else
+                return 7
+        end
+    else
+        select
+            case x from quiet
+                return x
+            case y from other
+                return y
+            else
+                return 7
+        end
+    end
+end
+
+function adds(lock: Channel<Integer>, times: Integer) returns Integer
+    for i in range(1, to: times)
+        const n = lock.receive() else return -1
+        lock.send(n + 1)
+    end
+    return 0
+end
+
+function ends(lock: Channel<Integer>, quiet: Channel<Integer>, other: Channel<Integer>) returns Integer
+    uses clock
+    clock.sleep(0.02)
+    together
+        for i in range(1, to: 4)
+            start adds(lock, times: 500)
+        end
+    end
+    other.close()
+    quiet.close()
+    return 0
+end
+
+function main()
+    uses clock, console
+    for how in [0, 1, 2]
+        const quiet = Channel<Integer>(capacity: 1)
+        const other = Channel<Integer>(capacity: 1)
+        const lock = Channel<Integer>(capacity: 1)
+        lock.send(0)
+        var got: List<Integer> = []
+        together
+            for i in range(1, to: 20)
+                start waits(quiet, other: other, how: how)
+            end
+            start ends(lock, quiet: quiet, other: other)
+        end into got
+        console.print("{got.sum()} {lock.receive() else -1}")
+    end
+end
+--- file go.sh
+case "$(uname -s) $(uname -m)" in
+    "Darwin arm64") target="--target macos-arm64" ;;
+    "Linux aarch64") target="--target linux-arm64" ;;
+    *) target="" ;;
+esac
+"$1" build main.primer $target -o made > /dev/null || exit 1
+./made
+--- start /bin/sh go.sh $PRIMER/primer
+--- prints
+140 2000
+140 2000
+140 2000
+=== select: a channel that is made in the `select` is there until the wait ends
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+
+function made(n: Integer) returns Channel<Integer>
+    return Channel<Integer>(capacity: n)
+end
+
+function sends(c: Channel<Integer>) returns Integer
+    uses clock
+    clock.sleep(0.05)
+    c.send(5)
+    return 0
+end
+
+function picks(c: Channel<Integer>) returns Integer
+    select
+        case x from c
+            return x
+        case y from made(3)
+            return y
+        else
+            return -1
+    end
+end
+
+function main()
+    uses clock, console
+    const c = Channel<Integer>(capacity: 1)
+    var got: List<Integer> = []
+    together
+        start picks(c)
+        start sends(c)
+    end into got
+    console.print("{got}")
+    select
+        case y from made(3)
+            console.print("{y}")
+        case timeout after 0.05
+            console.print("time")
+        else
+            console.print("closed")
+    end
+    together within 0.05
+        start picks(c)
+    end timeout
+        console.print("stopped")
+        return
+    end
+end
+--- run --check-memory
+--- prints
+[5, 0]
+time
+stopped
+--- file go.sh
+case "$(uname -s) $(uname -m)" in
+    "Darwin arm64") target="--target macos-arm64" ;;
+    "Linux aarch64") target="--target linux-arm64" ;;
+    *) target="" ;;
+esac
+"$1" build --check-memory main.primer $target -o made > /dev/null || exit 1
+./made
+--- start /bin/sh go.sh $PRIMER/primer
+--- prints
+[5, 0]
+time
+stopped

@@ -4766,3 +4766,289 @@ function main()
  words.add("b")
 end
 --- check
+=== task: what is in a list, a map or a record is lent to tasks, with the channels in it
+--- file main.primer
+module main
+
+import primer.console
+
+record Box
+    lock: Channel<Integer>
+    name: Text
+end
+
+record Outer
+    box: Box
+end
+
+function use(box: Box) returns Integer
+    box.lock.send(1)
+    return box.name.length() + (box.lock.receive() else 0)
+end
+
+function pass(lock: Channel<Integer>) returns Integer
+    lock.send(5)
+    return lock.receive() else 0
+end
+
+function made(name: Text) returns Box
+    return Box(lock: Channel<Integer>(capacity: 4), name: name.copy())
+end
+
+function main()
+    uses console
+    const boxes = [made("abc"), made("de")]
+    const named: Map<Text, Box> = ["a": made("four")]
+    const locks = [Channel<Integer>(capacity: 4)]
+    const outer = Outer(box: made("fives"))
+    var got: List<Integer> = []
+    together
+        start use(boxes[0])
+        start use(boxes[1])
+        start use(named["a"])
+        start pass(locks[0])
+        start use(outer.box)
+        start use(outer.box)
+        start pass(outer.box.lock)
+    end into got
+    console.print("{got} {use(boxes[0])} {use(outer.box)}")
+end
+--- run --check-memory
+--- prints
+[4, 3, 5, 5, 6, 6, 5] 4 6
+=== task: a value given to a task that takes an interface stays its owner's
+--- file main.primer
+module main
+
+import primer.console
+
+interface Named
+    function shown(self) returns Text
+end
+
+record Cat implements Named
+    name: Text
+end
+
+record House
+    cat: Cat
+end
+
+function shown(self: Cat) returns Text
+    return self.name.copy()
+end
+
+function say(it: Named) returns Integer
+    return it.shown().length()
+end
+
+function main()
+    uses console
+    const cat = Cat(name: "tom{1}")
+    const cats = [Cat(name: "a{1}")]
+    const house = House(cat: Cat(name: "felix{1}"))
+    var got: List<Integer> = []
+    together
+        start say(cat)
+        start say(cats[0])
+        start say(cats[0])
+        start say(house.cat)
+        start say(Cat(name: "new"))
+    end into got
+    console.print("{got} {cat.name} {cats[0].name} {house.cat.name}")
+end
+--- run --check-memory
+--- prints
+[4, 2, 2, 6, 3] tom1 a1 felix1
+=== task: a Decimal given to a task is as it was then
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+
+function late(amount: Decimal) returns Integer
+    uses clock
+    clock.sleep(0.01)
+    return (amount * 10.0).round(0).to_integer()
+end
+
+function main()
+    uses clock, console
+    var amount = 1.5
+    var got: List<Integer> = []
+    together
+        start late(amount)
+        amount = amount + 1.0
+        amount = amount * 3.0
+    end into got
+    console.print("{got} {amount}")
+end
+--- run --check-memory
+--- prints
+[15] 7.50
+=== task: functions in lists and records are given to tasks
+--- file main.primer
+module main
+import primer.clock
+import primer.console
+record Route
+    name: Text
+    answer: function(Integer) returns Integer
+end
+function run(job: function(Integer) returns Integer) returns Integer
+    uses clock
+    clock.sleep(0.03)
+    return job(1)
+end
+function adder(by: Integer) returns function(Integer) returns Integer
+    return function(n) n + by
+end
+function main()
+    uses clock, console
+    const routes = [Route(name: "a", answer: adder(10)), Route(name: "b", answer: adder(20))]
+    const one = Route(name: "c", answer: adder(30))
+    var f = adder(100)
+    const many = [adder(5)]
+    var got: List<Integer> = []
+    together
+        start run(routes[0].answer)
+        start run(routes[1].answer)
+        start run(one.answer)
+        start run(one.answer)
+        start run(many[0])
+        start run(f)
+        f = adder(200)
+        start run(adder(7))
+        start run(function(n) n * 9)
+    end into got
+    const again = one.answer.copy()
+    console.print("{again(1)} {got} {f(1)}")
+end
+--- run --check-memory
+--- prints
+31 [11, 21, 31, 31, 6, 101, 8, 9] 201
+=== task: values of every kind are given to tasks from records, again and again
+--- file main.primer
+module main
+import primer.console
+record Counts
+    numbers: List<Integer>
+    words: Text
+    more: Map<Text, List<Text>>
+    maybe: Text?
+    big: Int128
+    money: Decimal
+end
+interface Sized
+    function size(self) returns Integer
+end
+record Pair implements Sized
+    a: Text
+    b: Text
+end
+function size(self: Pair) returns Integer
+    return self.a.length() + self.b.length()
+end
+record Named
+    pair: Pair
+end
+function total(numbers: List<Integer>) returns Integer
+    return numbers.sum()
+end
+function long(words: Text) returns Integer
+    return words.length()
+end
+function perhaps(words: Text?) returns Integer
+    const there = words.copy() else return 0
+    return there.length()
+end
+function many(words: List<Text>) returns Integer
+    return words.length()
+end
+function large(n: Int128) returns Integer
+    return n.to_integer() else 0
+end
+function cents(n: Decimal) returns Integer
+    return (n * 100.0).round(0).to_integer()
+end
+function measure(it: Sized) returns Integer
+    return it.size()
+end
+function own(move words: Text) returns Integer
+    return words.length()
+end
+function main()
+    uses console
+    const c = Counts(numbers: [1, 2, 3], words: "ab{1}", more: ["x": ["p{1}", "q"]], maybe: "abcd{1}", big: 77, money: 1.25)
+    const named = [Named(pair: Pair(a: "a{1}", b: "bc"))]
+    const pair = Pair(a: "a{2}", b: "")
+    const sized: Sized = Pair(a: "a{2}", b: "abcd")
+    var got: List<Integer> = []
+    for round in range(1, to: 2)
+        together
+            for i in range(1, to: 2)
+                start total(c.numbers)
+                start long(c.words)
+                start perhaps(c.maybe)
+                start many(c.more["x"])
+                start large(c.big)
+                start cents(c.money)
+                start measure(named[0].pair)
+                start measure(pair)
+                start measure(sized)
+                start measure(Pair(a: "new{i}", b: ""))
+                start named[0].pair.size()
+                start own(c.words.copy())
+                start long("made{i}")
+            end
+        end into got
+        console.print("{got}")
+    end
+    console.print("{c.numbers} {c.words} {c.maybe == nothing} {c.more["x"]} {c.big} {c.money} {named[0].pair.a} {pair.a} {sized.size()}")
+end
+--- run --check-memory
+--- prints
+[6, 3, 5, 2, 77, 125, 4, 2, 6, 4, 4, 3, 5, 6, 3, 5, 2, 77, 125, 4, 2, 6, 4, 4, 3, 5]
+[6, 3, 5, 2, 77, 125, 4, 2, 6, 4, 4, 3, 5, 6, 3, 5, 2, 77, 125, 4, 2, 6, 4, 4, 3, 5, 6, 3, 5, 2, 77, 125, 4, 2, 6, 4, 4, 3, 5, 6, 3, 5, 2, 77, 125, 4, 2, 6, 4, 4, 3, 5]
+[1, 2, 3] ab1 false ["p1", "q"] 77 1.25 a1 a2 6
+=== task: a function that a function was given is given on to tasks
+--- file main.primer
+module main
+
+import primer.console
+
+function run(job: function(Integer) returns Integer, n: Integer) returns Integer
+    return job(n)
+end
+
+function each(job: function(Integer) returns Integer, change other: function(Integer) returns Integer, move own: function(Integer) returns Integer) returns List<Integer>
+    var got: List<Integer> = []
+    together
+        for n in [1, 2, 3]
+            start run(job, n: n)
+        end
+        start run(other, n: 4)
+        other = function(n) n
+        start run(other, n: 5)
+        start run(own, n: 6)
+        start run(own, n: 7)
+    end into got
+    return got
+end
+
+function twice(n: Integer) returns Integer
+    return n * 2
+end
+
+function main()
+    uses console
+    const base = 10
+    var other: function(Integer) returns Integer = function(n) n * 100
+    console.print("{each(function(n) n + base, other: change other, own: function(n) n - base)} {other(8)}")
+    console.print("{each(twice, other: change other, own: twice)}")
+end
+--- run --check-memory
+--- prints
+[11, 12, 13, 400, 5, -4, -3] 8
+[2, 4, 6, 4, 5, 12, 14]
