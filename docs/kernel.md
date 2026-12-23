@@ -26,6 +26,7 @@ primer build app.primer --target user-arm64 [-o OUTPUT] [--load-address ADDR] [-
 
 - Emits pure EL0-safe ARM64 machine code (zero privileged EL1 instructions, runs on kernel-supplied `SP_EL0`).
 - Defaults to `--load-address 0x40400000` and `--format elf` (2-segment W^X ELF64: `PF_R | PF_X` code + `PF_R | PF_W` data).
+- The parts of the standard modules that need no operating system can be used, here and in a kernel: of `primer.http`, for example, requests, replies, the router and cookies, but not `http.get`. A call that comes to `network`, `files`, `clock`, `process`, `random`, `environment` or `log` is refused as the program is built, with the function of the program that comes to it.
 - Saves initial `x0` into `hardware.boot_info()`. When `main` returns, invokes the optional `exited(status: Integer)` hook and falls back to `svc #0` with `x8 = 93` (exit syscall).
 
 ## Kernel & User Hooks

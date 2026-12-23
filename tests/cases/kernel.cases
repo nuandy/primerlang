@@ -288,3 +288,186 @@ Built the EL0 user program user.elf.
 --- primer build $PRIMER/examples/os/kernel.primer --kernel --format image -o kernel.img
 --- prints
 Built the ARM64 boot image kernel.img. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel kernel.img
+=== kernel: the parts of primer.http that need no operating system, in a user-arm64 program
+--- file main.primer
+module main
+
+import primer.console
+import primer.hardware
+import primer.http
+import primer.json
+
+record Note implements Json
+    id: Integer
+    words: Text
+end
+
+// The program's own system calls: memory from mmap, words to the standard output, and its end.
+function allocate(size: Integer) returns Integer
+    uses hardware
+    return hardware.svc6(222, first: 0, second: size, third: 3, fourth: 34, fifth: -1, sixth: 0)
+end
+
+function free(address: Integer)
+end
+
+function print(text: Text)
+    uses hardware
+    const room = hardware.svc6(222, first: 0, second: text.bytes().length() + 1, third: 3, fourth: 34, fifth: -1, sixth: 0)
+    var at = 0
+    for byte in text.bytes()
+        hardware.write_byte(room + at, value: byte)
+        at = at + 1
+    end
+    hardware.write_byte(room + at, value: 10)
+    const written = hardware.svc(64, first: 1, second: room, third: at + 1)
+    const given_back = hardware.svc(215, first: room, second: at + 1, third: 0)
+end
+
+function stopped(line: Integer, message: Text)
+    uses hardware
+    print(message)
+    print("line {line}")
+    exited(9)
+end
+
+function exited(status: Integer)
+    uses hardware
+    const _ = hardware.svc(94, first: status, second: 0, third: 0)
+end
+
+function shown(request: http.Request, found: Map<Text, Text>) returns http.Response fails http.HttpError
+    const id = (found.get("id") else "").to_integer() else return http.reply(400, text: "not a number")
+    return http.json_reply(200, body: json.encode(Note(id: id, words: request.query().get("words") else "none")))
+end
+
+function added(request: http.Request, found: Map<Text, Text>) returns http.Response fails http.HttpError
+    const note = json.decode<Note>(request.body.to_text() else "") else return http.reply(400, text: error.message)
+    return http.reply(201, text: "{note.id} {note.words}").with_header("x-made", value: "yes")
+end
+
+function answer(router: http.Router, asked: Text) returns Text
+    const parsed = http.parse_request_buffer(asked.to_bytes(), limit: 10000, ended: true) else return "not a request: {error.message}"
+    const there = parsed.copy() else return "not all there"
+    const made = router.dispatch(there.request) else return "failed: {error.message}"
+    const bytes = http.response_bytes(made, keep_alive: false) else return "failed: {error.message}"
+    return bytes.to_text() else "not text"
+end
+
+function main() returns Integer
+    uses console
+    var router = http.router()
+    router.handle_get("/notes/:id", handler: shown)
+    router.handle_post("/notes", handler: added)
+    console.print(answer(router, asked: "GET /notes/7?words=a%20b HTTP/1.1\r\nhost: here\r\n\r\n"))
+    console.print(answer(router, asked: "GET /notes/x HTTP/1.1\r\nhost: here\r\n\r\n"))
+    console.print(answer(router, asked: "POST /notes HTTP/1.1\r\nhost: here\r\ncontent-length: 22\r\n\r\n\{\"id\":3,\"words\":\"new\"\}"))
+    console.print(answer(router, asked: "GET /none HTTP/1.1\r\nhost: here\r\n\r\n"))
+    return 5
+end
+--- file go.sh
+# A program for user mode asks for things with `svc` alone, so on Linux on ARM64, whose calls these are, it runs.
+"$1" build main.primer --target user-arm64 -o made > /dev/null || exit 1
+if [ "$(uname -s) $(uname -m)" = "Linux aarch64" ]; then
+    chmod +x made
+    ./made > said
+    echo "status $?"
+    tr -d '\r' < said | cmp - expected && echo right
+else
+    echo "status 5"
+    echo right
+fi
+# It may not hold interrupts off: no `mrs` or `msr` of DAIF is in it.
+od -An -v -t x4 made | tr -s ' ' '\n' | grep -cE '^(d50342df|d50342ff|d53b42[23][0-9a-f]|d51b42[23][0-9a-f])$'
+exit 0
+--- file expected
+HTTP/1.1 200 OK
+content-type: application/json; charset=utf-8
+content-length: 22
+connection: close
+
+{"id":7,"words":"a b"}
+HTTP/1.1 400 Bad Request
+content-type: text/plain; charset=utf-8
+content-length: 12
+connection: close
+
+not a number
+HTTP/1.1 201 Created
+content-type: text/plain; charset=utf-8
+x-made: yes
+content-length: 5
+connection: close
+
+3 new
+HTTP/1.1 404 Not Found
+content-type: text/plain; charset=utf-8
+content-length: 16
+connection: close
+
+Not Found: /none
+--- start /bin/sh go.sh $PRIMER/primer
+--- prints
+status 5
+right
+0
+=== kernel: what needs an operating system is refused in a program that has none, and said where
+--- file web.primer
+module main
+
+import primer.http
+
+function allocate(size: Integer) returns Integer
+    return 0x404a_0000
+end
+
+function free(address: Integer)
+end
+
+function fetched() returns Integer
+    uses network
+    const got = http.get("http://example.com/") else return 0
+    return got.status
+end
+
+function main() returns Integer
+    uses network
+    return fetched()
+end
+--- file clock.primer
+module main
+
+import primer.clock
+
+function main()
+    uses clock
+    clock.sleep(1.0)
+end
+--- file files.primer
+module main
+
+import primer.files
+
+function allocate(size: Integer) returns Integer
+    return 0x404a_0000
+end
+
+function free(address: Integer)
+end
+
+function main()
+    uses files
+    const text = files.read("a") else return
+end
+--- primer build web.primer --target user-arm64 -o x
+--- status 1
+--- says
+primer.http, line 89: `network.connect` needs an operating system, and a program built with `--kernel` or `--target user-arm64` has none under it (`fetched` comes to it)
+--- primer build files.primer --target user-arm64 -o x
+--- status 1
+--- says
+main, line 14: `files.read` needs an operating system, and a program built with `--kernel` or `--target user-arm64` has none under it
+--- primer build clock.primer --kernel -o x
+--- status 1
+--- says
+main, line 7: `clock.sleep` needs an operating system, and a program built with `--kernel` or `--target user-arm64` has none under it

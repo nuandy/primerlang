@@ -177,6 +177,15 @@ function halt()
     end
 end
 
+// `halt` for a program built with `--target user-arm64`, which may neither hold interrupts off nor wait for good:
+// it asks the kernel under it to end it, as it does when `main` gives back (compiler/arm64.primer, `user`).
+function user_halt()
+    uses hardware
+    while true
+        const gone = hardware.svc(93, first: 2, second: 0, third: 0)
+    end
+end
+
 // ----- stops -----
 
 // The program stops at `line`: the backend's code calls this, with what happened (`reason`: 1 an overflow,
@@ -1518,6 +1527,12 @@ public function hash_secret() returns Integer
         hardware.write_system("daif", value: saved)
     end
     return seed
+end
+
+// The same for a program built with `--target user-arm64`, which may not hold interrupts off: drawn twice at worst.
+public function user_hash_secret() returns Integer
+    uses hardware
+    return hardware.read_system("cntvct_el0").bit_xor(2166136261).bit_and(4294967295).bit_or(1)
 end
 
 // The secret, drawn once: the last word of the place for stop messages keeps it.
