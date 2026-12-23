@@ -1155,6 +1155,58 @@ Built made
 --- start made
 --- prints
 true [0, 0, 0, 0, 0, 0, 0, 0, 0]
+=== a write to a started program that has just ended fails, and does not end this one
+--- file ends.primer
+module ends
+function main()
+end
+--- file main.primer
+module main
+import primer.console
+import primer.process
+
+function written(child: process.Child) returns Boolean
+    child.write_input("too late".to_bytes()) else return false
+    return true
+end
+
+// How many of the writes failed: not all, as a program that another task is just starting has the pipe open for a moment
+function refused(rounds: Integer) returns Integer
+    uses process
+    var count = 0
+    for i in range(1, to: rounds)
+        const child = process.start("./ends", arguments: []) else return -1000
+        const code = child.wait() else return -1000
+        if not written(child)
+            count = count + 1
+        end
+    end
+    return count
+end
+
+function main()
+    uses console, process
+    var counts: List<Integer> = []
+    together
+        for i in range(1, to: 60)
+            start refused(15)
+        end
+    end into counts
+    var sum = 0
+    for count in counts
+        sum = sum + count
+    end
+    console.print("went on: {sum > 0}")
+end
+--- primer build ends.primer -o ends
+--- prints
+Built ends
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start made
+--- prints
+went on: true
 === network.bind_udp binds ephemeral port, closes cleanly, and rejects closed socket calls
 --- file main.primer
 module main
