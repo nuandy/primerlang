@@ -1593,3 +1593,101 @@ false true
 false true
 false true false true
 false true
+=== collections: a map that entries are taken out of and added to again and again holds what it should, and finds it as quickly
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+
+// The next of a row of numbers that looks random, and is the same every time.
+function next(change seed: Integer) returns Integer
+    seed = (seed * 48271) % 2147483647
+    return seed
+end
+
+// Takes out and adds at random, beside a list that says what has to be there; how often the two differ.
+function differs(keys: Integer, turns: Integer, start_at: Integer) returns Integer
+    var seed = start_at
+    var numbers: Map<Integer, Integer> = [:]
+    var texts: Map<Text, Integer> = [:]
+    var held: List<Integer> = []
+    for key in range(0, below: keys)
+        held.add(-1)
+    end
+    var wrong = 0
+    for turn in range(1, to: turns)
+        const key = next(change seed) % keys
+        if next(change seed) % 2 == 0
+            numbers.set(key, value: turn)
+            texts.set("k{key}", value: turn)
+            held[key] = turn
+        else if held[key] >= 0
+            numbers.remove(key)
+            if (texts.take("k{key}") else -2) != held[key]
+                wrong = wrong + 1
+            end
+            held[key] = -1
+        end
+        const other = next(change seed) % keys
+        if (numbers.get(other) else -1) != held[other] or (texts.get("k{other}") else -1) != held[other]
+            wrong = wrong + 1
+        end
+    end
+    var there = 0
+    for key in range(0, below: keys)
+        if held[key] >= 0
+            there = there + 1
+        end
+        if (numbers.get(key) else -1) != held[key] or (texts.get("k{key}") else -1) != held[key]
+            wrong = wrong + 1
+        end
+    end
+    if numbers.length() != there or texts.length() != there
+        wrong = wrong + 1
+    end
+    return wrong
+end
+
+// The least time that a thousand searches for a key take, of several tries.
+function searching(all: Map<Integer, Integer>, key: Integer) returns Float
+    uses clock
+    var least: Float = 1000.0
+    for attempt in range(1, to: 20)
+        const began = clock.monotonic()
+        var sum = 0
+        for n in range(1, to: 1000)
+            sum = sum + (all.get(key) else 0)
+        end
+        const took = clock.monotonic() - began
+        if took < least and sum >= 0
+            least = took
+        end
+    end
+    return least
+end
+
+function main()
+    uses clock, console
+    for keys in [9, 12, 40, 300]
+        console.print("{keys}: {differs(keys, turns: 4000, start_at: keys + 7)} wrong")
+    end
+    var all: Map<Integer, Integer> = [:]
+    for n in range(0, below: 20000)
+        all.set(n, value: n)
+    end
+    const before = searching(all, key: 5)
+    for n in range(1, to: 5000)
+        all.remove(5)
+        all.set(5, value: n)
+    end
+    // it was hundreds of times slower when the gaps stayed on the way to the key
+    console.print("as quick: {searching(all, key: 5) < before * 20.0 + 0.0001}")
+end
+--- run
+--- prints
+9: 0 wrong
+12: 0 wrong
+40: 0 wrong
+300: 0 wrong
+as quick: true

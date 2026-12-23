@@ -1099,12 +1099,39 @@ function take_out(map: memory.Address, position: Integer)
         memory.write_integer(map, at: 40, value: left)
         return
     end
+    take_from_table(map, position: position)
     memory.write_integer(one, at: 0, value: 0)
     memory.write_integer(one, at: 8, value: 0)
     memory.write_integer(one, at: 16, value: -1)
     if written > left * 2 + 8
         close_gaps(map)
     end
+end
+
+// The table's place of the entry at `position` made empty, so that a gap is never in the way of a search: one key
+// taken out and added again and again would leave them all on its own way. The places after it, up to an empty
+// one, move back where a search for their entries still comes to them.
+function take_from_table(map: memory.Address, position: Integer)
+    const table = memory.read_address(map, at: 24)
+    const mask = memory.read_integer(map, at: 32) - 1
+    var empty = memory.read_integer(entry_at(map, position: position), at: 16).bit_and(mask)
+    while memory.read_integer(memory.offset_words(table, count: empty), at: 0) != position + 1
+        empty = (empty + 1).bit_and(mask)
+    end
+    var place = (empty + 1).bit_and(mask)
+    while true
+        const held = memory.read_integer(memory.offset_words(table, count: place), at: 0)
+        if held == 0
+            break
+        end
+        const first = memory.read_integer(entry_at(map, position: held - 1), at: 16).bit_and(mask)  // where a search for it begins
+        if (place - first).bit_and(mask) >= (place - empty).bit_and(mask)
+            memory.write_integer(memory.offset_words(table, count: empty), at: 0, value: held)
+            empty = place
+        end
+        place = (place + 1).bit_and(mask)
+    end
+    memory.write_integer(memory.offset_words(table, count: empty), at: 0, value: 0)
 end
 
 // The entries moved up over the gaps, and a table for where they are now, with room for half as many more:

@@ -1577,20 +1577,19 @@ function commutative_operator(operator: Text) returns Boolean
 end
 
 function record_cse_dep(value: Integer, key: Text, change by_value: Map<Integer, List<Text>>)
-    var list = by_value.get(value) else []
+    var list = by_value.take(value) else []  // taken and not copied: a value may be read by every line of a long function
     list.add(key.copy())
     by_value.set(value, value: move list)
 end
 
 function invalidate_cse(value: Integer, change expr_val: Map<Text, Integer>, change by_value: Map<Integer, List<Text>>, change known_zero: List<Integer>)
     if by_value.has(value)
-        const keys = by_value.get(value) else []
+        const keys = by_value.take(value) else []
         for k in keys
             if expr_val.has(k)
                 expr_val.remove(k)
             end
         end
-        by_value.remove(value)
     end
     var index = 0
     while index < known_zero.length()
