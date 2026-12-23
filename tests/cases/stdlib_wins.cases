@@ -658,6 +658,114 @@ reqs=/one,/two:hello left=0
 resps=first,hello left=0
 chunked=true frame=true
 math=10.0 25.0 1.0 true
+=== math: a sum of products is the same to the last bit, whichever code works it out
+--- file main.primer
+module main
+import primer.console
+import primer.math
+import primer.rng
+
+// By way of a value the function as it is written in Primer runs, and not the instructions that the compiler has for it.
+function plainly(work: function(List<Float>, Integer, List<Float>, Integer, Integer) returns Float, a: List<Float>, start: Integer, b: List<Float>, other_start: Integer, count: Integer) returns Float
+    return work(a, start, b, other_start, count)
+end
+
+function main()
+    uses console
+    var generator = rng.from_seed(9)
+    var a: List<Float> = []
+    var b: List<Float> = []
+    var whole: List<Float> = []
+    const ten: Float = 10.0
+    for n in range(0, below: 150)  // from very small to very large, so that the order of adding shows
+        a.add((generator.float() - 0.5) * ten.power((generator.integer(0, to: 30) - 15).to_float()))
+        b.add((generator.float() - 0.5) * ten.power((generator.integer(0, to: 30) - 15).to_float()))
+        whole.add(n.to_float())
+    end
+    var tried = 0
+    var differ = 0
+    for count in range(0, to: 100)
+        var sum = 0
+        for n in range(3, below: 3 + count)
+            sum = sum + n * (n + 7)
+        end
+        if math.sum_of_products(whole, start: 3, other: whole, other_start: 10, count: count) != sum.to_float()
+            differ = differ + 1
+        end
+        for start in [0, 1, 2, 50]
+            for other_start in [0, 1, 50]
+                tried = tried + 1
+                if math.sum_of_products(a, start: start, other: b, other_start: other_start, count: count) != plainly(math.sum_of_products, a: a, start: start, b: b, other_start: other_start, count: count)
+                    differ = differ + 1
+                end
+            end
+        end
+    end
+    console.print("{tried} tried, {differ} differ")
+end
+--- run
+--- prints
+1212 tried, 0 differ
+=== math: a sum of products that is too large for a Float stops the program
+--- file main.primer
+module main
+import primer.console
+import primer.math
+
+function main()
+    uses console
+    const ten: Float = 10.0
+    var large: List<Float> = []
+    for n in range(0, below: 20)
+        large.add(ten.power(200.0))
+    end
+    console.print("{math.sum_of_products(large, start: 0, other: large, other_start: 0, count: 20)}")
+end
+--- run
+--- says
+The program stopped at line ${line}: The result is too large for a Float.
+  in main (line 5)
+--- status 2
+=== math: a sum of products past the end of a list stops the program
+--- file main.primer
+module main
+import primer.console
+import primer.math
+
+function main()
+    uses console
+    const ten: Float = 10.0
+    var large: List<Float> = []
+    for n in range(0, below: 20)
+        large.add(ten)
+    end
+    console.print("{math.sum_of_products(large, start: 5, other: large, other_start: 0, count: 16)}")
+end
+--- run
+--- says
+The program stopped at line ${line}: Index 20 is outside the list, which has 20 item(s).
+  in main (line 5)
+--- status 2
+=== math: a sum of products from before a list stops the program
+--- file main.primer
+module main
+import primer.console
+import primer.math
+
+function main()
+    uses console
+    const ten: Float = 10.0
+    var large: List<Float> = []
+    for n in range(0, below: 20)
+        large.add(ten.power(200.0))
+    end
+    console.print("{math.sum_of_products(large, start: 0, other: large, other_start: -1, count: 1)}")
+end
+--- run
+--- says
+The program stopped at line ${line}: Index -1 is outside the list, which has 20 item(s).
+  in main (line 5)
+--- status 2
 === wins5: pattern Unicode \p{...} and \P{...} classes
 --- file main.primer
 module main

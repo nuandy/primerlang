@@ -5,7 +5,7 @@ Constants, and functions of two numbers. What is done to one number is that numb
 
 Its functions use no effects.
 
-Functions: `pi`, `e`, `angle`, `distance`, `tau`, `clamp`, `clamp_integer`, `lerp`, `to_radians`, `to_degrees`, `sign`, `sign_integer`, `sinh`, `cosh`, `tanh`, `is_nan`, `is_infinite`, `is_finite`
+Functions: `pi`, `e`, `angle`, `distance`, `tau`, `clamp`, `clamp_integer`, `lerp`, `to_radians`, `to_degrees`, `sign`, `sign_integer`, `sinh`, `cosh`, `tanh`, `is_nan`, `is_infinite`, `is_finite`, `sum_of_products`
 
 ## Functions
 
@@ -286,4 +286,26 @@ Examples:
 ```
 is_finite(1.0)
 is_finite(-42.5)
+```
+
+### `sum_of_products`
+
+```
+function sum_of_products(first: List<Float>, start: Integer, other: List<Float>, other_start: Integer, count: Integer) returns Float
+```
+
+The numbers of one list from `start` on, each times the number of `other` at the same place from
+`other_start` on, and all of it added up: the row of one table times the column of another, how alike
+two lists are, a weighted sum. `count` is how many there are; a place outside a list stops the program.
+
+Sixteen sums are kept side by side, and added up at the end in an order that never changes, so the result
+is the same on every machine. The compiler has instructions of its own for this function, which work out two
+of them at once in the very same order (`products_summed` in compiler/arm64.primer and compiler/x64.primer).
+
+Examples:
+
+```
+sum_of_products([1.0, 2.0, 3.0], start: 0, other: [4.0, 5.0, 6.0], other_start: 0, count: 3) == 32.0
+sum_of_products([1.0, 2.0, 3.0], start: 1, other: [4.0, 5.0, 6.0], other_start: 0, count: 2) == 23.0
+sum_of_products([1.0], start: 0, other: [], other_start: 0, count: 0) == 0.0
 ```

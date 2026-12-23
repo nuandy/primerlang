@@ -194,3 +194,75 @@ public function is_finite(x: Float) returns Boolean
 
     return x == x and (x - x == 0.0)
 end
+
+// The numbers of one list from `start` on, each times the number of `other` at the same place from
+// `other_start` on, and all of it added up: the row of one table times the column of another, how alike
+// two lists are, a weighted sum. `count` is how many there are; a place outside a list stops the program.
+//
+// Sixteen sums are kept side by side, and added up at the end in an order that never changes, so the result
+// is the same on every machine. The compiler has instructions of its own for this function, which work out two
+// of them at once in the very same order (`products_summed` in compiler/arm64.primer and compiler/x64.primer).
+public function sum_of_products(first: List<Float>, start: Integer, other: List<Float>, other_start: Integer, count: Integer) returns Float
+    example sum_of_products([1.0, 2.0, 3.0], start: 0, other: [4.0, 5.0, 6.0], other_start: 0, count: 3) == 32.0
+    example sum_of_products([1.0, 2.0, 3.0], start: 1, other: [4.0, 5.0, 6.0], other_start: 0, count: 2) == 23.0
+    example sum_of_products([1.0], start: 0, other: [], other_start: 0, count: 0) == 0.0
+
+    var s0: Float = 0.0
+    var s1: Float = 0.0
+    var s2: Float = 0.0
+    var s3: Float = 0.0
+    var s4: Float = 0.0
+    var s5: Float = 0.0
+    var s6: Float = 0.0
+    var s7: Float = 0.0
+    var s8: Float = 0.0
+    var s9: Float = 0.0
+    var s10: Float = 0.0
+    var s11: Float = 0.0
+    var s12: Float = 0.0
+    var s13: Float = 0.0
+    var s14: Float = 0.0
+    var s15: Float = 0.0
+    var i = 0
+    while i + 15 < count
+        const a = start + i
+        const b = other_start + i
+        s0 = s0 + first[a] * other[b]
+        s1 = s1 + first[a + 1] * other[b + 1]
+        s2 = s2 + first[a + 2] * other[b + 2]
+        s3 = s3 + first[a + 3] * other[b + 3]
+        s4 = s4 + first[a + 4] * other[b + 4]
+        s5 = s5 + first[a + 5] * other[b + 5]
+        s6 = s6 + first[a + 6] * other[b + 6]
+        s7 = s7 + first[a + 7] * other[b + 7]
+        s8 = s8 + first[a + 8] * other[b + 8]
+        s9 = s9 + first[a + 9] * other[b + 9]
+        s10 = s10 + first[a + 10] * other[b + 10]
+        s11 = s11 + first[a + 11] * other[b + 11]
+        s12 = s12 + first[a + 12] * other[b + 12]
+        s13 = s13 + first[a + 13] * other[b + 13]
+        s14 = s14 + first[a + 14] * other[b + 14]
+        s15 = s15 + first[a + 15] * other[b + 15]
+        i = i + 16
+    end
+    s0 = s0 + s8
+    s1 = s1 + s9
+    s2 = s2 + s10
+    s3 = s3 + s11
+    s4 = s4 + s12
+    s5 = s5 + s13
+    s6 = s6 + s14
+    s7 = s7 + s15
+    s0 = s0 + s4
+    s1 = s1 + s5
+    s2 = s2 + s6
+    s3 = s3 + s7
+    s0 = s0 + s2
+    s1 = s1 + s3
+    s0 = s0 + s1
+    while i < count
+        s0 = s0 + first[start + i] * other[other_start + i]
+        i = i + 1
+    end
+    return s0
+end
