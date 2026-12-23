@@ -3835,10 +3835,37 @@ function task_wrapper(change state: Lowering, target: checker.FunctionInfo, name
     return wrapper
 end
 
+// Whether this is a variable, or a field or an item of one: what a task that only reads it is lent, as the checker
+// takes it to be (`place_path`).
+function is_lent_place(state: Lowering, e: tree.Expr) returns Boolean
+    match e.kind
+        case name(identifier, name_types)
+            return fact_of(state, e: e).kind != "function"
+        case field(target, member, field_types)
+            return is_record(state, t: type_of(state, e: target)) and is_lent_place(state, e: target)
+        case index(target, position)
+            return is_lent_place(state, e: target)
+        else
+            return false
+    end
+end
+
+// Whether this is a function that the one being made was given to read: nothing can change it.
+function is_given_function(state: Lowering, e: tree.Expr) returns Boolean
+    match e.kind
+        case name(identifier, name_types)
+            const local = lookup(state, name: identifier)
+            return local.closure and not local.indirect
+        else
+            return false
+    end
+end
+
 // `start function(arguments)` in a `together` block: the function runs as a task of its own (`primer.kernel`
 // has the scheduler), with up to eight arguments; a function of a type with what it is called on first, and
-// through an interface with the function the value's box has. Each is a number or a truth value, or a variable, which
-// the block outlives, as it waits for its tasks: a new value would be freed before the task could read it.
+// through an interface with the function the value's box has. What is only read is lent if it is a variable, or
+// a field or an item of one: the block outlives the task, as it waits for it. A new value is given to the task,
+// which frees it.
 function start_task(change state: Lowering, s: tree.Stmt, started: tree.Expr)
     if state.groups.is_empty()
         refuse(change state, line: s.line, what: "`start` outside a `together` block")
@@ -3915,8 +3942,21 @@ function start_task(change state: Lowering, s: tree.Stmt, started: tree.Expr)
                     const box = borrow(change state, e: value)
                     code = word_at(change state, base: box, offset: 32 + resolved.dynamic * 8, line: 0)
                     given[0] = word_at(change state, base: box, offset: 0, line: 0)
-                else if named and target.modes[index] == "read"  // lent: the block outlives the task
-                    given[index] = borrow(change state, e: value)
+                else if target.modes[index] == "read" and is_lent_place(state, e: value)
+                    const concrete = boxing_type(state, e: value)
+                    if concrete != types.Type.unknown  // where an interface is wanted: the value is lent, and its box is the task's
+                        const before = state.temps[state.temps.length() - 1].length()
+                        given[index] = boxed(change state, e: value, concrete: concrete, consuming: false).value
+                        while state.temps[state.temps.length() - 1].length() > before
+                            state.temps[state.temps.length() - 1].remove_at(state.temps[state.temps.length() - 1].length() - 1)
+                        end
+                        freed[index] = t.copy()
+                    else if needs_freeing(state, t: t) and (types.is_copy(t) or types.is_function(types.present(t))) and not is_given_function(state, e: value)  // a Decimal or the like: it may change while the task runs, so the task has its own
+                        given[index] = copy_value(change state, value: borrow(change state, e: value), given: t)
+                        freed[index] = t.copy()
+                    else  // lent: the block outlives the task, and the checker lets nothing change it
+                        given[index] = borrow(change state, e: value)
+                    end
                 else  // made in the call, or given with `move`: the task's
                     given[index] = consume_as(change state, e: value, t: t)
                     if target.modes[index] == "move"
