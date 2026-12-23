@@ -1398,3 +1398,48 @@ end
 3 🙂🙂🙂
 8 abcdefgh
 9 abcdefghé
+=== collections: bytes that may be absent are compared by what they hold
+--- file main.primer
+module test
+import primer.console
+record Holder
+ data: Bytes?
+ name: Text
+end
+variant Part
+ raw(value: Bytes?)
+ none
+end
+function maybe(t: Text) returns Bytes?
+ if t == "?"
+  return nothing
+ end
+ return t.to_bytes()
+end
+function main()
+ uses console
+ const a = maybe("one")
+ const b = maybe("two")
+ const c = maybe("one")
+ const none = maybe("?")
+ const plain = "two".to_bytes()
+ console.print("{a == b} {a != b} {a == c} {a != c} {a == maybe("ones")} {a == maybe("")}")
+ console.print("{a == none} {none == a} {none == maybe("?")} {maybe("") == none} {a == nothing} {none == nothing}")
+ console.print("{a == plain} {b == plain} {plain == b}")
+ console.print("{Holder(data: a.copy(), name: "x") == Holder(data: b.copy(), name: "x")} {Holder(data: a.copy(), name: "x") == Holder(data: c.copy(), name: "x")}")
+ console.print("{Part.raw(value: a.copy()) == Part.raw(value: b.copy())} {Part.raw(value: a.copy()) == Part.raw(value: c.copy())}")
+ console.print("{[a.copy()] == [b.copy()]} {[a.copy(), none.copy()] == [c.copy(), none.copy()]} {[a.copy()].contains(b)} {[a.copy()].contains(c)}")
+ const first: Map<Text, Bytes?> = ["k": a.copy()]
+ const second: Map<Text, Bytes?> = ["k": b.copy()]
+ const third: Map<Text, Bytes?> = ["k": c.copy()]
+ console.print("{first == second} {first == third}")
+end
+--- run
+--- prints
+false true true false false false
+false false true false false true
+false true true
+false true
+false true
+false true false true
+false true
