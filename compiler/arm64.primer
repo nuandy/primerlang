@@ -78,6 +78,9 @@ public function kernel(unit: ir.Unit) returns List<Op>
     secondary_start_entry(change ops, core_started: unit.hooks.get("core_started") else "halt")
     user_copy_entries(change ops)
     for position, routine in unit.functions
+        if routine.name == products_function()
+            products_summed(change ops)
+        end
         function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: false)
     end
     ops.add(Op.align(to: 4096))
@@ -140,6 +143,9 @@ public function user(unit: ir.Unit) returns List<Op>
     ops.add(to_label("bl", register: 0, target: "f_primer_kernel_stop"))
     ops.add(to_label("b", register: 0, target: "halt"))
     for position, routine in unit.functions
+        if routine.name == products_function()
+            products_summed(change ops)
+        end
         function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: false)
     end
     ops.add(Op.align(to: 4096))
@@ -525,6 +531,9 @@ public function linux_program_with(unit: ir.Unit, linked: Boolean, prebuilt: Pre
     ops.add(to_label("bl", register: 0, target: unit.hooks.get("faulted") else "halt"))
     ops.add(to_label("b", register: 0, target: "halt"))
     for position, routine in unit.functions
+        if routine.name == products_function()
+            products_summed(change ops)
+        end
         function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: false)
     end
     for one in prebuilt.compiled  // the runtime's, with its texts and tables after the program's
@@ -656,6 +665,9 @@ public function macos_program_with(unit: ir.Unit, linked: Boolean, prebuilt: Pre
     ops.add(to_label("bl", register: 0, target: unit.hooks.get("faulted") else "halt"))
     ops.add(to_label("b", register: 0, target: "halt"))
     for position, routine in unit.functions
+        if routine.name == products_function()
+            products_summed(change ops)
+        end
         function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: true)
     end
     for one in prebuilt.compiled  // the runtime's, with its texts and tables after the program's
@@ -793,6 +805,85 @@ function sha256_blocks(change ops: List<Op>)
     ops.add(Op.align(to: 16))
     ops.add(Op.label(name: "primer_sha256_k"))
     ops.add(Op.data(values: move bytes))
+end
+
+// ----- a sum of products, two numbers with each instruction -----
+//
+// `primer.math`'s `sum_of_products`, which a call of it comes to in its place:
+// every ARM64 processor can multiply and add the two Floats of a register at once. The sixteen sums of the
+// function are the two halves of v0 to v7, and they are added up in its order, so the result is the same to
+// the last bit. For the same reason a product is rounded before it is added: `fmla`, which does both at once,
+// would round only the sum.
+//
+// It is given what the function is: in x0 and x2 the lists, in x1 and x3 where they begin, and in x4 how many
+// numbers there are. If they are not all within the lists, or the sum is not a number that a Float may be, it
+// goes on to the function written in Primer, which stops the program as Primer does: what is too large at any
+// step is still infinite, or not a number, at the end. No register that a call keeps is used.
+public function products_function() returns Text
+    return "f_primer_math_sum_of_products"
+end
+
+function products_summed(change ops: List<Op>)
+    const written = products_function()
+    ops.add(Op.label(name: "primer_products_summed"))
+    ops.add(plain(4043309056 + 4 * 32 + 31, text: "cmp x4, #0"))
+    ops.add(branch_if(condition_of("lt"), target: written))
+    for side in [0, 2]  // each list, and the place of its first number: into x9 and x10
+        const place = 9 + side.divided_by(2)
+        ops.add(plain(4043309056 + (side + 1) * 32 + 31, text: "cmp x{side + 1}, #0"))
+        ops.add(branch_if(condition_of("lt"), target: written))
+        ops.add(load(8, register: 11, base: side, offset: 0))  // how many numbers it has
+        ops.add(three(3942645760, into: 31, first: side + 1, second: 11, name: "cmp"))
+        ops.add(branch_if(condition_of("gt"), target: written))
+        ops.add(three(3405774848, into: 12, first: 11, second: side + 1, name: "sub"))
+        ops.add(three(3942645760, into: 31, first: 4, second: 12, name: "cmp"))
+        ops.add(branch_if(condition_of("gt"), target: written))
+        ops.add(load(8, register: place, base: side, offset: 16))
+        ops.add(plain(2332036096 + (side + 1) * 65536 + place * 32 + place, text: "add x{place}, x{place}, x{side + 1}, lsl #3"))
+    end
+    for sum in range(0, to: 7)
+        ops.add(plain(1862329344 + sum, text: "movi v{sum}.2d, #0"))
+    end
+    ops.add(plain(4043309056 + 16 * 1024 + 4 * 32 + 11, text: "subs x11, x4, #16"))
+    ops.add(branch_if(condition_of("lt"), target: "primer_products_together"))
+    ops.add(Op.label(name: "primer_products_sixteen"))
+    for two in range(0, to: 3)  // 16 numbers of the one in v16 to v23, and of the other in v24 to v31
+        for side in range(0, to: 1)
+            const into = 16 + side * 8 + two * 2
+            ops.add(plain(2906652672 + two * 65536 + (into + 1) * 1024 + (9 + side) * 32 + into, text: "ldp q{into}, q{into + 1}, [x{9 + side}, #{two * 32}]"))
+        end
+    end
+    ops.add(add_immediate(9, from: 9, number: 128))
+    ops.add(add_immediate(10, from: 10, number: 128))
+    for sum in range(0, to: 7)
+        ops.add(plain(1851841536 + (24 + sum) * 65536 + (16 + sum) * 32 + 16 + sum, text: "fmul v{16 + sum}.2d, v{16 + sum}.2d, v{24 + sum}.2d"))
+        ops.add(plain(1314968576 + (16 + sum) * 65536 + sum * 32 + sum, text: "fadd v{sum}.2d, v{sum}.2d, v{16 + sum}.2d"))
+    end
+    ops.add(plain(4043309056 + 16 * 1024 + 11 * 32 + 11, text: "subs x11, x11, #16"))
+    ops.add(branch_if(condition_of("ge"), target: "primer_products_sixteen"))
+    ops.add(Op.label(name: "primer_products_together"))
+    for half in [4, 2, 1]
+        for sum in range(0, below: half)
+            ops.add(plain(1314968576 + (sum + half) * 65536 + sum * 32 + sum, text: "fadd v{sum}.2d, v{sum}.2d, v{sum + half}.2d"))
+        end
+    end
+    ops.add(plain(2121324544, text: "faddp d0, v0.2d"))
+    ops.add(add_immediate(11, from: 11, number: 16))  // those left over, one at a time
+    ops.add(Op.label(name: "primer_products_one"))
+    ops.add(to_label("cbz", register: 11, target: "primer_products_done"))
+    ops.add(plain(4232086528 + 9 * 32 + 16, text: "ldr d16, [x9], #8"))
+    ops.add(plain(4232086528 + 10 * 32 + 17, text: "ldr d17, [x10], #8"))
+    ops.add(plain(509609984 + 17 * 65536 + 16 * 32 + 16, text: "fmul d16, d16, d17"))
+    ops.add(plain(509618176 + 16 * 65536 + 0 * 32 + 0, text: "fadd d0, d0, d16"))
+    ops.add(plain(3506438144 + 1 * 1024 + 11 * 32 + 11, text: "sub x11, x11, #1"))
+    ops.add(to_label("b", register: 0, target: "primer_products_one"))
+    ops.add(Op.label(name: "primer_products_done"))
+    ops.add(plain(2657484800 + 9, text: "fmov x9, d0"))
+    ops.add(plain(3547658240 + 9 * 32 + 10, text: "ubfx x10, x9, #52, #11"))
+    ops.add(plain(4043309056 + 2047 * 1024 + 10 * 32 + 31, text: "cmp x10, #2047"))
+    ops.add(branch_if(condition_of("eq"), target: written))
+    ops.add(moved(0, from: 9))
+    ops.add(plain(3596551104, text: "ret"))
 end
 
 // `primer_thread` of a program for macOS: a thread of libSystem's (`pthread_create`), detached, with a
@@ -3425,6 +3516,8 @@ function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, numb
             arguments_passed(change ops, homes: homes, arguments: arguments, target: -1)
             if macos and name == sha256_function()  // the processor's own instructions (`sha256_blocks`)
                 ops.add(to_label("bl", register: 0, target: "primer_sha256_blocks"))
+            else if name == products_function()  // two numbers with each instruction (`products_summed`)
+                ops.add(to_label("bl", register: 0, target: "primer_products_summed"))
             else
                 ops.add(to_label("bl", register: 0, target: name.copy()))
             end
