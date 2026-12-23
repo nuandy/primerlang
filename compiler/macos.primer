@@ -3680,6 +3680,9 @@ public function process_start(program: Text, arguments: List<Text>, scope: Text,
     const err_write = err_pair.shifted_right(32)
     const rep_read = rep_pair.bit_and(4294967295)
     const rep_write = rep_pair.shifted_right(32)
+    // A write to a program that has gone is to say so (EPIPE), and not to end this one by SIGPIPE. It is asked for
+    // now, while the other end is open: once the program has ended, the system refuses.
+    const quiet = call(92, first: in_write, second: 73, third: 1)  // fcntl: F_SETNOSIGPIPE
     const pid = divided()
     if pid == 0
         const d0 = call(90, first: in_read, second: 0, third: 0)
@@ -3712,10 +3715,9 @@ public function process_start(program: Text, arguments: List<Text>, scope: Text,
         fail ProcessError(message: "Cannot start {program}: {system_text(code)}")
     end
     free(pipes)
-    // Set parent pipe ends non-blocking, and F_SETNOSIGPIPE (73) on stdin_write so broken pipes return EPIPE.
+    // Set parent pipe ends non-blocking.
     const f_in = call(92, first: in_write, second: 3, third: 0)
     const nb_in = call(92, first: in_write, second: 4, third: f_in.bit_or(4))
-    const nosig = call(92, first: in_write, second: 73, third: 1)
     const f_out = call(92, first: out_read, second: 3, third: 0)
     const nb_out = call(92, first: out_read, second: 4, third: f_out.bit_or(4))
     const f_err = call(92, first: err_read, second: 3, third: 0)
