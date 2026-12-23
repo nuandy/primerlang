@@ -1340,6 +1340,156 @@ end
 10 value 1 value 10 11 10
 ["key 1": "value 1", "key 2": "value 2", "key 4": "value 4", "key 5": "value 5", "key 6": "value 6", "key 7": "value 7", "key 8": "value 8", "key 9": "value 9", "key 10": "value 10", "key 3": "again"]
 ["key 1": 11, "key 2": 2, "key 3": 3, "key 4": 4, "key 5": 5, "key 6": 6, "key 7": 7, "key 8": 8, "key 9": 9, "key 10": 10]
+=== maps: entries taken out of a large one leave the others in their order, whoever goes through it
+--- file main.primer
+module main
+import primer.console
+import primer.json
+
+function next(change seed: Integer, below: Integer) returns Integer
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed.divided_by(65536) % below
+end
+
+record Tag implements Hashable
+    number: Integer
+end
+
+function equals(self: Tag, other: Tag) returns Boolean
+    return self.number == other.number
+end
+
+function hash(self: Tag) returns Integer  // -1 for some
+    return 0 - self.number % 3
+end
+
+// Whether the map and the set have the keys, in this order, each way there is to go through them.
+function agree(keys: List<Integer>, map: Map<Integer, Text>, set: Set<Integer>) returns Boolean
+    var at = 0
+    for key, value in map
+        if at >= keys.length() or key != keys[at] or value != "v{key}"
+            return false
+        end
+        at = at + 1
+    end
+    if at != keys.length() or map.length() != at or set.length() != at
+        return false
+    end
+    for position, item in set
+        if item != keys[position]
+            return false
+        end
+    end
+    var back: Map<Integer, Text> = [:]
+    for key in keys.reverse()
+        if not map.has(key) or not set.contains(key)
+            return false
+        end
+        back.set(key, value: "v{key}")
+    end
+    const copied = map.copy()
+    for key in keys
+        if (copied.get(key) else "none") != "v{key}"
+            return false
+        end
+    end
+    if map != back or back != map or copied != map or "{copied}" != "{map}" or not set.is_subset_of(keys.to_set())
+        return false
+    end
+    const few: Set<Integer> = [1001, 1002]
+    var more = keys.copy()
+    more.add_all(few.to_list())
+    if few.union(set).length() != at + 2 or set.union(few).to_list() != more or set.difference(few) != set
+        return false
+    end
+    return map.keys() == keys and set.to_list() == keys and set.intersection(keys.to_set()).to_list() == keys and "{set}" == "{keys}" and json.encode(set) == json.encode(keys)
+end
+
+function main()
+    uses console
+    var seed = 7
+    var keys: List<Integer> = []
+    var map: Map<Integer, Text> = [:]
+    var set: Set<Integer> = []
+    var wrong = 0
+    for turn in range(0, below: 6000)
+        const key = next(change seed, below: 300)
+        const adding = next(change seed, below: 10) < [8, 2, 5, 1][turn.divided_by(500) % 4]
+        const at = keys.index_of(key) else -1
+        if adding
+            map.set(key, value: "v{key}")
+            set.add(key)
+            if at < 0
+                keys.add(key)
+            end
+        else if at >= 0
+            const taken = map.take(key) else "none"
+            if taken != "v{key}"
+                wrong = wrong + 1
+            end
+            set.remove(key)
+            keys.remove_at(at)
+        else
+            map.remove(key)
+            set.remove(key)
+        end
+        if turn % 10 == 0 and not agree(keys, map: map, set: set)
+            wrong = wrong + 1
+        end
+    end
+    console.print("{wrong} wrong, {keys.length()} left")
+
+    var words: Map<Text, Integer> = [:]
+    for n in range(0, below: 40)
+        words.set("w{n}", value: n)
+    end
+    for n in range(0, below: 40)
+        if n % 8 != 1 and n > 0
+            words.remove("w{n}")
+        end
+    end
+    words.remove("w0")
+    words.set("w2", value: 2)
+    console.print("{words} {json.encode(words)} {words.values()}")
+    words.clear()
+    words.set("again", value: 1)
+    console.print("{words} {words.length()} {words.has("w9")}")
+
+    var tags: Map<Tag, Integer> = [:]
+    for n in range(0, below: 40)
+        tags.set(Tag(number: n), value: n)
+    end
+    for n in range(0, below: 35)
+        tags.remove(Tag(number: n))
+    end
+    console.print("{tags.length()} {tags.values()} {tags.get(Tag(number: 37)) else 0} {tags.has(Tag(number: 1))}")
+end
+--- run
+--- prints
+0 wrong, 49 left
+["w1": 1, "w9": 9, "w17": 17, "w25": 25, "w33": 33, "w2": 2] {"w1":1,"w9":9,"w17":17,"w25":25,"w33":33,"w2":2} [1, 9, 17, 25, 33, 2]
+["again": 1] 1 false
+5 [35, 36, 37, 38, 39] 37 false
+=== maps: an entry of a large one is taken out in a time that does not grow with the map
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    var numbers: Map<Integer, Integer> = [:]
+    for n in range(0, below: 400000)
+        numbers.set(n, value: n)
+    end
+    // in a time that grew, each of these went through every entry: minutes
+    for n in range(0, below: 399990)
+        numbers.remove((n * 7919) % 400000)
+    end
+    console.print("{numbers.length()} {numbers}")
+end
+--- run
+--- prints
+10 [320810: 320810, 328729: 328729, 336648: 336648, 344567: 344567, 352486: 352486, 360405: 360405, 368324: 368324, 376243: 376243, 384162: 384162, 392081: 392081]
 === texts: a number of any count of digits, and how many characters a text has
 --- file main.primer
 module main
