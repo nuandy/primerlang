@@ -838,26 +838,47 @@ end
 // value and the key's hash. Beside them is a table of twice as many places or more, a power of two, which
 // finds an entry by its hash: a place holds the entry's position plus one, or 0. The map's own block holds
 // how many entries there are (at 0), room for how many (8), where the entries are (16), the table (24) and
-// its size (32). What a key and a value are, the backend says with the functions it gives: how to hash and
+// its size (32), and how many entries are written, with the gaps (40). An entry that is taken out of a map
+// with a table leaves a gap: its place stays, with the hash -1, which no key has, so that no other entry
+// moves. The gaps are closed when there are more of them than entries, or when an entry needs their room,
+// and never while a map is read, which several tasks may do at once. What a key and a value are, the backend says with the functions it gives: how to hash and
 // compare a key, and how to free, copy and compare one.
 
 // A map: how many entries (at 0), room for how many (8), the entries (16), each its key, value and hash,
 // in the order they came, and the table that finds them by hash (24), of a size (32). A map of up to
 // `small_map()` entries has no table, and its entries no hash: a key is found by comparing it with each,
-// which costs less than its hash. The ninth entry gives every key its hash, and the map its table.
+// which costs less than its hash, and it has no gaps. The ninth entry gives every key its hash, and the map
+// its table.
 public function map_new() returns memory.Address
     uses hardware
-    const made = block(40)
+    const made = block(48)
     memory.write_integer(made, at: 0, value: 0)
     memory.write_integer(made, at: 8, value: 4)
     memory.write_address(made, at: 16, value: block(4 * 24))
     memory.write_integer(made, at: 24, value: 0)
     memory.write_integer(made, at: 32, value: 0)
+    memory.write_integer(made, at: 40, value: 0)
     return made
 end
 
 function small_map() returns Integer
     return 8
+end
+
+// How many places of entries are written, the gaps among them: whoever goes through a map goes to here, and
+// passes over each `map_gap`.
+function map_written(map: memory.Address) returns Integer
+    return memory.read_integer(map, at: 40)
+end
+
+// Whether the entry at `position` was taken out.
+public function map_gap(map: memory.Address, position: Integer) returns Boolean
+    return memory.read_integer(entry_at(map, position: position), at: 16) == -1
+end
+
+// A key's hash as a map keeps it: never below 0, also when the program's own `hash` gives such a one.
+function kept_hash(hash: Integer) returns Integer
+    return hash.bit_and(9223372036854775807)
 end
 
 // Whether the map has no table yet.
@@ -913,7 +934,7 @@ public function map_find(map: memory.Address, key: Integer, hash_of: function(In
     if is_small_map(map)
         return small_find(map, key: key, equal: equal)
     end
-    return map_find_hashed(map, key: key, hash: hash_of(key), equal: equal)
+    return map_find_hashed(map, key: key, hash: kept_hash(hash_of(key)), equal: equal)
 end
 
 // The same, for a key whose hash is known already: `map_put` works it out once, for the entry it adds too.
@@ -983,12 +1004,16 @@ end
 // A new entry, last, for a key that the map does not have; both are the map's now.
 public function map_add(map: memory.Address, key: Integer, value: Integer, hash: Integer)
     uses hardware
-    const count = memory.read_integer(map, at: 0)
-    map_append(map, key: key, value: value, hash: hash)
-    if (count + 1) * 2 > memory.read_integer(map, at: 32)
-        build_table(map)
+    const written = map_written(map)
+    if (written + 1) * 2 <= memory.read_integer(map, at: 32)
+        map_append(map, key: key, value: value, hash: hash)
+        place_in_table(map, position: written)
+    else if written > memory.read_integer(map, at: 0)
+        close_gaps(map)
+        map_add(map, key: key, value: value, hash: hash)
     else
-        place_in_table(map, position: count)
+        map_append(map, key: key, value: value, hash: hash)
+        build_table(map, places: written * 2 + 2)
     end
 end
 
@@ -997,7 +1022,7 @@ end
 public function map_insert(map: memory.Address, key: Integer, value: Integer, hash_of: function(Integer) returns Integer)
     uses hardware
     if not is_small_map(map)
-        map_add(map, key: key, value: value, hash: hash_of(key))
+        map_add(map, key: key, value: value, hash: kept_hash(hash_of(key)))
         return
     end
     const count = memory.read_integer(map, at: 0)
@@ -1008,20 +1033,20 @@ public function map_insert(map: memory.Address, key: Integer, value: Integer, ha
     var position = 0  // the ninth: every key its hash, and the map its table
     while position < count
         const one = entry_at(map, position: position)
-        memory.write_integer(one, at: 16, value: hash_of(memory.read_integer(one, at: 0)))
+        memory.write_integer(one, at: 16, value: kept_hash(hash_of(memory.read_integer(one, at: 0))))
         position = position + 1
     end
-    map_append(map, key: key, value: value, hash: hash_of(key))
-    build_table(map)
+    map_append(map, key: key, value: value, hash: kept_hash(hash_of(key)))
+    build_table(map, places: count * 2 + 2)
 end
 
 // Room for twice as many entries.
 function map_grow(map: memory.Address)
     uses hardware
-    const count = memory.read_integer(map, at: 0)
+    const written = map_written(map)
     const room = memory.read_integer(map, at: 8)
     const entries = block(room * 2 * 24)
-    copy_words(memory.read_address(map, at: 16), into: entries, count: count * 3)
+    copy_words(memory.read_address(map, at: 16), into: entries, count: written * 3)
     give_back(memory.read_address(map, at: 16))
     memory.write_address(map, at: 16, value: entries)
     memory.write_integer(map, at: 8, value: room * 2)
@@ -1030,17 +1055,18 @@ end
 // The entry written last, with room made for it; the table is the caller's.
 function map_append(map: memory.Address, key: Integer, value: Integer, hash: Integer)
     uses hardware
-    const count = memory.read_integer(map, at: 0)
-    if count == memory.read_integer(map, at: 8)
+    const written = map_written(map)
+    if written == memory.read_integer(map, at: 8)
         map_grow(map)
         map_append(map, key: key, value: value, hash: hash)  // apart, so that nothing below lives through a call
         return
     end
-    const one = entry_at(map, position: count)
+    const one = entry_at(map, position: written)
     memory.write_integer(one, at: 0, value: key)
     memory.write_integer(one, at: 8, value: value)
     memory.write_integer(one, at: 16, value: hash)
-    memory.write_integer(map, at: 0, value: count + 1)
+    memory.write_integer(map, at: 0, value: memory.read_integer(map, at: 0) + 1)
+    memory.write_integer(map, at: 40, value: written + 1)
 end
 
 function copy_words(from: memory.Address, into: memory.Address, count: Integer)
@@ -1061,20 +1087,52 @@ function place_in_table(map: memory.Address, position: Integer)
     memory.write_integer(memory.offset_words(table, count: place), at: 0, value: position + 1)
 end
 
-// A table again, of a size for the entries there are, when one is taken out; none for a map that has none.
-function rebuild(map: memory.Address)
+// The entry at `position` is the map's no more; what it held is the caller's. The order of the others stays.
+function take_out(map: memory.Address, position: Integer)
     uses hardware
-    if not is_small_map(map)
-        build_table(map)
+    const left = memory.read_integer(map, at: 0) - 1
+    const written = map_written(map)
+    const one = entry_at(map, position: position)
+    memory.write_integer(map, at: 0, value: left)
+    if is_small_map(map)  // at most eight: those after it move up
+        copy_words(entry_at(map, position: position + 1), into: one, count: (left - position) * 3)
+        memory.write_integer(map, at: 40, value: left)
+        return
+    end
+    memory.write_integer(one, at: 0, value: 0)
+    memory.write_integer(one, at: 8, value: 0)
+    memory.write_integer(one, at: 16, value: -1)
+    if written > left * 2 + 8
+        close_gaps(map)
     end
 end
 
-// A table of a size for the entries there are, each placed by its hash: when they grow.
-function build_table(map: memory.Address)
+// The entries moved up over the gaps, and a table for where they are now, with room for half as many more:
+// so many are added or taken out before the gaps are closed again that each pays for a few places only.
+function close_gaps(map: memory.Address)
+    uses hardware
+    const written = map_written(map)
+    var into = 0
+    var position = 0
+    while position < written
+        if not map_gap(map, position: position)
+            if into < position
+                copy_words(entry_at(map, position: position), into: entry_at(map, position: into), count: 3)
+            end
+            into = into + 1
+        end
+        position = position + 1
+    end
+    memory.write_integer(map, at: 40, value: into)
+    build_table(map, places: into * 3 + 2)
+end
+
+// A table of `places` or more, for entries with no gaps, each placed by its hash.
+function build_table(map: memory.Address, places: Integer)
     uses hardware
     const count = memory.read_integer(map, at: 0)
     var size = 8
-    while size < count * 2
+    while size < places
         size = size * 2
     end
     give_back(memory.read_address(map, at: 24))
@@ -1099,7 +1157,7 @@ public function map_put(map: memory.Address, key: Integer, value: Integer, hash_
             return
         end
     else
-        const hash = hash_of(key)  // once, for finding it and for adding it
+        const hash = kept_hash(hash_of(key))  // once, for finding it and for adding it
         at = map_find_hashed(map, key: key, hash: hash, equal: equal)
         if at < 0
             map_add(map, key: key, value: value, hash: hash)
@@ -1162,7 +1220,7 @@ function text_place_for(map: memory.Address, key: Integer, value: Integer, owned
             position = position + 1
         end
         map_append(map, key: own, value: value, hash: text_hash(memory.as_address(own)))
-        build_table(map)
+        build_table(map, places: count * 2 + 2)
     end
     return -1
 end
@@ -1180,7 +1238,7 @@ public function map_add_to(map: memory.Address, key: Integer, amount: Integer, h
             return
         end
     else
-        const hash = hash_of(key)
+        const hash = kept_hash(hash_of(key))
         at = map_find_hashed(map, key: key, hash: hash, equal: equal)
         if at < 0
             map_add(map, key: copy_key(key), value: amount, hash: hash)
@@ -1209,7 +1267,7 @@ function add_to_entry(one: memory.Address, amount: Integer, line: Integer)
     memory.write_integer(one, at: 8, value: before + amount)
 end
 
-// `entries.remove(key)`: the entries after it move up, so the order stays.
+// `entries.remove(key)`: the order of the others stays.
 public function map_remove(map: memory.Address, key: Integer, hash_of: function(Integer) returns Integer, equal: function(Integer, Integer) returns Boolean, drop_key: function(Integer), drop_value: function(Integer))
     uses hardware
     const at = map_find(map, key: key, hash_of: hash_of, equal: equal)
@@ -1219,21 +1277,21 @@ public function map_remove(map: memory.Address, key: Integer, hash_of: function(
     const one = entry_at(map, position: at)
     drop_key(memory.read_integer(one, at: 0))
     drop_value(memory.read_integer(one, at: 8))
-    const count = memory.read_integer(map, at: 0)
-    copy_words(entry_at(map, position: at + 1), into: one, count: (count - at - 1) * 3)
-    memory.write_integer(map, at: 0, value: count - 1)
-    rebuild(map)
+    take_out(map, position: at)
 end
 
 public function map_clear(map: memory.Address, drop_key: function(Integer), drop_value: function(Integer))
-    const count = memory.read_integer(map, at: 0)
+    const written = map_written(map)
     var position = 0
-    while position < count
-        drop_key(map_key(map, position: position))
-        drop_value(map_value(map, position: position))
+    while position < written
+        if not map_gap(map, position: position)
+            drop_key(map_key(map, position: position))
+            drop_value(map_value(map, position: position))
+        end
         position = position + 1
     end
     memory.write_integer(map, at: 0, value: 0)
+    memory.write_integer(map, at: 40, value: 0)
     const table = memory.read_address(map, at: 24)
     const size = memory.read_integer(map, at: 32)
     var slot = 0
@@ -1252,10 +1310,7 @@ public function map_take(map: memory.Address, key: Integer, hash_of: function(In
     const one = entry_at(map, position: at)
     drop_key(memory.read_integer(one, at: 0))
     const taken = memory.read_integer(one, at: 8)
-    const count = memory.read_integer(map, at: 0)
-    copy_words(entry_at(map, position: at + 1), into: one, count: (count - at - 1) * 3)
-    memory.write_integer(map, at: 0, value: count - 1)
-    rebuild(map)
+    take_out(map, position: at)
     return taken
 end
 
@@ -1275,13 +1330,16 @@ public function map_list(map: memory.Address, values: Boolean, copied: function(
     uses hardware
     const count = memory.read_integer(map, at: 0)
     const made = list_new(count)
+    const written = map_written(map)
     var position = 0
-    while position < count
-        var word = map_key(map, position: position)
-        if values
-            word = map_value(map, position: position)
+    while position < written
+        if not map_gap(map, position: position)
+            var word = map_key(map, position: position)
+            if values
+                word = map_value(map, position: position)
+            end
+            list_add(made, value: copied(word))
         end
-        list_add(made, value: copied(word))
         position = position + 1
     end
     return made
@@ -1291,13 +1349,16 @@ public function map_blist(map: memory.Address, values: Boolean) returns memory.A
     uses hardware
     const count = memory.read_integer(map, at: 0)
     const made = blist_new(count)
+    const written = map_written(map)
     var position = 0
-    while position < count
-        var word = map_key(map, position: position)
-        if values
-            word = map_value(map, position: position)
+    while position < written
+        if not map_gap(map, position: position)
+            var word = map_key(map, position: position)
+            if values
+                word = map_value(map, position: position)
+            end
+            blist_add(made, value: word.to_byte() else 0)
         end
-        blist_add(made, value: word.to_byte() else 0)
         position = position + 1
     end
     return made
@@ -1310,9 +1371,11 @@ public function map_free(map: memory.Address, drop_key: function(Integer), drop_
         return
     end
     var position = 0
-    while position < memory.read_integer(map, at: 0)
-        drop_key(map_key(map, position: position))
-        drop_value(map_value(map, position: position))
+    while position < map_written(map)
+        if not map_gap(map, position: position)
+            drop_key(map_key(map, position: position))
+            drop_value(map_value(map, position: position))
+        end
         position = position + 1
     end
     give_back(memory.read_address(map, at: 16))
@@ -1327,10 +1390,12 @@ public function text_map_free(map: memory.Address, drop_value: function(Integer)
         return
     end
     var one = memory.read_address(map, at: 16)
-    var left = memory.read_integer(map, at: 0)
+    var left = map_written(map)
     while left > 0
-        text_free(memory.read_address(one, at: 0))
-        drop_value(memory.read_integer(one, at: 8))
+        if memory.read_integer(one, at: 16) != -1
+            text_free(memory.read_address(one, at: 0))
+            drop_value(memory.read_integer(one, at: 8))
+        end
         one = memory.offset(one, by: 24)
         left = left - 1
     end
@@ -1339,32 +1404,41 @@ public function text_map_free(map: memory.Address, drop_value: function(Integer)
     give_back(map)
 end
 
-// A map of its own with copies of the keys and the values, in the same order.
+// A map of its own with copies of the keys and the values, in the same order, and with no gaps.
 public function map_copy(map: memory.Address, copy_key: function(Integer) returns Integer, copy_value: function(Integer) returns Integer) returns memory.Address
     uses hardware
     const count = memory.read_integer(map, at: 0)
+    const written = map_written(map)
     const room = memory.read_integer(map, at: 8)
-    const made = block(40)
+    const made = block(48)
     memory.write_integer(made, at: 0, value: count)
     memory.write_integer(made, at: 8, value: room)
     memory.write_address(made, at: 16, value: block(room * 24))
+    memory.write_integer(made, at: 40, value: count)
     var position = 0
-    while position < count  // each key and value copied, and its hash, which is the same
+    var into = 0
+    while position < written  // each key and value copied, and its hash, which is the same
         const one = entry_at(map, position: position)
-        const other = entry_at(made, position: position)
-        memory.write_integer(other, at: 0, value: copy_key(memory.read_integer(one, at: 0)))
-        memory.write_integer(other, at: 8, value: copy_value(memory.read_integer(one, at: 8)))
-        memory.write_integer(other, at: 16, value: memory.read_integer(one, at: 16))
+        if memory.read_integer(one, at: 16) != -1
+            const other = entry_at(made, position: into)
+            memory.write_integer(other, at: 0, value: copy_key(memory.read_integer(one, at: 0)))
+            memory.write_integer(other, at: 8, value: copy_value(memory.read_integer(one, at: 8)))
+            memory.write_integer(other, at: 16, value: memory.read_integer(one, at: 16))
+            into = into + 1
+        end
         position = position + 1
     end
     const size = memory.read_integer(map, at: 32)
     memory.write_integer(made, at: 32, value: size)
     if size == 0
         memory.write_integer(made, at: 24, value: 0)
-    else
+    else if count == written
         const table = block(size * 8)
         copy_words(memory.read_address(map, at: 24), into: table, count: size)
         memory.write_address(made, at: 24, value: table)
+    else  // the entries are not at the places that the table says
+        memory.write_integer(made, at: 24, value: 0)
+        build_table(made, places: size)
     end
     return made
 end
@@ -1375,8 +1449,13 @@ public function map_equal(first: memory.Address, second: memory.Address, hash_of
     if count != memory.read_integer(second, at: 0)
         return false
     end
+    const written = map_written(first)
     var position = 0
-    while position < count
+    while position < written
+        if map_gap(first, position: position)
+            position = position + 1
+            continue
+        end
         const at = map_find(second, key: map_key(first, position: position), hash_of: hash_of, equal: equal_key)
         if at < 0 or not equal_value(map_value(first, position: position), map_value(second, position: at))
             return false
@@ -1651,7 +1730,11 @@ public function set_union(first: memory.Address, second: memory.Address, hash_of
     uses hardware
     const made = map_copy(first, copy_key: copied, copy_value: word_itself)
     var position = 0
-    while position < memory.read_integer(second, at: 0)
+    while position < map_written(second)
+        if map_gap(second, position: position)
+            position = position + 1
+            continue
+        end
         const item = map_key(second, position: position)
         if map_find(made, key: item, hash_of: hash_of, equal: equal) < 0
             map_insert(made, key: copied(item), value: 0, hash_of: hash_of)
@@ -1667,7 +1750,11 @@ public function set_pick(first: memory.Address, second: memory.Address, kept: Bo
     uses hardware
     const made = map_new()
     var position = 0
-    while position < memory.read_integer(first, at: 0)
+    while position < map_written(first)
+        if map_gap(first, position: position)
+            position = position + 1
+            continue
+        end
         const item = map_key(first, position: position)
         if (map_find(second, key: item, hash_of: hash_of, equal: equal) >= 0) == kept
             map_insert(made, key: copied(item), value: 0, hash_of: hash_of)
@@ -1680,7 +1767,11 @@ end
 // `first.is_subset_of(second)`: the second has every item of the first.
 public function set_within(first: memory.Address, second: memory.Address, hash_of: function(Integer) returns Integer, equal: function(Integer, Integer) returns Boolean) returns Boolean
     var position = 0
-    while position < memory.read_integer(first, at: 0)
+    while position < map_written(first)
+        if map_gap(first, position: position)
+            position = position + 1
+            continue
+        end
         if map_find(second, key: map_key(first, position: position), hash_of: hash_of, equal: equal) < 0
             return false
         end
@@ -7648,10 +7739,16 @@ public function show_set(buffer: memory.Address, set: memory.Address, shown: fun
     uses hardware
     show_literal(buffer, text: "[")
     var position = 0
-    while position < memory.read_integer(set, at: 0)
-        if position > 0
+    var is_first = true
+    while position < map_written(set)
+        if map_gap(set, position: position)
+            position = position + 1
+            continue
+        end
+        if not is_first
             show_literal(buffer, text: ", ")
         end
+        is_first = false
         shown(memory.as_integer(buffer), map_key(set, position: position))
         position = position + 1
     end
@@ -7681,11 +7778,18 @@ public function show_map(buffer: memory.Address, map: memory.Address, key_shown:
         return
     end
     show_literal(buffer, text: "[")
+    const written = map_written(map)
+    var is_first = true
     var position = 0
-    while position < count
-        if position > 0
+    while position < written
+        if map_gap(map, position: position)
+            position = position + 1
+            continue
+        end
+        if not is_first
             show_literal(buffer, text: ", ")
         end
+        is_first = false
         key_shown(memory.as_integer(buffer), map_key(map, position: position))
         show_literal(buffer, text: ": ")
         value_shown(memory.as_integer(buffer), map_value(map, position: position))
@@ -8506,10 +8610,16 @@ public function json_put_set(buffer: memory.Address, set: memory.Address, put: f
     uses hardware
     show_literal(buffer, text: "[")
     var position = 0
-    while position < memory.read_integer(set, at: 0)
-        if position > 0
+    var is_first = true
+    while position < map_written(set)
+        if map_gap(set, position: position)
+            position = position + 1
+            continue
+        end
+        if not is_first
             show_literal(buffer, text: ",")
         end
+        is_first = false
         put(memory.as_integer(buffer), map_key(set, position: position))
         position = position + 1
     end
@@ -8535,10 +8645,16 @@ public function json_put_map(buffer: memory.Address, map: memory.Address, put: f
     uses hardware
     show_literal(buffer, text: "\{")
     var position = 0
-    while position < memory.read_integer(map, at: 0)
-        if position > 0
+    var is_first = true
+    while position < map_written(map)
+        if map_gap(map, position: position)
+            position = position + 1
+            continue
+        end
+        if not is_first
             show_literal(buffer, text: ",")
         end
+        is_first = false
         json_put_text(buffer, text: memory.as_address(map_key(map, position: position)))
         show_literal(buffer, text: ":")
         put(memory.as_integer(buffer), map_value(map, position: position))
