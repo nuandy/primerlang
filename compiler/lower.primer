@@ -9232,28 +9232,19 @@ function select_cases(change state: Lowering, s: tree.Stmt, cases: List<tree.Sel
         timed = whole(change state, number: 1)
         until = deadline
     end
-    const channels = called(change state, name: kernel_function("list_new"), arguments: [whole(change state, number: cases.length())])  // what one at a time waits for
-    const frame = state.temps.length() - 1                                                                                              // freed by a task stopped while it waits, until it is freed here
-    state.temps[frame].add(Owned(value: channels, type: types.Type.list(item: types.Type.integer)))
+    // The channels, for `channel_pause`. They are freed after it, with those made in the `select` itself; or by a task that is stopped while it waits
+    const channels = called(change state, name: kernel_function("list_new"), arguments: [whole(change state, number: cases.length())])
+    state.temps.add([Owned(value: channels, type: types.Type.list(item: types.Type.integer))])
     for one in cases
-        state.temps.add([])
         var entry = borrow(change state, e: one.channel)
         if not one.sending.is_empty()
             entry = operated(change state, operator: "wrapping_+", left: entry, right: whole(change state, number: 1), line: one.line)
         end
         step(change state, made: ir.Step.call(into: -1, name: kernel_function("list_add"), arguments: [channels, entry]))
-        free_owned(change state, items: state.temps[state.temps.length() - 1].copy())
-        state.temps.remove_at(state.temps.length() - 1)
     end
     step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "channel_pause", line: s.line), arguments: [seen, whole(change state, number: s.line), whole(change state, number: 0), timed, until, channels]))
-    step(change state, made: ir.Step.call(into: -1, name: kernel_function("list_free"), arguments: [channels]))
-    var kept: List<Owned> = []
-    for one in state.temps[frame]
-        if one.value != channels
-            kept.add(one.copy())
-        end
-    end
-    state.temps[frame] = move kept
+    free_owned(change state, items: state.temps[state.temps.length() - 1].copy())
+    state.temps.remove_at(state.temps.length() - 1)
     step(change state, made: ir.Step.jump(target: top))
     step(change state, made: ir.Step.label(number: finish))
 end

@@ -2750,3 +2750,74 @@ esac
 140 2000
 140 2000
 140 2000
+=== select: a channel that is made in the `select` is there until the wait ends
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+
+function made(n: Integer) returns Channel<Integer>
+    return Channel<Integer>(capacity: n)
+end
+
+function sends(c: Channel<Integer>) returns Integer
+    uses clock
+    clock.sleep(0.05)
+    c.send(5)
+    return 0
+end
+
+function picks(c: Channel<Integer>) returns Integer
+    select
+        case x from c
+            return x
+        case y from made(3)
+            return y
+        else
+            return -1
+    end
+end
+
+function main()
+    uses clock, console
+    const c = Channel<Integer>(capacity: 1)
+    var got: List<Integer> = []
+    together
+        start picks(c)
+        start sends(c)
+    end into got
+    console.print("{got}")
+    select
+        case y from made(3)
+            console.print("{y}")
+        case timeout after 0.05
+            console.print("time")
+        else
+            console.print("closed")
+    end
+    together within 0.05
+        start picks(c)
+    end timeout
+        console.print("stopped")
+        return
+    end
+end
+--- run --check-memory
+--- prints
+[5, 0]
+time
+stopped
+--- file go.sh
+case "$(uname -s) $(uname -m)" in
+    "Darwin arm64") target="--target macos-arm64" ;;
+    "Linux aarch64") target="--target linux-arm64" ;;
+    *) target="" ;;
+esac
+"$1" build --check-memory main.primer $target -o made > /dev/null || exit 1
+./made
+--- start /bin/sh go.sh $PRIMER/primer
+--- prints
+[5, 0]
+time
+stopped
