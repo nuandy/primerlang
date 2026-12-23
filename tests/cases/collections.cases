@@ -1340,6 +1340,156 @@ end
 10 value 1 value 10 11 10
 ["key 1": "value 1", "key 2": "value 2", "key 4": "value 4", "key 5": "value 5", "key 6": "value 6", "key 7": "value 7", "key 8": "value 8", "key 9": "value 9", "key 10": "value 10", "key 3": "again"]
 ["key 1": 11, "key 2": 2, "key 3": 3, "key 4": 4, "key 5": 5, "key 6": 6, "key 7": 7, "key 8": 8, "key 9": 9, "key 10": 10]
+=== maps: entries taken out of a large one leave the others in their order, whoever goes through it
+--- file main.primer
+module main
+import primer.console
+import primer.json
+
+function next(change seed: Integer, below: Integer) returns Integer
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    return seed.divided_by(65536) % below
+end
+
+record Tag implements Hashable
+    number: Integer
+end
+
+function equals(self: Tag, other: Tag) returns Boolean
+    return self.number == other.number
+end
+
+function hash(self: Tag) returns Integer  // -1 for some
+    return 0 - self.number % 3
+end
+
+// Whether the map and the set have the keys, in this order, each way there is to go through them.
+function agree(keys: List<Integer>, map: Map<Integer, Text>, set: Set<Integer>) returns Boolean
+    var at = 0
+    for key, value in map
+        if at >= keys.length() or key != keys[at] or value != "v{key}"
+            return false
+        end
+        at = at + 1
+    end
+    if at != keys.length() or map.length() != at or set.length() != at
+        return false
+    end
+    for position, item in set
+        if item != keys[position]
+            return false
+        end
+    end
+    var back: Map<Integer, Text> = [:]
+    for key in keys.reverse()
+        if not map.has(key) or not set.contains(key)
+            return false
+        end
+        back.set(key, value: "v{key}")
+    end
+    const copied = map.copy()
+    for key in keys
+        if (copied.get(key) else "none") != "v{key}"
+            return false
+        end
+    end
+    if map != back or back != map or copied != map or "{copied}" != "{map}" or not set.is_subset_of(keys.to_set())
+        return false
+    end
+    const few: Set<Integer> = [1001, 1002]
+    var more = keys.copy()
+    more.add_all(few.to_list())
+    if few.union(set).length() != at + 2 or set.union(few).to_list() != more or set.difference(few) != set
+        return false
+    end
+    return map.keys() == keys and set.to_list() == keys and set.intersection(keys.to_set()).to_list() == keys and "{set}" == "{keys}" and json.encode(set) == json.encode(keys)
+end
+
+function main()
+    uses console
+    var seed = 7
+    var keys: List<Integer> = []
+    var map: Map<Integer, Text> = [:]
+    var set: Set<Integer> = []
+    var wrong = 0
+    for turn in range(0, below: 6000)
+        const key = next(change seed, below: 300)
+        const adding = next(change seed, below: 10) < [8, 2, 5, 1][turn.divided_by(500) % 4]
+        const at = keys.index_of(key) else -1
+        if adding
+            map.set(key, value: "v{key}")
+            set.add(key)
+            if at < 0
+                keys.add(key)
+            end
+        else if at >= 0
+            const taken = map.take(key) else "none"
+            if taken != "v{key}"
+                wrong = wrong + 1
+            end
+            set.remove(key)
+            keys.remove_at(at)
+        else
+            map.remove(key)
+            set.remove(key)
+        end
+        if turn % 10 == 0 and not agree(keys, map: map, set: set)
+            wrong = wrong + 1
+        end
+    end
+    console.print("{wrong} wrong, {keys.length()} left")
+
+    var words: Map<Text, Integer> = [:]
+    for n in range(0, below: 40)
+        words.set("w{n}", value: n)
+    end
+    for n in range(0, below: 40)
+        if n % 8 != 1 and n > 0
+            words.remove("w{n}")
+        end
+    end
+    words.remove("w0")
+    words.set("w2", value: 2)
+    console.print("{words} {json.encode(words)} {words.values()}")
+    words.clear()
+    words.set("again", value: 1)
+    console.print("{words} {words.length()} {words.has("w9")}")
+
+    var tags: Map<Tag, Integer> = [:]
+    for n in range(0, below: 40)
+        tags.set(Tag(number: n), value: n)
+    end
+    for n in range(0, below: 35)
+        tags.remove(Tag(number: n))
+    end
+    console.print("{tags.length()} {tags.values()} {tags.get(Tag(number: 37)) else 0} {tags.has(Tag(number: 1))}")
+end
+--- run
+--- prints
+0 wrong, 49 left
+["w1": 1, "w9": 9, "w17": 17, "w25": 25, "w33": 33, "w2": 2] {"w1":1,"w9":9,"w17":17,"w25":25,"w33":33,"w2":2} [1, 9, 17, 25, 33, 2]
+["again": 1] 1 false
+5 [35, 36, 37, 38, 39] 37 false
+=== maps: an entry of a large one is taken out in a time that does not grow with the map
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    var numbers: Map<Integer, Integer> = [:]
+    for n in range(0, below: 400000)
+        numbers.set(n, value: n)
+    end
+    // in a time that grew, each of these went through every entry: minutes
+    for n in range(0, below: 399990)
+        numbers.remove((n * 7919) % 400000)
+    end
+    console.print("{numbers.length()} {numbers}")
+end
+--- run
+--- prints
+10 [320810: 320810, 328729: 328729, 336648: 336648, 344567: 344567, 352486: 352486, 360405: 360405, 368324: 368324, 376243: 376243, 384162: 384162, 392081: 392081]
 === texts: a number of any count of digits, and how many characters a text has
 --- file main.primer
 module main
@@ -1398,3 +1548,146 @@ end
 3 🙂🙂🙂
 8 abcdefgh
 9 abcdefghé
+=== collections: bytes that may be absent are compared by what they hold
+--- file main.primer
+module test
+import primer.console
+record Holder
+ data: Bytes?
+ name: Text
+end
+variant Part
+ raw(value: Bytes?)
+ none
+end
+function maybe(t: Text) returns Bytes?
+ if t == "?"
+  return nothing
+ end
+ return t.to_bytes()
+end
+function main()
+ uses console
+ const a = maybe("one")
+ const b = maybe("two")
+ const c = maybe("one")
+ const none = maybe("?")
+ const plain = "two".to_bytes()
+ console.print("{a == b} {a != b} {a == c} {a != c} {a == maybe("ones")} {a == maybe("")}")
+ console.print("{a == none} {none == a} {none == maybe("?")} {maybe("") == none} {a == nothing} {none == nothing}")
+ console.print("{a == plain} {b == plain} {plain == b}")
+ console.print("{Holder(data: a.copy(), name: "x") == Holder(data: b.copy(), name: "x")} {Holder(data: a.copy(), name: "x") == Holder(data: c.copy(), name: "x")}")
+ console.print("{Part.raw(value: a.copy()) == Part.raw(value: b.copy())} {Part.raw(value: a.copy()) == Part.raw(value: c.copy())}")
+ console.print("{[a.copy()] == [b.copy()]} {[a.copy(), none.copy()] == [c.copy(), none.copy()]} {[a.copy()].contains(b)} {[a.copy()].contains(c)}")
+ const first: Map<Text, Bytes?> = ["k": a.copy()]
+ const second: Map<Text, Bytes?> = ["k": b.copy()]
+ const third: Map<Text, Bytes?> = ["k": c.copy()]
+ console.print("{first == second} {first == third}")
+end
+--- run
+--- prints
+false true true false false false
+false false true false false true
+false true true
+false true
+false true
+false true false true
+false true
+=== collections: a map that entries are taken out of and added to again and again holds what it should, and finds it as quickly
+--- file main.primer
+module main
+
+import primer.clock
+import primer.console
+
+// The next of a row of numbers that looks random, and is the same every time.
+function next(change seed: Integer) returns Integer
+    seed = (seed * 48271) % 2147483647
+    return seed
+end
+
+// Takes out and adds at random, beside a list that says what has to be there; how often the two differ.
+function differs(keys: Integer, turns: Integer, start_at: Integer) returns Integer
+    var seed = start_at
+    var numbers: Map<Integer, Integer> = [:]
+    var texts: Map<Text, Integer> = [:]
+    var held: List<Integer> = []
+    for key in range(0, below: keys)
+        held.add(-1)
+    end
+    var wrong = 0
+    for turn in range(1, to: turns)
+        const key = next(change seed) % keys
+        if next(change seed) % 2 == 0
+            numbers.set(key, value: turn)
+            texts.set("k{key}", value: turn)
+            held[key] = turn
+        else if held[key] >= 0
+            numbers.remove(key)
+            if (texts.take("k{key}") else -2) != held[key]
+                wrong = wrong + 1
+            end
+            held[key] = -1
+        end
+        const other = next(change seed) % keys
+        if (numbers.get(other) else -1) != held[other] or (texts.get("k{other}") else -1) != held[other]
+            wrong = wrong + 1
+        end
+    end
+    var there = 0
+    for key in range(0, below: keys)
+        if held[key] >= 0
+            there = there + 1
+        end
+        if (numbers.get(key) else -1) != held[key] or (texts.get("k{key}") else -1) != held[key]
+            wrong = wrong + 1
+        end
+    end
+    if numbers.length() != there or texts.length() != there
+        wrong = wrong + 1
+    end
+    return wrong
+end
+
+// The least time that a thousand searches for a key take, of several tries.
+function searching(all: Map<Integer, Integer>, key: Integer) returns Float
+    uses clock
+    var least: Float = 1000.0
+    for attempt in range(1, to: 20)
+        const began = clock.monotonic()
+        var sum = 0
+        for n in range(1, to: 1000)
+            sum = sum + (all.get(key) else 0)
+        end
+        const took = clock.monotonic() - began
+        if took < least and sum >= 0
+            least = took
+        end
+    end
+    return least
+end
+
+function main()
+    uses clock, console
+    for keys in [9, 12, 40, 300]
+        console.print("{keys}: {differs(keys, turns: 4000, start_at: keys + 7)} wrong")
+    end
+    var all: Map<Integer, Integer> = [:]
+    for n in range(0, below: 20000)
+        all.set(n, value: n)
+    end
+    const before = searching(all, key: 5)
+    for n in range(1, to: 5000)
+        all.remove(5)
+        all.set(5, value: n)
+    end
+    // it was hundreds of times slower when the gaps stayed on the way to the key
+    console.print("as quick: {searching(all, key: 5) < before * 20.0 + 0.0001}")
+end
+--- run
+--- prints
+9: 0 wrong
+12: 0 wrong
+40: 0 wrong
+300: 0 wrong
+as quick: true
