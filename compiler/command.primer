@@ -1321,14 +1321,18 @@ function kernel_build(setting: Setting, move loaded: Loaded, output: Text, base:
     uses console, files, process
 
     const context = lower.Context(world: move loaded.checked.world, facts: move loaded.checked.facts, answered: false, later: move loaded.checked.later, checked: setting.checked, debug: setting.debug)
-    const unit = lower.kernel(loaded.programs, context: context, platform: "", traced: false, examples: false) else
-        said = said + "{error.module}, line {error.line}: {error.message}\n"
-        return false
-    end
     var ops: List<arm64.Op> = []
     if user_mode
+        const unit = lower.user_program(loaded.programs, context: context) else
+            said = said + "{error.module}, line {error.line}: {error.message}\n"
+            return false
+        end
         ops = arm64.user(unit)
     else
+        const unit = lower.kernel(loaded.programs, context: context, platform: "", traced: false, examples: false) else
+            said = said + "{error.module}, line {error.line}: {error.message}\n"
+            return false
+        end
         ops = arm64.kernel(unit)
     end
     const code = arm64.code(ops) else
