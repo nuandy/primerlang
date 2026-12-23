@@ -5766,3 +5766,64 @@ key a
 key c
 none 0
 seen 3 null
+=== json: a number that JSON does not have, or that no Float can hold, is not read into a record
+--- file main.primer
+module main
+
+import primer.console
+import primer.json
+
+record Held implements Json
+    v: Float
+end
+
+record Listed implements Json
+    v: List<Decimal>
+end
+
+function shown(number: Text) returns Text
+    const held = json.decode<Held>("\{\"v\":{number}\}") else return "refused: {error.message}"
+    return "{held.v}"
+end
+
+function main()
+    uses console
+    for number in ["5", "-5.0", "0.5", "5e3", "-0", "1.7976931348623157e308", "1e-400", "1e400", "-1e400"]
+        console.print("{number} {shown(number)}")
+    end
+    // `json.parse` refuses all of these too
+    for number in ["5.", "-5.", "5.e3", "-.5", ".5", "-", "5.x", "1e", "1e+", "1.5e"]
+        if shown(number).starts_with("refused: This is not JSON")
+            console.print("{number} is not JSON")
+        else
+            console.print("{number} WAS READ: {shown(number)}")
+        end
+    end
+    const listed = json.decode<Listed>('{"v": [1, 2., 3]}') else
+        console.print("nor in a list")
+        return
+    end
+    console.print("{listed.v}")
+end
+--- run
+--- prints
+5 5.0
+-5.0 -5.0
+0.5 0.5
+5e3 5000.0
+-0 0.0
+1.7976931348623157e308 1.7976931348623157e308
+1e-400 0.0
+1e400 refused: v: this number is too large for a Float
+-1e400 refused: v: this number is too large for a Float
+5. is not JSON
+-5. is not JSON
+5.e3 is not JSON
+-.5 is not JSON
+.5 is not JSON
+- is not JSON
+5.x is not JSON
+1e is not JSON
+1e+ is not JSON
+1.5e is not JSON
+nor in a list

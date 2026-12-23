@@ -7795,7 +7795,7 @@ function json_read(data: memory.Address, length: Integer, cursor: memory.Address
     else if json_word(data, length: length, cursor: cursor, word: "false")
         return json_node(1)
     end
-    if first == 45 or (first >= 48 and first <= 57)  // what strtod reads of a number written with digits
+    if first == 45 or (first >= 48 and first <= 57)
         var past = at
         if first == 45
             past = past + 1
@@ -7806,9 +7806,13 @@ function json_read(data: memory.Address, length: Integer, cursor: memory.Address
             past = past + 1
             digits = digits + 1
         end
-        if json_byte(data, length: length, at: past) == 46  // .
+        if digits == 0
+            return memory.as_address(0)
+        end
+        if json_byte(data, length: length, at: past) == 46  // . and JSON has a digit on both sides of it
             past = past + 1
             whole = false
+            digits = 0
             while json_byte(data, length: length, at: past) >= 48 and json_byte(data, length: length, at: past) <= 57
                 past = past + 1
                 digits = digits + 1
@@ -7841,7 +7845,7 @@ function json_read(data: memory.Address, length: Integer, cursor: memory.Address
         const slot = block(8)
         if text_to_float(text, into: slot) == 0
             memory.write_integer(node, at: 8, value: memory.read_integer(slot, at: 0))
-        else if first == 45  // too large for a Float: the largest there is, as strtod gives
+        else if first == 45  // too large for a Float: infinity, which `json_take_float` refuses
             memory.write_integer(node, at: 8, value: -4503599627370496)
         else
             memory.write_integer(node, at: 8, value: 9218868437227405312)
@@ -8196,7 +8200,11 @@ public function json_take_float(node: memory.Address, path: memory.Address, slot
     if json_kind(node) != 3
         return json_expected(path, what: memory.address_of("a number"), node: node)
     end
-    memory.write_integer(slot, at: 0, value: memory.read_integer(node, at: 8))
+    const bits = memory.read_integer(node, at: 8)
+    if bits == 9218868437227405312 or bits == -4503599627370496
+        return json_wrong(path, what: memory.address_of("this number is too large for a Float"))
+    end
+    memory.write_integer(slot, at: 0, value: bits)
     return memory.as_address(0)
 end
 
