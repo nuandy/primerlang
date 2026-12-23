@@ -189,7 +189,13 @@ end
 
 // A kernel's functions, from the modules of the program: the first is the one with `main`.
 public function kernel(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean) returns ir.Unit fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: no_cache(), runtime_only: false)).unit
+    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: no_cache(), runtime_only: false, user_mode: false)).unit
+end
+
+// The functions of a program for the user mode of a processor with no system that Primer knows
+// (`--target user-arm64`): a kernel's, but for what only a kernel may do (`user_halt`, `user_hash_secret`).
+public function user_program(programs: List<tree.Program>, context: Context) returns ir.Unit fails Unsupported
+    return (try lowered_unit(programs, context: context, platform: "", traced: false, examples: false, cached: no_cache(), runtime_only: false, user_mode: true)).unit
 end
 
 // The functions of `primer.kernel` and of the platform, made before and kept (compiler/command.primer,
@@ -212,16 +218,16 @@ end
 // The program made with a cache of its system's runtime: its own functions alone, which call those of the
 // cache.
 public function with_runtime(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached) returns ir.Unit fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: cached, runtime_only: false)).unit
+    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: cached, runtime_only: false, user_mode: false)).unit
 end
 
 // The runtime of a system, for a cache: every function of `primer.kernel` and of the platform, and none
 // of the program's, with the small ones as they are put in their callers.
 public function runtime(programs: List<tree.Program>, context: Context, platform: Text) returns ir.Inlined fails Unsupported
-    return try lowered_unit(programs, context: context, platform: platform, traced: false, examples: false, cached: no_cache(), runtime_only: true)
+    return try lowered_unit(programs, context: context, platform: platform, traced: false, examples: false, cached: no_cache(), runtime_only: true, user_mode: false)
 end
 
-function lowered_unit(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached, runtime_only: Boolean) returns ir.Inlined fails Unsupported
+function lowered_unit(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached, runtime_only: Boolean, user_mode: Boolean) returns ir.Inlined fails Unsupported
     var state = Lowering(context: context.copy(), module: 0, module_name: "", steps: [], values: 0, labels: 0, rooms: 0, scopes: [], temps: [], flying: [], unwinding: false, exits: [], exit_keys: [:], open_blocks: [], loops: [], marks: [], texts: [], tables: [], needed: [], needed_by_name: [:], needed_modules: [], needed_lines: [], shower_modules: [], shower_lines: [], origin_module: "", origin_line: 0, groups: [], line: 0, memory_line: 0, print_line: 0, tasks_line: 0, failing: false, out_slot: -1, fail_slot: -1, errors: [], expected: types.Type.unknown, equalities: [], current_returns: types.Type.no_value, current_fails: [], subst: [:], copies: [], pending: [], hashes: [], showers: [], json_puts: [], json_takes: [], traced: traced, trace_puts: [], trace_takes: [], foreign: [], libraries: [], problem_module: "", lifted: [], current_name: "", layouts: [], platform: platform.copy(), task_envs: [], collecting: false, unboxed: [], adapters: 0, within_line: 0, task_wrappers: 0, failing_tasks_line: 0, limit_line: 0, problem: "", problem_line: 0, hoisted_lists: [:], fast_lists: [:], type_tags: [:])
     var functions: List<ir.Function> = []
     var main = ""
@@ -231,11 +237,13 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
     var main_line = 0
     var named: Map<Text, Text> = [:]
     // The functions of `primer.kernel` and of the platform are lowered when something lowered calls them:
-    // most of them a program does not reach. Each by its symbol: its module, and its place there.
+    // most of them a program does not reach. Each by its symbol: its module, and its place there. With no
+    // system under the program, so are those of the standard modules: it can use the ones that need no system.
     var deferred: Map<Text, List<Integer>> = [:]
-    var later = context.later.copy()  // their functions are checked as they are lowered (`checker.check_later`)
+    var reached_from: Map<Text, Text> = [:]  // and then what reaches each first, for the message about one that does need it
+    var later = context.later.copy()         // their functions are checked as they are lowered (`checker.check_later`)
     const cached_names = cached.names.to_set()
-    var places: List<Text> = []       // `primer test`: where each example is, as the runner of examples says it
+    var places: List<Text> = []              // `primer test`: where each example is, as the runner of examples says it
     for position, program in programs
         if runtime_only and program.name != "primer.kernel" and program.name != platform  // the system's runtime alone
             continue
@@ -257,7 +265,7 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
                 continue
             end
             const info = info_of(state, declaration: declaration)
-            if program.name == "primer.kernel" or (program.name == platform and not platform.is_empty())
+            if program.name == "primer.kernel" or (program.name == platform and not platform.is_empty()) or (platform.is_empty() and position > 0 and program.name.starts_with("primer."))
                 deferred.set(function_symbol(state, info: info), value: [position, place])
                 continue
             end
@@ -337,6 +345,10 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
             wanted_now.add(symbol(platform, name: role))
         end
     end
+    if user_mode
+        wanted_now.add(kernel_function("user_halt"))
+        wanted_now.add(kernel_function("user_hash_secret"))
+    end
     if context.checked and not platform.is_empty()
         for role in checked_roles()
             wanted_now.add(symbol(platform, name: "checked_{role}"))
@@ -349,6 +361,7 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
     while not settled
         settled = true
         while scanned < functions.length()
+            const before = wanted_now.length()
             for one in functions[scanned].steps
                 match one
                     case call(into, callee, arguments)
@@ -360,9 +373,13 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
                     else
                 end
             end
+            if platform.is_empty()
+                note_reached(change reached_from, names: wanted_now, start_at: before, by: functions[scanned].name)
+            end
             scanned = scanned + 1
         end
         while scanned_lifted < state.lifted.length()  // and those of anonymous functions, which are added at the end
+            const before = wanted_now.length()
             for one in state.lifted[scanned_lifted].steps
                 match one
                     case call(into, callee, arguments)
@@ -374,6 +391,9 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
                     else
                         continue
                 end
+            end
+            if platform.is_empty()
+                note_reached(change reached_from, names: wanted_now, start_at: before, by: state.lifted[scanned_lifted].name)
             end
             scanned_lifted = scanned_lifted + 1
         end
@@ -401,7 +421,7 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
                 made = both[1].copy()
             end
             if not state.problem.is_empty()
-                fail Unsupported(message: problem_message(state.problem), module: state.problem_module.copy(), line: state.problem_line)
+                fail Unsupported(message: problem_message(state.problem) + reached_by(name, reached_from: reached_from, named: named), module: state.problem_module.copy(), line: state.problem_line)
             end
             functions.add(move made)
         end
@@ -506,10 +526,16 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
     for one in state.lifted
         functions.add(one.copy())
     end
-    const hooks = try hooks_of(programs, state: state)
+    var hooks = try hooks_of(programs, state: state)
+    if user_mode and (hooks.get("hash_secret") else "") == kernel_function("hash_secret")  // the program has none of its own
+        hooks.set("hash_secret", value: kernel_function("user_hash_secret"))
+    end
     var by_symbol: Map<Text, Text> = [:]  // `primer.kernel`'s function for a role -> the one that has it
     for role in hook_names()
         by_symbol.set(kernel_function(role), value: hooks.get(role) else kernel_function(role))
+    end
+    if user_mode
+        by_symbol.set(kernel_function("halt"), value: kernel_function("user_halt"))
     end
     if state.context.checked and not state.platform.is_empty()  // every block from the checked allocator: the program's, the kernel's and the platform's own
         for role in checked_roles()
@@ -1114,6 +1140,30 @@ function kernel_function(name: Text) returns Text
 end
 
 // What the lowering could not do, as it is said: a problem that begins with `!` is said as it is.
+function note_reached(change reached_from: Map<Text, Text>, names: List<Text>, start_at: Integer, by: Text)
+    var at = start_at
+    while at < names.length()
+        if not reached_from.has(names[at])
+            reached_from.set(names[at].copy(), value: by.copy())
+        end
+        at = at + 1
+    end
+end
+
+// Which of the program's own functions comes to the function `name` of a standard module, for the end of a message.
+function reached_by(name: Text, reached_from: Map<Text, Text>, named: Map<Text, Text>) returns Text
+    var at = name.copy()
+    var steps = 0
+    while steps < 1000  // each was reached before what it reaches, so this comes to the program's own
+        if const own = named.get(at)
+            return " (`{own}` comes to it)"
+        end
+        at = reached_from.get(at) else return ""
+        steps = steps + 1
+    end
+    return ""
+end
+
 function problem_message(problem: Text) returns Text
     if problem.starts_with("!")
         return problem.slice(1, length: problem.length() - 1)
@@ -1517,10 +1567,19 @@ record Callee
     dynamic: Integer  // a call through an interface's box: which of its functions; else -1
 end
 
+// Says that something cannot be in a program that has no operating system under it.
+function needs_system(change state: Lowering, line: Integer, what: Text)
+    refuse(change state, line: line, what: "!{what} needs an operating system, and a program built with `--kernel` or `--target user-arm64` has none under it")
+end
+
 // Whether a call of a standard module is one that the platform of a program built natively does: in
 // `primer.linux`, as `files_read` for `files.read`. One that it does not is refused here, with its line.
 function is_platform_call(change state: Lowering, fact: checker.CallFact, e: tree.Expr) returns Boolean
-    if state.platform.is_empty() or not ["files", "environment", "clock", "process", "console", "random", "network", "hypervisor"].contains(fact.module) or (fact.module == "console" and fact.name == "print")
+    if not ["files", "environment", "clock", "process", "console", "random", "network", "hypervisor"].contains(fact.module) or (fact.module == "console" and fact.name == "print")
+        return false
+    end
+    if state.platform.is_empty()
+        needs_system(change state, line: e.line, what: "`{fact.module}.{fact.name}`")
         return false
     end
     const target = checker.find_function(state.context.world, module_name: state.platform, name: "{fact.module}_{fact.name}", receiver: "")
@@ -1545,7 +1604,7 @@ function callee_of(change state: Lowering, e: tree.Expr, fact: checker.CallFact,
                 if not word.is_empty()
                     target = checker.find_function(state.context.world, module_name: state.platform, name: "{word}_{fact.name}", receiver: "")
                     if target.name.is_empty()
-                        refuse(change state, line: e.line, what: "a {word} in a kernel")
+                        needs_system(change state, line: e.line, what: "`{fact.name}` of a {word}")
                     end
                     return Callee(target: target.copy(), name: function_symbol(state, info: target), dynamic: -1)
                 end
@@ -7428,6 +7487,10 @@ function call(change state: Lowering, e: tree.Expr, callee: tree.Expr, arguments
         step(change state, made: ir.Step.call(into: -1, name: kernel_function("print"), arguments: [text]))
         return plain(-1)
     end
+    if fact.kind == "module" and fact.module == "log"
+        needs_system(change state, line: e.line, what: "`log.{fact.name}`")
+        return plain(fresh(change state))
+    end
     if fact.kind == "module" and fact.module == "hardware" and not state.platform.is_empty() and not state.module_name.starts_with("primer.")  // the program's own; `primer.kernel` keeps its words in its image with it
         refuse(change state, line: e.line, what: "`primer.hardware` in a program that runs on an operating system: it is for a kernel, built with `primer build --kernel`")
         return plain(fresh(change state))
@@ -7492,7 +7555,7 @@ function user_call(change state: Lowering, e: tree.Expr, fact: checker.CallFact,
         flush_writebacks(change state, writebacks: writebacks)
         return Made(value: answer, owned: needs_freeing(state, t: called_one.target.returns))
     end
-    if called_one.name.is_empty()
+    if called_one.name.is_empty() or called_one.target.name.is_empty()
         return plain(fresh(change state))
     end
     var given = call_arguments(change state, target: called_one.target, dotted: fact.kind != "user" and fact.kind != "module", callee: callee, arguments: arguments, writebacks: change writebacks)
@@ -7747,6 +7810,9 @@ function failing_call(change state: Lowering, e: tree.Expr, fact: checker.CallFa
     end
     const called_one = callee_of(change state, e: e, fact: fact, callee: callee)
     const target = called_one.target.copy()
+    if target.name.is_empty()  // refused: a call that needs a system, in a program that has none
+        return Failing(ok: fresh(change state), result: fresh(change state), failure: fresh(change state))
+    end
     var code = -1
     var given: List<Integer> = []
     var writebacks: List<ByteWriteback> = []
