@@ -24130,6 +24130,37 @@ fi
 49
 debug symbols ${where}
 checked
+=== build: a program for Linux on x86-64 names its parts, which Rosetta needs to keep what it translates
+--- needs the native backend
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    console.print("hi")
+end
+--- file go.sh
+"$1/primer" build main.primer --target linux-x86_64 -o made || exit 1
+number() { od -An -v -t u1 -j "$1" -N "$2" made | awk '{ for (i = NF; i > 0; i--) n = n * 256 + $i } END { print n }'; }
+table=$(number 40 8)
+size=$(wc -c < made)
+echo "$(number 60 2) sections, up to the end of the file: $((size - table - 4 * 64))"
+text=$((table + 64))
+data=$((table + 128))
+names=$((table + 192))
+echo "the code is $(number $((text + 24)) 8) bytes into the file, and the data follows it: $(($(number $((data + 24)) 8) - $(number $((text + 24)) 8) - $(number $((text + 32)) 8)))"
+echo "between what is loaded and what the sections hold: $(($(number 96 8) - $(number $((data + 24)) 8) - $(number $((data + 32)) 8)))"
+tail -c +$(($(number $((names + 24)) 8) + 1)) made | head -c "$(number $((names + 32)) 8)" | tr '\000' '/'
+echo
+--- start /bin/sh go.sh $PRIMER
+--- prints
+Built made, a program for Linux on x86-64.
+4 sections, up to the end of the file: 0
+the code is 4096 bytes into the file, and the data follows it: 0
+between what is loaded and what the sections hold: 0
+/.text/.data/.shstrtab/
 === build: --debug, and gdb stops at a line, says what called what, and steps
 --- slow
 --- needs the native backend
