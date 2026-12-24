@@ -1,12 +1,13 @@
 # Learns the same as ./check_layers did, with PyTorch, and compares every number.
 #
 #     python check/layers_against_torch.py ./check_layers 200 1
-import json, subprocess, sys
+import collections, json, subprocess, sys
 import torch
 
 torch.set_default_dtype(torch.float64)
 lines = subprocess.run(sys.argv[1:4], capture_output=True, text=True, check=True).stdout.splitlines()
 furthest, compared, wrong = 0.0, 0, 0
+ways = collections.Counter()
 
 
 def compare(ours, theirs):
@@ -23,7 +24,12 @@ for line in lines:
     sizes, layers = run["sizes"], len(run["sizes"]) - 1
     weights = [torch.tensor(run["before"][i]).reshape(sizes[i], sizes[i + 1]).requires_grad_() for i in range(layers)]
     biases = [torch.tensor(run["before"][layers + i]).requires_grad_() for i in range(layers)]
-    learner = torch.optim.SGD(weights + biases, lr=run["rate"], momentum=0.9)
+    way = run["way"]
+    ways[way] += 1
+    if way == "momentum":
+        learner = torch.optim.SGD(weights + biases, lr=run["rate"], momentum=0.9)
+    else:
+        learner = getattr(torch.optim, way)(weights + biases, lr=run["rate"])
 
     def scores(x):
         for i in range(layers):
@@ -42,3 +48,4 @@ for line in lines:
         compare(ours, theirs)
     compare(run["scores"], scores(x))
 print(f"{len(lines)} networks, {compared} numbers compared, {wrong} wrong, furthest apart {furthest:.1e}")
+print(", ".join(f"{way} {count}" for way, count in sorted(ways.items())))

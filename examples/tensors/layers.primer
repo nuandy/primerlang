@@ -2,24 +2,25 @@
 //
 //     var generator = rng.from_seed(1)
 //     var network = layers.network([784, 128, 10], generator: change generator)
-//     const wrong = try network.learn(images, labels: labels, rate: 0.1)     // one step
+//     var learner = learners.adam()
+//     const wrong = try network.learn(images, labels: labels, learner: change learner, rate: 0.001)     // one step
 //     const scores = try network.scores(images)                             // a row for each image
 //
 // Each layer multiplies what comes in by its weights and adds its bias; between two layers, what is below 0
 // becomes 0. The largest of the scores that come out is the network's answer.
 //
-// A step of learning copies nothing large: the weights are given to the tape and come back
-// from it, and the gradients are added to the pace that the weights already have, where it is.
+// A step of learning copies nothing large: the weights are given to the tape, and the learner changes them
+// where they are and gives them back.
 module layers
 
 import primer.rng
 import gradients
+import learners
 import tensors
 
 public record Network
     weights: List<tensors.Tensor>
     biases: List<tensors.Tensor>
-    pace: List<tensors.Tensor>  // how each of them has been moving: the weights, then the biases
 end
 
 // From one number to below another, so many at a time.
@@ -45,11 +46,7 @@ public function network(sizes: List<Integer>, change generator: rng.Rng) returns
         weights.add(tensors.random([sizes[index - 1], sizes[index]], spread: spread, generator: change generator))
         biases.add(tensors.zeros([sizes[index]]))
     end
-    var pace = weights.map(function(one) tensors.zeros(one.shape))
-    for one in biases
-        pace.add(tensors.zeros(one.shape))
-    end
-    return Network(weights: move weights, biases: move biases, pace: move pace)
+    return Network(weights: move weights, biases: move biases)
 end
 
 // How many numbers the network is made of.
@@ -89,15 +86,18 @@ public function answers(table: tensors.Tensor) returns List<Integer>
     return found
 end
 
-// One step of learning from a table of questions and the number of the right answer to each. Each weight has a
-// pace, nine tenths of what it was and the new gradient, and moves against it. Gives how wrong the network was
-// before the step.
-public function learn(change self: Network, move questions: tensors.Tensor, labels: List<Integer>, rate: Float) returns Float fails tensors.ShapeError
+// One step of learning from a table of questions and the number of the right answer to each. Gives how wrong the
+// network was before the step.
+public function learn(change self: Network, move questions: tensors.Tensor, labels: List<Integer>, change learner: learners.Learner, rate: Float) returns Float fails tensors.ShapeError
     try self.suits(questions, labels: labels)  // before any weight is given away, so that none is lost
+    var shapes = self.weights.map(function(one) one.shape.copy())
+    shapes.add_all(self.biases.map(function(one) one.shape.copy()))
+    try learner.get_ready(shapes)
+
     const count = self.weights.length()
     var tape = gradients.tape()
     var made = tape.constant(move questions)
-    var values: List<gradients.Value> = []     // the weights
+    var values: List<gradients.Value> = []  // the weights
     var biases: List<gradients.Value> = []
     for index in range(0, below: count)
         const w = tape.variable(self.weights.take_at(0))
@@ -111,24 +111,9 @@ public function learn(change self: Network, move questions: tensors.Tensor, labe
     end
     values.add_all(biases)
     const wrong = try tape.cross_entropy(made, labels: labels)
-
-    var slopes = tape.room()
-    for value in values
-        var pace = self.pace.take_at(0)
-        pace.scale_on(0.9)
-        try slopes.begin_with(value, tensor: move pace)
-    end
-    try tape.backward_onto(wrong, slopes: change slopes)
-    for index, value in values
-        const pace = slopes.take(value)
-        var table = tape.take_result(value)
-        try table.add_scaled(pace, by: 0.0 - rate)
-        self.pace.add(move pace)
-        if index < count
-            self.weights.add(move table)
-        else
-            self.biases.add(move table)
-        end
+    self.weights = try learner.improve(change tape, values: values, wrong: wrong, rate: rate)
+    for index in range(0, below: count)
+        self.biases.add(self.weights.take_at(count))
     end
     return tape.result(wrong).numbers[0]
 end

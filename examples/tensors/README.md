@@ -35,9 +35,33 @@ console.print("{tape.result(y)} {slopes.for_value(x)}")         // 12.0 7.0
 | `tensors.primer` | `Tensor`: making one, arithmetic number by number with sides repeated as NumPy does, sums, matrix products, transposing and reshaping |
 | `gradients.primer` | `Tape`: the same steps, written down as they are made, and `backward`, which goes through them from the end to the start |
 | `layers.primer` | `Network`: layers of weights, a step of learning shared out among the cores, and the network's answers |
+| `learners.primer` | `Learner`: six ways to change weights by their gradients, from plain steps to Adam |
 | `xor.primer`, `digits.primer` | The examples |
 | `check_graph.primer`, `check/against_torch.py` | Random calculations, worked out here and by PyTorch, and every gradient compared |
-| `check_layers.primer`, `check/layers_against_torch.py` | Random networks that learn, here and in PyTorch, and every weight compared |
+| `check_layers.primer`, `check/layers_against_torch.py` | Random networks that learn, each in one of the six ways, here and in PyTorch, and every weight compared |
+
+## Ways to learn
+
+A learner is made on its own, and given to the network for each step:
+
+```primer
+var learner = learners.adam()
+const wrong = try network.learn(images, labels: labels, learner: change learner, rate: 0.001)
+```
+
+`/tmp/digits 5 adam` learns the digits with another one than momentum. After five times through them:
+
+| Learner | What it does | Reads right |
+|---|---|---|
+| `steps()` | goes against the gradient | 97.64% |
+| `momentum(0.9)` | and keeps most of the pace it had | 97.90% |
+| `adagrad()` | smaller steps for a number, the more its gradients have come to | 96.56% |
+| `rmsprop()` | the same, but forgets what is long ago | 97.20% |
+| `adam()` | a pace, and steps by the size of the late gradients | 97.60% |
+| `adamw(0.01)` | the same, and takes a little off every weight in each step | 97.68% |
+
+The size of the steps was not searched for, so this does not say which is best. `learner.improve` changes the
+variables of any tape, for a network that is not made of these layers.
 
 What Primer brings to it:
 
@@ -53,7 +77,7 @@ What Primer brings to it:
 ## Checking it
 
     cd examples/tensors
-    primer test layers.primer && primer test gradients.primer && primer test tensors.primer
+    primer test layers.primer && primer test learners.primer
     primer build check_graph.primer -o /tmp/check_graph
     python check/against_torch.py /tmp/check_graph 20000      # a Python that has torch
     primer build check_layers.primer -o /tmp/check_layers
@@ -75,5 +99,5 @@ What makes up for some of that:
 
 ## What it does not do
 
-Numbers are 64-bit Floats, and nothing runs on a graphics card. There is one kind of layer, one loss function for
-choosing among answers, and one way of learning (steps with momentum).
+Numbers are 64-bit Floats, and nothing runs on a graphics card. There is one kind of layer, and one loss
+function, for choosing among answers.

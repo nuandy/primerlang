@@ -1,0 +1,196 @@
+// Learners: ways to change weights by their gradients, so that a network is less wrong the next time.
+//
+//     var learner = learners.adam()
+//     const better = try learner.improve(change tape, values: [w, b], wrong: loss, rate: 0.001)
+//
+// They are the ones that PyTorch has under the same names, and work out the same:
+//
+//     steps()            against the gradient, and nothing else
+//     momentum(0.9)      each number has a pace: nine tenths of what it was, and the new gradient
+//     adagrad()          smaller steps for a number the more its gradients have come to so far
+//     rmsprop()          the same, but what is long ago is forgotten
+//     adam()             a pace, and steps by the size of the lately found gradients
+//     adamw(0.01)        the same, and each step takes a little off every number, so that none grows for nothing
+//
+// A learner remembers something for each number that it changes, so each network needs one of its own.
+module learners
+
+import gradients
+import tensors
+
+public record Learner
+    way: Way
+    keep: Float                    // how much of a pace is still there a step later
+    keep_squares: Float            // and of what the squares came to
+    shrink: Float                  // how much is taken off every number in a step, times the rate
+    shapes: List<List<Integer>>    // of the tensors it changes, once it has seen them
+    paces: List<tensors.Tensor>    // for each of them, how it has been moving
+    squares: List<tensors.Tensor>  // and what the squares of its gradients came to
+    early: Float                   // how much of the paces is still from before the first step, when they were 0
+    early_squares: Float           // and of the squares
+end
+
+public variant Way
+    plain
+    by_pace
+    by_squares
+    by_both
+end
+
+function learner_of(way: Way, keep: Float, keep_squares: Float, shrink: Float) returns Learner
+    return Learner(way: way.copy(), keep: keep, keep_squares: keep_squares, shrink: shrink, shapes: [], paces: [], squares: [], early: 1.0, early_squares: 1.0)
+end
+
+public function steps() returns Learner
+    return learner_of(Way.plain, keep: 0.0, keep_squares: 0.0, shrink: 0.0)
+end
+
+public function momentum(keep: Float) returns Learner
+    return learner_of(Way.by_pace, keep: keep, keep_squares: 0.0, shrink: 0.0)
+end
+
+public function adagrad() returns Learner
+    return learner_of(Way.by_squares, keep: 0.0, keep_squares: 1.0, shrink: 0.0)
+end
+
+public function rmsprop() returns Learner
+    return learner_of(Way.by_squares, keep: 0.0, keep_squares: 0.99, shrink: 0.0)
+end
+
+public function adam() returns Learner
+    return adamw(0.0)
+end
+
+public function adamw(shrink: Float) returns Learner
+    return learner_of(Way.by_both, keep: 0.9, keep_squares: 0.999, shrink: shrink)
+end
+
+// Makes room for what is remembered about tensors of these shapes. After the first time they have to be the
+// same: a learner that has been changing another network is refused.
+public function get_ready(change self: Learner, shapes: List<List<Integer>>) fails tensors.ShapeError
+    example ready_for(adam(), first: [[2, 3], [3]], then: [[2, 3], [3]])
+    example not ready_for(adam(), first: [[2, 3], [3]], then: [[3, 3], [3]])
+    if self.shapes == shapes
+        return
+    end
+    if not self.shapes.is_empty()
+        fail tensors.ShapeError(message: "This learner has been changing tensors of {self.shapes}, and these are {shapes}")
+    end
+    self.shapes = shapes.copy()
+    if self.way == Way.by_pace or self.way == Way.by_both
+        self.paces = shapes.map(function(shape) tensors.zeros(shape))
+    end
+    if self.way == Way.by_squares or self.way == Way.by_both
+        self.squares = shapes.map(function(shape) tensors.zeros(shape))
+    end
+end
+
+// Changes each of `values` so that `wrong`, a single number, becomes less, and gives them back in the same
+// order. They are taken from the tape, which is done with after this.
+public function improve(change self: Learner, change tape: gradients.Tape, values: List<gradients.Value>, wrong: gradients.Value, rate: Float) returns List<tensors.Tensor> fails tensors.ShapeError
+    example (improved(steps(), times: 1) else []) == [0.8, -1.6]
+    example (improved(momentum(0.5), times: 2) else []) == [0.54, -1.08]
+    example (improved(adam(), times: 0) else []) == [1.0, -2.0]
+    if tensors.size_of(tape.shape_of(wrong)) != 1  // before anything is given away, so that nothing is lost
+        fail tensors.ShapeError(message: "Only a single number can be made less, and this is {tape.shape_of(wrong)}")
+    end
+    try self.get_ready(values.map(function(value) tape.shape_of(value)))
+    var slopes = tape.room()
+    if self.way == Way.by_pace  // the gradients are added to the paces where those are
+        for value in values
+            var pace = self.paces.take_at(0)
+            pace.scale_on(self.keep)
+            try slopes.begin_with(value, tensor: move pace)
+        end
+    end
+    try tape.backward_onto(wrong, slopes: change slopes)
+    self.early = self.early * self.keep
+    self.early_squares = self.early_squares * self.keep_squares
+    var made: List<tensors.Tensor> = []
+    for value in values
+        const slope = slopes.take(value)
+        var table = tape.take_result(value)
+        if self.way == Way.by_squares
+            self.step_by_squares(change table, slope: slope.numbers, rate: rate)
+        else if self.way == Way.by_both
+            self.step_by_both(change table, slope: slope.numbers, rate: rate)
+        else
+            try table.add_scaled(slope, by: 0.0 - rate)
+            if self.way == Way.by_pace
+                self.paces.add(move slope)
+            end
+        end
+        made.add(move table)
+    end
+    return made
+end
+
+// Each number moves against its gradient, divided by the root of what the squares came to: of all of them
+// added up, or a mean in which the late ones count most. `least` is there so that nothing is divided by 0.
+function step_by_squares(change self: Learner, change table: tensors.Tensor, slope: List<Float>, rate: Float)
+    const keep = self.keep_squares
+    var part: Float = 1.0 - keep
+    var least: Float = 0.00000001
+    if keep == 1.0
+        part = 1.0
+        least = 0.0000000001
+    end
+    var squares = self.squares.take_at(0)  // the first is put back last, so it is the first again after all of them
+    for index, by in slope
+        const square = squares.numbers[index] * keep + by * by * part
+        squares.numbers[index] = square
+        if by != 0.0
+            table.numbers[index] = table.numbers[index] - rate * by / (square.square_root() + least)
+        end
+    end
+    self.squares.add(move squares)
+end
+
+// The same, but against its pace. The paces and squares began at 0, and are made larger by how much of that is
+// still in them.
+function step_by_both(change self: Learner, change table: tensors.Tensor, slope: List<Float>, rate: Float)
+    const least: Float = 0.00000001
+    const keep = self.keep
+    const keep_squares = self.keep_squares
+    const step = rate / (1.0 - self.early)
+    const larger = 1.0 / (1.0 - self.early_squares).square_root()
+    if self.shrink != 0.0
+        table.scale_on(1.0 - rate * self.shrink)
+    end
+    var paces = self.paces.take_at(0)
+    var squares = self.squares.take_at(0)
+    for index, by in slope
+        const pace = paces.numbers[index] * keep + by * (1.0 - keep)
+        const square = squares.numbers[index] * keep_squares + by * by * (1.0 - keep_squares)
+        paces.numbers[index] = pace
+        squares.numbers[index] = square
+        if pace != 0.0
+            table.numbers[index] = table.numbers[index] - step * pace / (square.square_root() * larger + least)
+        end
+    end
+    self.paces.add(move paces)
+    self.squares.add(move squares)
+end
+
+// For the examples: two numbers after some steps towards where the sum of their squares is least.
+function improved(from: Learner, times: Integer) returns List<Float> fails tensors.ShapeError
+    var learner = from.copy()
+    var at = try tensors.of([1.0, -2.0], shape: [2])
+    for time in range(0, below: times)
+        var tape = gradients.tape()
+        const x = tape.variable(at.copy())
+        const squared = try tape.multiply(x, by: x)
+        const sum = tape.total(squared)
+        var made = try learner.improve(change tape, values: [x.copy()], wrong: sum, rate: 0.1)
+        at = made.take_at(0)
+    end
+    return at.numbers.copy()
+end
+
+// For the examples: whether a learner of tensors of some shapes takes those of others after them.
+function ready_for(from: Learner, first: List<List<Integer>>, then: List<List<Integer>>) returns Boolean
+    var learner = from.copy()
+    learner.get_ready(first) else return false
+    learner.get_ready(then) else return false
+    return true
+end
