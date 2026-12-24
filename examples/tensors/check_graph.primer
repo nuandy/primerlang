@@ -1,0 +1,101 @@
+// Works out a calculation that is written as JSON, and writes its result and gradients as JSON: what
+// check/against_torch.py compares with PyTorch.
+module check_graph
+
+import primer.console
+import primer.environment
+import primer.files
+import primer.json
+import gradients
+import tensors
+
+record Line implements Json
+    name: Text
+    left: Integer
+    right: Integer
+    number: Float
+    shape: List<Integer>
+    numbers: List<Float>
+end
+
+record Answer implements Json
+    result: List<Float>
+    shape: List<Integer>
+    slopes: List<List<Float>>
+end
+
+function worked_out(lines: List<Line>) returns Answer fails tensors.ShapeError
+    var tape = gradients.tape()
+    var values: List<gradients.Value> = []
+    for line in lines
+        if line.name == "variable"
+            values.add(tape.variable(try tensors.of(line.numbers, shape: line.shape)))
+            continue
+        else if line.name == "constant"
+            values.add(tape.constant(try tensors.of(line.numbers, shape: line.shape)))
+            continue
+        end
+        const a = values[line.left].copy()
+        if line.name == "total_along"  // `right` is a side, and not a step
+            values.add(try tape.total_along(a, axis: line.right))
+            continue
+        end
+        const b = values[line.right].copy()
+        if line.name == "add"
+            values.add(try tape.add(a, with: b))
+        else if line.name == "subtract"
+            values.add(try tape.subtract(a, less: b))
+        else if line.name == "multiply"
+            values.add(try tape.multiply(a, by: b))
+        else if line.name == "divide"
+            values.add(try tape.divide(a, by: b))
+        else if line.name == "matrix_multiply"
+            values.add(try tape.matrix_multiply(a, by: b))
+        else if line.name == "scale"
+            values.add(tape.scale(a, by: line.number))
+        else if line.name == "exp"
+            values.add(tape.exp(a))
+        else if line.name == "log"
+            values.add(tape.log(a))
+        else if line.name == "tanh"
+            values.add(tape.tanh(a))
+        else if line.name == "sigmoid"
+            values.add(tape.sigmoid(a))
+        else if line.name == "relu"
+            values.add(tape.relu(a))
+        else if line.name == "total"
+            values.add(tape.total(a))
+        else if line.name == "mean"
+            values.add(tape.mean(a))
+        else if line.name == "reshape"
+            values.add(try tape.reshape(a, shape: line.shape))
+        else if line.name == "transpose"
+            values.add(try tape.transpose(a))
+        else
+            fail tensors.ShapeError(message: "No step is called {line.name}")
+        end
+    end
+    const last = values[values.length() - 1].copy()
+    const slopes = try tape.backward(last)
+    var found: List<List<Float>> = []
+    for value in values
+        found.add(slopes.for_value(value).numbers.copy())
+    end
+    const made = tape.result(last)
+    return Answer(result: made.numbers.copy(), shape: made.shape.copy(), slopes: move found)
+end
+
+function read_lines(path: Text) returns List<Line> fails tensors.ShapeError
+    uses files
+    const text = files.read(path) else fail tensors.ShapeError(message: error.message.copy())
+    return json.decode<List<Line>>(text) else fail tensors.ShapeError(message: error.message.copy())
+end
+
+function main() fails tensors.ShapeError
+    uses console
+    uses environment
+    uses files
+    for path in environment.arguments()
+        console.print(json.encode(try worked_out(try read_lines(path))))
+    end
+end
