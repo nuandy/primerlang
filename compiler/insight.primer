@@ -857,7 +857,8 @@ function offers_of_value(seen: Seen, type: types.Type) returns List<Offer>
             offers.add(Offer(label: name.copy(), kind: "function", detail: signature_shown("", signature: signature)))
         end
     end
-    if not types.is_channel(type) and not types.is_optional(type)
+    const alone = not checker.unshared_in(seen.checked.world, type: type).is_empty() or checker.holds_secret(seen.checked.world, type: type)
+    if not types.is_optional(type) and not alone  // a file, a channel, a secret and what holds one have one owner
         offers.add(Offer(label: "copy", kind: "function", detail: "() returns {types.show(type)}"))
     end
     return offers
