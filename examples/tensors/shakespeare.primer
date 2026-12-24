@@ -1,0 +1,145 @@
+// Learns to write like Shakespeare, one letter at a time, from about a million letters of the plays, which it
+// fetches the first time.
+//
+//     primer build examples/tensors/shakespeare.primer -o /tmp/shakespeare
+//     /tmp/shakespeare learn 3000           # 3000 steps, and keeps the model in shakespeare/model.bin
+//     /tmp/shakespeare write "ROMEO:" 800   # goes on for 800 letters
+//
+// It learns from nine tenths of the text. The last tenth it is only tested on, so it has never seen that.
+module shakespeare
+
+import primer.clock
+import primer.console
+import primer.crypto
+import primer.encoding
+import primer.environment
+import primer.files
+import primer.https
+import primer.random
+import primer.rng
+import language_model
+import layers
+import learners
+
+function model_path() returns Text
+    return "shakespeare/model.bin"
+end
+
+// The text, fetched if it is not in `shakespeare/`, and used only if it is what it should be.
+function plays() returns Text fails language_model.Problem
+    uses clock, console, random
+    uses files under "shakespeare/"
+    uses network to "raw.githubusercontent.com"
+    const path = "shakespeare/plays.txt"
+    var data: Bytes = []
+    if files.exists(path)
+        data = files.read_bytes(path) else fail language_model.Problem(message: error.message.copy())
+    else
+        console.print("Fetching the plays")
+        const answer = https.get("https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt") else fail language_model.Problem(message: error.message.copy())
+        if answer.status != 200
+            fail language_model.Problem(message: "The server answered {answer.status} for the plays")
+        end
+        data = answer.body.copy()
+    end
+    if encoding.to_hex(crypto.sha256(data)) != "86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed"
+        fail language_model.Problem(message: "{path} is not the text it should be. Remove it, and it is fetched again")
+    end
+    if not files.exists(path)
+        try keep(path, data: data)
+    end
+    return data.to_text() else fail language_model.Problem(message: error.message.copy())
+end
+
+function keep(path: Text, data: Bytes) fails language_model.Problem
+    uses files under "shakespeare/"
+    files.make_folder_all("shakespeare/") else fail language_model.Problem(message: error.message.copy())
+    files.write_bytes(path, contents: data) else fail language_model.Problem(message: error.message.copy())
+end
+
+// How large a step is: larger and larger at first, and then smaller and smaller, down to a tenth.
+function rate_at(step: Integer, of: Integer) returns Float
+    const most: Float = 0.002
+    const early = 100.minimum(of)
+    if step <= early
+        return most * step.to_float() / early.to_float()
+    end
+    const done = (step - early).to_float() / (of - early).to_float()
+    return most * (0.55 + 0.45 * (done * 3.141592653589793).cos())
+end
+
+function learn(count: Integer) fails language_model.Problem
+    uses clock, console, random
+    uses files under "shakespeare/"
+    uses network to "raw.githubusercontent.com"
+    const text = try plays()
+    var generator = rng.from_seed(1)
+    var model = try language_model.model(language_model.alphabet_of(text), sizes: language_model.Sizes(span: 64, width: 128, heads: 4, layers: 4), generator: change generator)
+    const letters = try model.numbers_of(text)
+    try learn_from(letters, model: change model, count: count, generator: change generator)
+    try keep(model_path(), data: model.to_bytes())
+    console.print("\nThe model is in {model_path()}. It writes:\n")
+    console.print(try model.write("\n", count: 500, warmth: 0.8, generator: change generator))
+end
+
+function learn_from(letters: List<Integer>, change model: language_model.Model, count: Integer, change generator: rng.Rng) fails language_model.Problem
+    uses clock, console
+    const cut = (letters.length() * 9).divided_by(10)
+    const known = letters.slice(0, length: cut)
+    const unseen = letters.slice(cut, length: letters.length() - cut)
+    const span = model.sizes.span
+    const tests = layers.steps(0, below: unseen.length() - span, by: span)
+    console.print("A model of {model.size()} numbers learns from {known.length()} letters, and is tested on {unseen.length()} others.\n")
+    var learner = learners.adamw(0.01)
+    var wrong: Float = 0.0
+    var since = 0
+    const started = clock.now()
+    for step in range(1, to: count)
+        var starts: List<Integer> = []
+        for piece in range(0, below: 64)
+            starts.add(generator.integer(0, to: known.length() - span - 1))
+        end
+        const off = model.learn(known, starts: starts, learner: change learner, rate: rate_at(step, of: count)) else fail language_model.Problem(message: error.message.copy())
+        wrong = wrong + off
+        since = since + 1
+        if step % 250 == 0 or step == count
+            const other = model.test(unseen, starts: tests) else fail language_model.Problem(message: error.message.copy())
+            console.print("step {step}: off by {(wrong / since.to_float()).to_text(places: 3)}, and by {other.to_text(places: 3)} on the others, after {(clock.now() - started).to_text(places: 0)} s")
+            wrong = 0.0
+            since = 0
+        end
+    end
+end
+
+function write(beginning: Text, count: Integer) fails language_model.Problem
+    uses console, random
+    uses files under "shakespeare/"
+    if not files.exists(model_path())
+        fail language_model.Problem(message: "There is no model yet. Let it learn first: shakespeare learn 3000")
+    end
+    const data = files.read_bytes(model_path()) else fail language_model.Problem(message: error.message.copy())
+    const model = try language_model.from_bytes(data)
+    var generator = rng.from_seed(random.integer(1, to: 1000000000))
+    console.print("{beginning}{try model.write(beginning, count: count, warmth: 0.8, generator: change generator)}")
+end
+
+function main()
+    uses clock, console, environment, random
+    uses files under "shakespeare/"
+    uses network to "raw.githubusercontent.com"
+    const words = environment.arguments()
+    if words.length() == 2 and words[0] == "learn"
+        const count = words[1].to_integer() else 0
+        if count > 0
+            learn(count) else console.print(error.message)
+            return
+        end
+    else if words.length() == 3 and words[0] == "write"
+        const count = words[2].to_integer() else 0
+        if count > 0
+            write(words[1], count: count) else console.print(error.message)
+            return
+        end
+    end
+    console.print("Say what to do, such as: shakespeare learn 3000, or: shakespeare write \"ROMEO:\" 800")
+end

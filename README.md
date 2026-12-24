@@ -101,7 +101,7 @@ primer build examples/calculator/calculator.primer -o /tmp/calculator  # compile
 
 `examples/` has a program for most of the language and the standard library, from ownership and
 generics to a web server, TLS, a store that survives a crash and
-[a neural network that learns to read handwritten digits](examples/tensors/README.md).
+[neural networks that learn to read handwritten digits and to write like Shakespeare](examples/tensors/README.md).
 
 `benchmarks/` has seven programs written the same way in Primer, Rust, Go and Python, with how long
 each takes: see [the benchmarks](benchmarks/README.md).
