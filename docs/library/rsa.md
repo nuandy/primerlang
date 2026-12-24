@@ -30,6 +30,8 @@ record PublicKey
 end
 ```
 
+An RSA public key: its two numbers, the highest byte first.
+
 ## Functions
 
 ### `verify_pkcs1`

@@ -35,6 +35,8 @@ record HttpError
 end
 ```
 
+What the functions of this module fail with: `message` says why.
+
 ### record `Request`
 
 ```
@@ -45,6 +47,8 @@ record Request
     body: Bytes
 end
 ```
+
+What a client asks a server for.
 
 #### `wants_keep_alive`
 
@@ -123,6 +127,8 @@ record Response
     body: Bytes
 end
 ```
+
+What a server answers.
 
 #### `with_header`
 
@@ -238,6 +244,8 @@ record Route
 end
 ```
 
+One line of a `Router`: the function that answers `method` for the paths that fit `pattern`.
+
 ### record `Router`
 
 ```
@@ -246,6 +254,9 @@ record Router
     not_found: function(Request) returns Response
 end
 ```
+
+Finds the function that answers a request by its method and path. `router()` makes one, `handle_get` and the
+like add to it, and `dispatch` answers a request.
 
 #### `add`
 
@@ -261,11 +272,15 @@ Registers a handler for a given HTTP method and path pattern (supporting `:param
 function handle_get(change self: Router, pattern: Text, handler: function(Request, Map<Text, Text>) returns Response fails HttpError)
 ```
 
+Has `handler` answer the GET requests whose path fits `pattern`, as `add` with "GET" does.
+
 #### `handle_post`
 
 ```
 function handle_post(change self: Router, pattern: Text, handler: function(Request, Map<Text, Text>) returns Response fails HttpError)
 ```
+
+The same for POST.
 
 #### `handle_put`
 
@@ -273,11 +288,15 @@ function handle_post(change self: Router, pattern: Text, handler: function(Reque
 function handle_put(change self: Router, pattern: Text, handler: function(Request, Map<Text, Text>) returns Response fails HttpError)
 ```
 
+The same for PUT.
+
 #### `handle_delete`
 
 ```
 function handle_delete(change self: Router, pattern: Text, handler: function(Request, Map<Text, Text>) returns Response fails HttpError)
 ```
+
+The same for DELETE.
 
 #### `dispatch`
 

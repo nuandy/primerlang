@@ -8,9 +8,7 @@ import primer.console
 import primer.environment
 import primer.json
 import primer.rng
-import layers
-import learners
-import tensors
+import primer.undercoat
 
 record Run implements Json
     sizes: List<Integer>
@@ -24,7 +22,7 @@ record Run implements Json
     scores: List<Float>        // of the last questions, by the network as it became
 end
 
-function numbers_of(network: layers.Network) returns List<List<Float>>
+function numbers_of(network: undercoat.Network) returns List<List<Float>>
     var all = network.weights.map(function(one) one.numbers.copy())
     for one in network.biases
         all.add(one.numbers.copy())
@@ -32,27 +30,27 @@ function numbers_of(network: layers.Network) returns List<List<Float>>
     return all
 end
 
-function learner_named(way: Text) returns learners.Learner
+function learner_named(way: Text) returns undercoat.Learner
     if way == "momentum"
-        return learners.momentum(0.9)
+        return undercoat.momentum(0.9)
     else if way == "Adagrad"
-        return learners.adagrad()
+        return undercoat.adagrad()
     else if way == "RMSprop"
-        return learners.rmsprop()
+        return undercoat.rmsprop()
     else if way == "Adam"
-        return learners.adam()
+        return undercoat.adam()
     else if way == "AdamW"
-        return learners.adamw(0.01)
+        return undercoat.adamw(0.01)
     end
-    return learners.steps()
+    return undercoat.plain_steps()
 end
 
-function run(change generator: rng.Rng) returns Run fails tensors.ShapeError
+function run(change generator: rng.Rng) returns Run fails undercoat.ShapeError
     var sizes = [generator.integer(1, to: 20)]
     for layer in range(1, to: generator.integer(1, to: 3))
         sizes.add(generator.integer(2, to: 20))
     end
-    var network = layers.network(sizes, generator: change generator)
+    var network = undercoat.network(sizes, generator: change generator)
     const before = numbers_of(network)
     const way = ["SGD", "momentum", "Adagrad", "RMSprop", "Adam", "AdamW"][generator.integer(0, to: 5)]
     var learner = learner_named(way)
@@ -63,10 +61,10 @@ function run(change generator: rng.Rng) returns Run fails tensors.ShapeError
     var questions: List<List<Float>> = []
     var labels: List<List<Integer>> = []
     var wrong: List<Float> = []
-    var last = tensors.zeros([1, sizes[0]])
+    var last = undercoat.zeros([1, sizes[0]])
     for step in range(1, to: 5)
         const rows = generator.integer(1, to: 50)  // shares that are full, and one that is not
-        const asked = tensors.random([rows, sizes[0]], spread: 1.0, generator: change generator)
+        const asked = undercoat.random([rows, sizes[0]], spread: 1.0, generator: change generator)
         var said: List<Integer> = []
         for row in range(1, to: rows)
             said.add(generator.integer(0, to: sizes[sizes.length() - 1] - 1))
@@ -80,7 +78,7 @@ function run(change generator: rng.Rng) returns Run fails tensors.ShapeError
     return Run(sizes: move sizes, way: way.copy(), rate: rate, before: move before, questions: move questions, labels: move labels, wrong: move wrong, after: numbers_of(network), scores: scores.numbers.copy())
 end
 
-function main() fails tensors.ShapeError
+function main() fails undercoat.ShapeError
     uses console, environment
     const words = environment.arguments()  // how many networks, and a number that they are drawn from
     const count = words[0].to_integer() else 0

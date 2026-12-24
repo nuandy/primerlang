@@ -18,11 +18,11 @@ public record Signature
 end
 
 public function effects() returns List<Text>
-    return ["clock", "console", "environment", "files", "foreign", "hardware", "hypervisor", "log", "network", "process", "random"]
+    return ["accelerator", "clock", "console", "environment", "files", "foreign", "hardware", "hypervisor", "log", "network", "process", "random"]
 end
 
 public function module_names() returns List<Text>
-    return ["clock", "console", "environment", "files", "hardware", "hypervisor", "log", "network", "process", "random"]
+    return ["accelerator", "clock", "console", "environment", "files", "hardware", "hypervisor", "log", "network", "process", "random"]
 end
 
 // The levels of `primer.log`, the lowest first. Each is a function of the module.
@@ -53,7 +53,7 @@ end
 // The standard modules that are written in Primer. Each is a file in the `library` folder, and is found
 // there when it is imported. This list is for messages.
 public function written_in_primer() returns List<Text>
-    return ["aead", "argon2", "collections", "crypto", "csv", "curve25519", "der", "ecdsa", "encoding", "gzip", "http", "https", "io", "json", "math", "mldsa", "mlkem", "modular", "options", "paths", "pattern", "postgres", "rng", "rsa", "secrets", "semver", "store", "tar", "time", "tls", "toml", "url", "x509"]
+    return ["aead", "argon2", "collections", "crypto", "csv", "curve25519", "der", "ecdsa", "encoding", "gzip", "http", "https", "io", "json", "math", "mldsa", "mlkem", "modular", "options", "paths", "pattern", "postgres", "rng", "rsa", "secrets", "semver", "store", "tar", "time", "tls", "toml", "undercoat", "undercoat_gpu", "url", "x509"]
 end
 
 // The fields of the records that the language defines, or an empty list for any other name.
@@ -74,7 +74,7 @@ end
 
 // The records that the language defines, in the order the checker comes to know them.
 public function builtin_records() returns List<Text>
-    return ["FileError", "ConversionError", "NetError", "ProcessError", "ProcessResult", "Datagram", "HypervisorError", "VmExit", "Stopped", "Failure"]
+    return ["FileError", "ConversionError", "NetError", "ProcessError", "ProcessResult", "Datagram", "HypervisorError", "VmExit", "AcceleratorError", "Stopped", "Failure"]
 end
 
 public function is_builtin_record(name: Text) returns Boolean
@@ -125,6 +125,8 @@ public function module_functions(module_name: Text) returns List<Text>
         return ["debug", "error", "info", "warning"]
     else if module_name == "hypervisor"
         return ["create"]
+    else if module_name == "accelerator"
+        return ["answer", "build", "finish", "free", "name", "read", "read_floats", "run", "run_groups", "table", "write", "write_floats"]
     else if module_name == "hardware"
         return ["at", "barrier", "boot_info", "clean_data_cache", "code_end", "copy_from_user", "copy_to_user", "disable_interrupts", "enable_interrupts", "enter_user", "flush_data_cache", "forget_all_translations", "forget_asid", "forget_translation", "forget_translation_asid", "forget_translations", "hvc", "image_end", "image_start", "instruction_barrier", "invalidate_data_cache", "invalidate_instruction_cache", "invalidate_instruction_cache_at", "memory_barrier", "read_byte", "read_system", "read_word", "read_word32", "secondary_entry", "send_event", "smc", "svc", "svc6", "wait", "wait_event", "write_byte", "write_system", "write_word", "write_word32", "zero_cache_line"]
     else if module_name == "memory"
@@ -424,6 +426,50 @@ public function module_function(module_name: Text, name: Text) returns Signature
         return plain([takes("name", type: types.Type.text)], result: types.Type.optional(inner: types.Type.text))
     else if full == "hypervisor.create"
         return failing([takes("memory_mb", type: types.Type.integer)], result: types.vm_type(), problem: "HypervisorError")
+    else if module_name == "accelerator"
+        return accelerator_function(name)
+    end
+    return nothing
+end
+
+// `primer.accelerator`: the tables of a GPU, known by their numbers, what it is asked to do with them, and what a
+// Neural Engine answers.
+function accelerator_function(name: Text) returns Signature?
+    const whole = types.Type.integer
+    const problem = "AcceleratorError"
+    const floats = types.Type.list(item: types.Type.float)
+    const at = takes("at", type: whole.copy())
+    const what = [takes("program", type: types.Type.text), takes("tables", type: types.Type.list(item: whole.copy())), takes("whole", type: types.Type.list(item: whole.copy())), takes("numbers", type: floats.copy())]
+    if name == "name"
+        return failing([], result: types.Type.text, problem: problem)
+    else if name == "build"
+        return failing([takes("source", type: types.Type.text)], result: types.Type.no_value, problem: problem)
+    else if name == "table"
+        return failing([takes("size", type: whole.copy())], result: whole.copy(), problem: problem)
+    else if name == "free"
+        return plain([takes("table", type: whole.copy())], result: types.Type.no_value)
+    else if name == "write"
+        return failing([takes("table", type: whole.copy()), at.copy(), takes("data", type: types.Type.bytes)], result: types.Type.no_value, problem: problem)
+    else if name == "write_floats"
+        return failing([takes("table", type: whole.copy()), at.copy(), takes("numbers", type: floats.copy())], result: types.Type.no_value, problem: problem)
+    else if name == "read"
+        return failing([takes("table", type: whole.copy()), at.copy(), takes("length", type: whole.copy())], result: types.Type.bytes, problem: problem)
+    else if name == "read_floats"
+        return failing([takes("table", type: whole.copy()), at.copy(), takes("count", type: whole.copy())], result: floats.copy(), problem: problem)
+    else if name == "run"
+        var given = what.copy()
+        given.add(takes("count", type: whole.copy()))
+        return failing(move given, result: types.Type.no_value, problem: problem)
+    else if name == "run_groups"
+        var given = what.copy()
+        given.add(takes("across", type: whole.copy()))
+        given.add(takes("down", type: whole.copy()))
+        given.add(takes("threads", type: whole.copy()))
+        return failing(move given, result: types.Type.no_value, problem: problem)
+    else if name == "finish"
+        return failing([], result: types.Type.no_value, problem: problem)
+    else if name == "answer"
+        return failing([takes("model", type: types.Type.bytes), takes("input", type: types.Type.text), takes("questions", type: types.Type.bytes), takes("rows", type: whole.copy()), takes("columns", type: whole.copy()), takes("output", type: types.Type.text), takes("choices", type: whole.copy())], result: floats.copy(), problem: problem)
     end
     return nothing
 end
@@ -495,6 +541,8 @@ function float_method(name: Text) returns Signature?
         return plain([], result: types.Type.text)
     else if name == "round"
         return plain([takes("places", type: types.Type.integer)], result: types.Type.float)
+    else if name == "to_bits"
+        return plain([], result: types.Type.sized(name: "UInt64"))
     else if name == "floor" or name == "ceiling" or name == "absolute" or name == "square_root"
         return plain([], result: types.Type.float)
     else if ["exp", "log", "log2", "log10", "sin", "cos", "tan", "asin", "acos", "atan"].contains(name)
@@ -896,7 +944,7 @@ public function method_names(receiver: types.Type) returns List<Text>
         "add_to", "characters", "clear", "close", "close_input", "close_write", "contains", "difference", "divided_by", "ends_with", "filter", "find", "first", "floor", "flush", "get", "get_or_set", "get_reg", "has", "index_of", "insert", "intersection",
         "is_digit", "is_empty", "is_letter", "is_subset_of", "is_whitespace", "join", "keys", "kill", "last", "last_index_of", "length", "lines", "map", "maximum", "minimum", "mmio_reply", "pop", "port", "position", "read", "read_errors", "read_memory", "read_output",
         "receive", "receive_from", "remove", "remove_at", "repeat", "replace", "reverse", "reverse_in_place", "round", "round_with", "run", "seek", "send", "send_to", "set", "set_irq", "set_reg", "shifted_left", "shifted_right", "size", "slice", "sort", "sort_by", "sort_in_place",
-        "split", "square_root", "starts_with", "sum", "take", "take_at", "to_byte", "to_bytes", "to_decimal", "to_float", "to_int128", "to_int16", "to_int32", "to_int8",
+        "split", "square_root", "starts_with", "sum", "take", "take_at", "to_bits", "to_byte", "to_bytes", "to_decimal", "to_float", "to_int128", "to_int16", "to_int32", "to_int8",
         "to_integer", "to_list", "to_lower", "to_queue", "to_set", "to_text", "to_uint128", "to_uint16", "to_uint32", "to_uint64", "to_upper", "trim", "trim_end", "trim_prefix", "trim_start", "trim_suffix", "union", "unmask_vtimer", "values", "wait", "wrapping_add", "wrapping_multiply",
         "wrapping_shifted_left", "wrapping_subtract", "wrapping_to_byte", "wrapping_to_uint16", "wrapping_to_uint32", "wrapping_to_uint64", "write", "write_input", "write_memory", "write_text"]
     var names: List<Text> = []

@@ -48,17 +48,23 @@ Reads bytes from an in-memory `Bytes` buffer a chunk at a time.
 function remaining(self: ByteReader) returns Integer
 ```
 
+How many bytes are still to be read.
+
 #### `is_at_end`
 
 ```
 function is_at_end(self: ByteReader) returns Boolean
 ```
 
+Whether all of them have been read.
+
 #### `read`
 
 ```
 function read(change self: ByteReader, count: Integer) returns Bytes? fails Failure
 ```
+
+The next bytes, at most `count` of them, or `nothing` once all have been read. Fails if `count` is not above 0.
 
 ### record `ByteWriter`
 
@@ -76,11 +82,15 @@ Writes bytes into an in-memory `Bytes` buffer.
 function write(change self: ByteWriter, data: Bytes) fails Failure
 ```
 
+Adds the bytes to what is held.
+
 #### `write_text`
 
 ```
 function write_text(change self: ByteWriter, text: Text)
 ```
+
+Adds the bytes of a text to what is held.
 
 #### `to_bytes`
 
@@ -88,11 +98,15 @@ function write_text(change self: ByteWriter, text: Text)
 function to_bytes(self: ByteWriter) returns Bytes
 ```
 
+A copy of what is held.
+
 #### `to_text`
 
 ```
 function to_text(self: ByteWriter) returns Text fails ConversionError
 ```
+
+What is held as a text. Fails if it is not UTF-8.
 
 #### `length`
 
@@ -100,11 +114,15 @@ function to_text(self: ByteWriter) returns Text fails ConversionError
 function length(self: ByteWriter) returns Integer
 ```
 
+How many bytes are held.
+
 #### `clear`
 
 ```
 function clear(change self: ByteWriter)
 ```
+
+Forgets what is held.
 
 ### record `BufferedWriter`
 
@@ -123,11 +141,15 @@ Buffers small writes in memory and flushes in larger chunks to reduce syscalls.
 function write_to_file(change self: BufferedWriter, data: Bytes, to: files.File) fails FileError
 ```
 
+Writes bytes to a file by way of the buffer. They are all in the file only after `flush_file`.
+
 #### `write_text_to_file`
 
 ```
 function write_text_to_file(change self: BufferedWriter, text: Text, to: files.File) fails FileError
 ```
+
+The same for a text.
 
 #### `flush_file`
 
@@ -135,17 +157,23 @@ function write_text_to_file(change self: BufferedWriter, text: Text, to: files.F
 function flush_file(change self: BufferedWriter, to: files.File) fails FileError
 ```
 
+Writes to the file what is still in the buffer.
+
 #### `write_to_connection`
 
 ```
 function write_to_connection(change self: BufferedWriter, data: Bytes, to: network.Connection) fails NetError
 ```
 
+Writes bytes to a connection by way of the buffer. They are all sent only after `flush_connection`.
+
 #### `flush_connection`
 
 ```
 function flush_connection(change self: BufferedWriter, to: network.Connection) fails NetError
 ```
+
+Sends what is still in the buffer.
 
 ### record `LineReader`
 
@@ -185,17 +213,23 @@ Reads the next line from any `Reader`, or `nothing` at EOF.
 function byte_reader(move data: Bytes) returns ByteReader
 ```
 
+A `ByteReader` of these bytes, from the first on.
+
 ### `text_reader`
 
 ```
 function text_reader(text: Text) returns ByteReader
 ```
 
+A `ByteReader` of the bytes of a text.
+
 ### `byte_writer`
 
 ```
 function byte_writer() returns ByteWriter
 ```
+
+A `ByteWriter` that holds nothing yet.
 
 ### `copy_chunked`
 
@@ -292,17 +326,23 @@ Streams a `network.Connection` directly into an open `files.File` until the peer
 function buffered_writer(capacity: Integer) returns BufferedWriter
 ```
 
+A `BufferedWriter` that keeps up to `capacity` bytes before it writes them, or 8192 if `capacity` is not above 0.
+
 ### `line_reader`
 
 ```
 function line_reader() returns LineReader
 ```
 
+A `LineReader` that has read nothing yet. It reads 8192 bytes at a time.
+
 ### `line_reader_chunked`
 
 ```
 function line_reader_chunked(chunk_size: Integer) returns LineReader
 ```
+
+The same, reading `chunk_size` bytes at a time, or 8192 if that is not above 0.
 
 ### `read_lines`
 

@@ -2545,10 +2545,17 @@ function reserve()
 end
 
 // Each thread has free blocks of its own, a list for each power of 2, after its task's record and its 192
-// bytes (`own_heads`): it takes one, and gives one back, with no lock. A block another thread made goes
-// to the list of the thread that gives it back, which is as good. Only when its list is empty does a
-// thread take the lock, for blocks given back to all, or new ones from the stretch, several at once if
-// they are small. A thread that ends gives its lists to all (`give_all_back`).
+// bytes (`own_heads`): it takes one, and gives one back, with no lock. A block another thread made goes to the
+// list of the thread that gives it back. A free block has the next one of its list (at 8).
+//
+// Now and then the whole list goes to all, and a new one begins (`free_marked`): or else what tasks make and hand
+// to the one that started them would pile up there, while each new task took new memory. A list has some 256 KB
+// by then, or one block if that is larger. It is not counted, which would take time for every block: a few blocks
+// are marked when they are made (`mark_of`), and one of those ends the list. Its power has 64 added to it.
+//
+// The lists given to all are linked by the first block of each (at 24), from the words of the program's own place.
+// Only when its own list is empty does a thread take the lock, for a list given to all, or new blocks from the
+// stretch, several at once if they are small. A thread that ends gives its lists to all (`give_all_back`).
 public function allocate(size: Integer) returns Integer
     uses hardware
     // The least power of 2 that holds it and its 8 bytes. The smallest by comparisons, which the processor
@@ -2566,7 +2573,7 @@ public function allocate(size: Integer) returns Integer
     const block = memory.read_integer(head, at: 0)
     if block != 0  // first, so that nothing it has lives through the call below
         memory.write_integer(head, at: 0, value: memory.read_integer(memory.as_address(block), at: 8))
-        memory.write_integer(memory.as_address(block), at: 0, value: power)
+        memory.write_integer(memory.as_address(block), at: 0, value: 0 - memory.read_integer(memory.as_address(block), at: 0))
         return block + 8
     end
     return allocate_shared(power)
@@ -2576,6 +2583,16 @@ end
 function own_heads() returns memory.Address
     uses hardware
     return memory.offset(memory.as_address(current_task()), by: 224)
+end
+
+// What is written at the start of a block of power p: p, and 64 more if the block ends a list. That is one in as
+// many as make 256 KB, by the bits of its address, mixed so that no order in which blocks are made leaves them
+// all out.
+function mark_of(block: Integer, power: Integer) returns Integer
+    if block.bit_xor(block.shifted_right(18)).bit_and(262143).shifted_right(power) == 0
+        return power + 64
+    end
+    return power
 end
 
 function allocate_shared(power: Integer) returns Integer
@@ -2588,7 +2605,8 @@ function allocate_shared(power: Integer) returns Integer
     const shared = 24 + 8 * power
     var block = state_word(shared)
     if block != 0
-        set_state_word(shared, value: memory.read_integer(memory.as_address(block), at: 8))
+        set_state_word(shared, value: memory.read_integer(memory.as_address(block), at: 24))
+        memory.write_integer(head, at: 0, value: memory.read_integer(memory.as_address(block), at: 8))  // the rest of the list is this thread's now
     else
         const size = 1.shifted_left(power)
         var count = 1
@@ -2606,14 +2624,14 @@ function allocate_shared(power: Integer) returns Integer
         var n = count - 1
         while n >= 1
             const other = memory.as_address(block + n * size)
-            memory.write_integer(other, at: 0, value: 0 - power)
+            memory.write_integer(other, at: 0, value: 0 - mark_of(block + n * size, power: power))
             memory.write_integer(other, at: 8, value: memory.read_integer(head, at: 0))
             memory.write_integer(head, at: 0, value: memory.as_integer(other))
             n = n - 1
         end
     end
     unlock(1032)
-    memory.write_integer(memory.as_address(block), at: 0, value: power)
+    memory.write_integer(memory.as_address(block), at: 0, value: mark_of(block, power: power))
     return block + 8
 end
 
@@ -2630,20 +2648,23 @@ public function grow(address: Integer, size: Integer) returns Integer
         return 0
     end
     const block = address - 8
-    const power = memory.read_integer(memory.as_address(block), at: 0)
+    const power = memory.read_integer(memory.as_address(block), at: 0).bit_and(63)
     if power < 5 or power > 40
         return 0
     end
     if want <= power
         return 1
     end
+    if memory.read_integer(memory.offset_words(own_heads(), count: want), at: 0) != 0  // a free block of that size is waiting: were it left, a loop that makes a list and drops it would take new memory each time
+        return 0
+    end
     const old_size = 1.shifted_left(power)
     const new_size = 1.shifted_left(want)
     lock(1032)
     var grew = 0
-    if block + old_size == state_word(8) and block + new_size <= state_word(16)
+    if state_word(24 + 8 * want) == 0 and block + old_size == state_word(8) and block + new_size <= state_word(16)
         set_state_word(8, value: block + new_size)
-        memory.write_integer(memory.as_address(block), at: 0, value: want)
+        memory.write_integer(memory.as_address(block), at: 0, value: mark_of(block, power: want))
         grew = 1
     end
     unlock(1032)
@@ -2658,7 +2679,8 @@ public function free(address: Integer)
     const block = memory.as_address(address - 8)
     const power = memory.read_integer(block, at: 0)
     if power < 5 or power > 40
-        stop_traced("Memory was given back when it was not in use: a mistake of the compiler.")
+        free_marked(block, marked: power)
+        return
     end
     const task = memory.as_address(current_task())
     if memory.read_integer(task, at: 552) > 0  // inside a secret: zeros first
@@ -2668,6 +2690,34 @@ public function free(address: Integer)
     const head = memory.offset_words(memory.offset(task, by: 224), count: power)  // `own_heads()`
     memory.write_integer(block, at: 0, value: 0 - power)
     memory.write_integer(block, at: 8, value: memory.read_integer(head, at: 0))
+    memory.write_integer(head, at: 0, value: memory.as_integer(block))
+end
+
+// The end of `free` for a block that ends the thread's list: that goes to all, and the block begins a new one.
+function free_marked(block: memory.Address, marked: Integer)
+    uses hardware
+    const power = marked - 64
+    if power < 5 or power > 40
+        stop_traced("Memory was given back when it was not in use: a mistake of the compiler.")
+    end
+    if memory.read_integer(memory.as_address(current_task() + 552), at: 0) > 0  // inside a secret: zeros first
+        var at = 8
+        const size = 1.shifted_left(power)
+        while at < size
+            memory.write_integer(block, at: at, value: 0)
+            at = at + 8
+        end
+    end
+    const head = memory.offset_words(own_heads(), count: power)
+    const first = memory.read_integer(head, at: 0)
+    if first != 0
+        lock(1032)
+        memory.write_integer(memory.as_address(first), at: 24, value: state_word(24 + 8 * power))
+        set_state_word(24 + 8 * power, value: first)
+        unlock(1032)
+    end
+    memory.write_integer(block, at: 0, value: 0 - marked)
+    memory.write_integer(block, at: 8, value: 0)
     memory.write_integer(head, at: 0, value: memory.as_integer(block))
 end
 
@@ -2695,12 +2745,8 @@ function give_all_back(task: Integer)
         const head = memory.as_address(task + 224 + 8 * power)
         const first = memory.read_integer(head, at: 0)
         if first != 0
-            var last = first
-            while memory.read_integer(memory.as_address(last), at: 8) != 0
-                last = memory.read_integer(memory.as_address(last), at: 8)
-            end
             const shared = 24 + 8 * power
-            memory.write_integer(memory.as_address(last), at: 8, value: state_word(shared))
+            memory.write_integer(memory.as_address(first), at: 24, value: state_word(shared))
             set_state_word(shared, value: first)
             memory.write_integer(head, at: 0, value: 0)
         end
@@ -8820,4 +8866,784 @@ public function vm_run(vm: Integer, line: Integer) returns VmExit fails Hypervis
         return VmExit(kind: 6, address: ipa, size: ec, reg: 0, value: syndrome, pc: pc)
     end
     return VmExit(kind: 6, address: 0, size: reason, reg: 0, value: 0, pc: pc)
+end
+
+// ----- the GPU and the Neural Engine (`primer.accelerator`, via Apple's Metal and Core ML) -----
+//
+// Apple's libraries are loaded when they are first asked for, and called as Objective-C calls them: each call is
+// `objc_msgSend` with an object, the name of what it is to do, and up to three things more. A program never has
+// an address of theirs. It knows a table by a number, its place in the list below, and every place in a table
+// that it names is looked at before it is used.
+//
+// What is kept is one stretch of memory, asked for the first time, whose address is at 1808 of the program's own
+// place, with a lock at 1800, as any task may call these:
+//
+//        0  objc_msgSend, objc_getClass, sel_registerName, and the functions that make and end a pool of what
+//           Objective-C is to give back, keep an object and let go of it, 8 bytes each
+//       56  the device, its queue, and the library of the programs of the last `build`
+//       80  the commands being written, what writes them, how many were sent and not yet waited for, and how
+//           many steps the commands have
+//      112  how many programs are ready
+//      128  the names of what is done for every step (`set_selectors`)
+//      168  room for two sizes and an error
+//      256  the commands sent, the oldest first (32)
+//      512  the programs that are ready (64): 48 bytes for the name, then the program
+//     4096  room for the numbers that a program is given (64)
+//     8192  the tables (4096): the buffer, where its bytes are, how many, and how many tables were here before
+//
+// The number of a table is its place, from 1, and 4096 for each table that was there before it, so that the
+// number of one that was given back is never that of another.
+
+function accel() returns Integer
+    return state_word(1808)
+end
+
+function accel_word(at: Integer) returns Integer
+    return memory.read_integer(memory.as_address(accel()), at: at)
+end
+
+function set_accel_word(at: Integer, value: Integer)
+    memory.write_integer(memory.as_address(accel()), at: at, value: value)
+end
+
+// A function at an address, called as C's.
+function call_address(target: Integer, first: Integer, second: Integer, third: Integer, fourth: Integer, fifth: Integer) returns Integer
+    return memory.system_call(1000099, first: target, second: first, third: second, fourth: third, fifth: fourth, sixth: fifth)
+end
+
+function selector(name: Text) returns Integer
+    return call_address(accel_word(16), first: path_bytes(name), second: 0, third: 0, fourth: 0, fifth: 0)
+end
+
+function class_named(name: Text) returns Integer
+    return call_address(accel_word(8), first: path_bytes(name), second: 0, third: 0, fourth: 0, fifth: 0)
+end
+
+// Has an object do something, with up to three things that it is given, and gives what comes back.
+function tell(object: Integer, name: Text, first: Integer, second: Integer, third: Integer) returns Integer
+    return call_address(accel_word(0), first: object, second: selector(name), third: first, fourth: second, fifth: third)
+end
+
+function ask(object: Integer, name: Text) returns Integer
+    return tell(object, name: name, first: 0, second: 0, third: 0)
+end
+
+// The same with the name found before, at a place of what is kept: for what is done in every step.
+function tell_quickly(object: Integer, name_at: Integer, first: Integer, second: Integer, third: Integer) returns Integer
+    return call_address(accel_word(0), first: object, second: accel_word(name_at), third: first, fourth: second, fifth: third)
+end
+
+function let_go(object: Integer)
+    if object != 0
+        const gone = call_address(accel_word(48), first: object, second: 0, third: 0, fourth: 0, fifth: 0)
+    end
+end
+
+function kept_object(object: Integer) returns Integer
+    if object == 0
+        return 0
+    end
+    return call_address(accel_word(40), first: object, second: 0, third: 0, fourth: 0, fifth: 0)
+end
+
+function pool_begun() returns Integer
+    return call_address(accel_word(24), first: 0, second: 0, third: 0, fourth: 0, fifth: 0)
+end
+
+function pool_ended(pool: Integer)
+    const gone = call_address(accel_word(32), first: pool, second: 0, third: 0, fourth: 0, fifth: 0)
+end
+
+function objective_text(text: Text) returns Integer
+    const made = tell(class_named("NSString"), name: "alloc", first: 0, second: 0, third: 0)
+    const text_bytes = tell(made, name: "initWithBytes:length:encoding:", first: text_data(text), second: text_size(text), third: 4)  // UTF-8
+    return ask(text_bytes, name: "autorelease")
+end
+
+function text_of_objective(object: Integer) returns Text
+    uses hardware
+    if object == 0
+        return "no reason was given"
+    end
+    const at = ask(object, name: "UTF8String")
+    if at == 0
+        return "no reason was given"
+    end
+    return memory.owned_text(from_outside(at, length: zero_ended(at)))
+end
+
+function reason_of(error_at: Integer, doing: Text) returns Text
+    uses hardware
+    const what = memory.read_integer(memory.as_address(error_at), at: 0)
+    if what == 0
+        return "{doing}: no reason was given"
+    end
+    return "{doing}: {text_of_objective(ask(what, name: "localizedDescription"))}"
+end
+
+function is_yes(answer: Integer) returns Boolean  // a BOOL is the low byte of what comes back
+    return answer.bit_and(255) != 0
+end
+
+function library_at(path: Text) returns Integer
+    return memory.system_call(1000009, first: path_bytes(path), second: 1, third: 0, fourth: 0, fifth: 0, sixth: 0)  // dlopen
+end
+
+// The functions below that give a Text say what went wrong, or nothing with an empty one. They are called with
+// the lock held, and what fails does so once it is given back.
+function accel_ready() returns Text
+    if accel() == 0
+        const objective = library_at("/usr/lib/libobjc.A.dylib")
+        const metal = library_at("/System/Library/Frameworks/Metal.framework/Metal")
+        if objective == 0 or metal == 0
+            return "This system has no Metal"
+        end
+        if hv_sym(objective, name: "objc_msgSend_stret") != 0  // only x86-64 has it, where C is given a size in another way
+            return "There is no accelerator here that Primer knows: it takes a Mac with Apple's processors, and a program built for them"
+        end
+        const system_device = hv_sym(metal, name: "MTLCreateSystemDefaultDevice")
+        var found: List<Integer> = []
+        for name in ["objc_msgSend", "objc_getClass", "sel_registerName", "objc_autoreleasePoolPush", "objc_autoreleasePoolPop", "objc_retain", "objc_release"]
+            found.add(hv_sym(objective, name: name))
+        end
+        if system_device == 0 or found.contains(0)
+            return "Metal is not as Primer knows it"
+        end
+        const made = memory.system_call(197, first: 0, second: 8192 + 4096 * 32, third: 3, fourth: 4098, fifth: -1, sixth: 0)  // mmap: zeros
+        if made < 0 and made > -4096
+            return "There is no memory for the accelerator"
+        end
+        for index, one in found
+            memory.write_integer(memory.as_address(made), at: index * 8, value: one)
+        end
+        const device = call_address(system_device, first: 0, second: 0, third: 0, fourth: 0, fifth: 0)
+        memory.write_integer(memory.as_address(made), at: 56, value: device)
+        set_state_word(1808, value: made)
+        set_selectors()
+    end
+    if accel_word(56) == 0
+        return "There is no GPU"
+    end
+    if not is_yes(tell(accel_word(56), name: "supportsFamily:", first: 5002, second: 0, third: 0))  // MTLGPUFamilyMetal4
+        return "The GPU or the system is too old: it takes Metal 4, which came with macOS 26"
+    end
+    if accel_word(64) == 0
+        set_accel_word(64, value: ask(accel_word(56), name: "newCommandQueue"))
+    end
+    return ""
+end
+
+function set_selectors()
+    set_accel_word(128, value: selector("setComputePipelineState:"))
+    set_accel_word(136, value: selector("setBuffer:offset:atIndex:"))
+    set_accel_word(144, value: selector("setBytes:length:atIndex:"))
+    set_accel_word(152, value: selector("dispatchThreads:threadsPerThreadgroup:"))
+    set_accel_word(160, value: selector("dispatchThreadgroups:threadsPerThreadgroup:"))
+end
+
+// ----- what the GPU has been sent -----
+
+// Waits for the oldest commands that were sent.
+function accel_wait_first() returns Text
+    uses hardware
+    const oldest = accel_word(256)
+    const waited = ask(oldest, name: "waitUntilCompleted")
+    var wrong = ""
+    if ask(oldest, name: "status") != 4  // MTLCommandBufferStatusCompleted
+        set_accel_word(216, value: ask(oldest, name: "error"))
+        wrong = reason_of(accel() + 216, doing: "The GPU stopped")
+    end
+    let_go(oldest)
+    const left = accel_word(96) - 1
+    set_accel_word(96, value: left)
+    for index in range(0, below: left)
+        set_accel_word(256 + index * 8, value: accel_word(264 + index * 8))
+    end
+    return wrong
+end
+
+function accel_send() returns Text
+    uses hardware
+    if accel_word(80) == 0
+        return ""
+    end
+    const closed_writer = ask(accel_word(88), name: "endEncoding")
+    const sent = ask(accel_word(80), name: "commit")
+    let_go(accel_word(88))
+    const count = accel_word(96)
+    set_accel_word(256 + count * 8, value: accel_word(80))
+    set_accel_word(96, value: count + 1)
+    set_accel_word(80, value: 0)
+    set_accel_word(88, value: 0)
+    set_accel_word(104, value: 0)
+    if count + 1 == 32
+        return accel_wait_first()
+    end
+    return ""
+end
+
+function accel_finish() returns Text
+    uses hardware
+    if accel() == 0 or (accel_word(80) == 0 and accel_word(96) == 0)
+        return ""
+    end
+    const pool = pool_begun()
+    var wrong = accel_send()
+    while accel_word(96) > 0
+        const one = accel_wait_first()
+        if wrong.is_empty()
+            wrong = one.copy()
+        end
+    end
+    pool_ended(pool)
+    return wrong
+end
+
+// ----- its programs -----
+
+function accel_build(source: Text) returns Text
+    uses hardware
+    const wrong = accel_ready()
+    if not wrong.is_empty()
+        return wrong
+    end
+    const pool = pool_begun()
+    const options = ask(class_named("MTLCompileOptions"), name: "new")
+    const told = tell(options, name: "setLanguageVersion:", first: 262144, second: 0, third: 0)  // Metal 4.0
+    set_accel_word(216, value: 0)
+    const made = tell(accel_word(56), name: "newLibraryWithSource:options:error:", first: objective_text(source), second: options, third: accel() + 216)
+    let_go(options)
+    var said = ""
+    if made == 0
+        said = reason_of(accel() + 216, doing: "The programs for the GPU could not be built")
+    else
+        for index in range(0, below: accel_word(112))
+            let_go(accel_word(512 + index * 56 + 48))
+        end
+        set_accel_word(112, value: 0)
+        let_go(accel_word(72))
+        set_accel_word(72, value: made)
+    end
+    pool_ended(pool)
+    return said
+end
+
+// Whether the name of 48 bytes at an address, zeros after it, is this one.
+function named_so(at: Integer, name: Text) returns Boolean
+    const size = text_size(name)
+    const data = memory.as_address(text_data(name))
+    var index = 0
+    while index < size
+        if memory.read_byte(memory.as_address(at), at: index) != memory.read_byte(data, at: index)
+            return false
+        end
+        index = index + 1
+    end
+    return memory.read_byte(memory.as_address(at), at: size).to_integer() == 0
+end
+
+// A program made ready, by its name; 0 if there is none, and then why is an error at 216.
+function accel_program(name: Text) returns Integer
+    const count = accel_word(112)
+    var index = 0
+    while index < count
+        if named_so(accel() + 512 + index * 56, name: name)
+            return accel_word(512 + index * 56 + 48)
+        end
+        index = index + 1
+    end
+    set_accel_word(216, value: 0)
+    if count == 64 or accel_word(72) == 0
+        return 0
+    end
+    const found = tell(accel_word(72), name: "newFunctionWithName:", first: objective_text(name), second: 0, third: 0)
+    if found == 0
+        return 0
+    end
+    const made = tell(accel_word(56), name: "newComputePipelineStateWithFunction:error:", first: found, second: accel() + 216, third: 0)
+    let_go(found)
+    if made != 0
+        const at = accel() + 512 + count * 56
+        for place in range(0, below: 6)
+            memory.write_integer(memory.as_address(at), at: place * 8, value: 0)
+        end
+        kernel.copy_bytes(memory.as_address(text_data(name)), into: memory.as_address(at), count: text_size(name))
+        memory.write_integer(memory.as_address(at), at: 48, value: made)
+        set_accel_word(112, value: count + 1)
+    end
+    return made
+end
+
+// ----- its tables -----
+
+// Where the three words about a table are, or 0 if there is no such table.
+function accel_entry(table: Integer) returns Integer
+    if accel() == 0 or table < 1
+        return 0
+    end
+    const at = accel() + 8192 + (table - 1) % 4096 * 32
+    if memory.read_integer(memory.as_address(at), at: 0) == 0 or memory.read_integer(memory.as_address(at), at: 24) != (table - 1).divided_by(4096)
+        return 0
+    end
+    return at
+end
+
+// What is wrong with a part of a table, if anything is; the work under way is waited for if nothing is.
+function accel_part(table: Integer, at: Integer, length: Integer) returns Text
+    uses hardware
+    const entry = accel_entry(table)
+    if entry == 0
+        return "There is no table {table}"
+    end
+    const size = memory.read_integer(memory.as_address(entry), at: 16)
+    if at < 0 or length < 0 or at > size or length > size - at
+        return "Table {table} has {size} bytes, and these are {length} from {at} on"
+    end
+    return accel_finish()
+end
+
+function accel_bytes_at(table: Integer) returns Integer
+    return memory.read_integer(memory.as_address(accel_entry(table)), at: 8)
+end
+
+// The bits of a Float as one of 32 bits, the nearest there is, and of two as near the even one. What is too large
+// is infinite there.
+function float_narrowed(number: Float) returns Integer
+    const bits = memory.float_bits(number)
+    var sign = 0
+    if bits < 0
+        sign = 2147483648
+    end
+    const power = bits.shifted_right(52).bit_and(2047) - 1023 + 127
+    var digits = bits.bit_and(4503599627370495)
+    if power >= 255
+        return sign + 2139095040
+    end
+    var drop = 29
+    var base = 0
+    if power > 0
+        base = power * 8388608
+    else  // smaller than the smallest with all its digits
+        if power < -24
+            return sign
+        end
+        digits = digits + 4503599627370496
+        drop = 30 - power
+    end
+    var kept = digits.shifted_right(drop)
+    const rest = digits - kept.shifted_left(drop)
+    const half = 1.shifted_left(drop - 1)
+    if rest > half or (rest == half and kept % 2 == 1)
+        kept = kept + 1
+    end
+    return sign + base + kept  // one more than all digits is the next power, as it should be
+end
+
+// And back, which loses nothing. The bits are not of an infinite number, or of none.
+function float_widened(bits: Integer) returns Float
+    var power = bits.shifted_right(23).bit_and(255)
+    var digits = bits.bit_and(8388607)
+    if power == 0 and digits != 0  // smaller than the smallest with all its digits: a Float has them all
+        power = 1
+        while digits < 8388608
+            digits = digits * 2
+            power = power - 1
+        end
+        digits = digits - 8388608
+    end
+    var number = memory.float_of_bits(0)
+    if power != 0 or digits != 0
+        number = memory.float_of_bits((power - 127 + 1023) * 4503599627370496 + digits * 536870912)
+    end
+    if bits >= 2147483648
+        return -number
+    end
+    return number
+end
+
+// The numbers of 32 bits at an address, up to the first that a Float cannot be: infinite, or no number.
+function floats_at(address: Integer, count: Integer) returns List<Float>
+    const from = memory.as_address(address)
+    var made: List<Float> = []
+    var place = 0
+    while place < count
+        const bits = memory.read_half(from, at: place * 4).to_integer() else 0
+        if bits.shifted_right(23).bit_and(255) == 255
+            return made
+        end
+        made.add(float_widened(bits))
+        place = place + 1
+    end
+    return made
+end
+
+function short_of(count: Integer, found: Integer) returns Text
+    if found == count
+        return ""
+    end
+    return "The number at place {found} has become too large, or is none, and a Float is always a number"
+end
+
+// ----- giving it work -----
+
+// One program with some tables. With `down` 0 it runs once for each number below `across`; otherwise in groups
+// of `threads`, so many across and so many down.
+function accel_run(program: Text, tables: List<Integer>, whole: List<Integer>, numbers: List<Float>, across: Integer, down: Integer, threads: Integer) returns Text
+    uses hardware
+    if across < 1 or down < 0 or threads < 1 or threads > 1024 or across > 4294967295 or down > 4294967295
+        return "The GPU cannot run `{program}` that many times"
+    end
+    if tables.length() > 16 or whole.length() > 64 or numbers.length() > 64
+        return "`{program}` is given more than 16 tables, or more than 64 numbers of a kind"
+    end
+    for one in whole
+        if one < -2147483648 or one > 2147483647
+            return "{one} is given to `{program}`, and does not fit in 32 bits"
+        end
+    end
+    if text_size(program) < 1 or text_size(program) > 47
+        return "The name of a program for the GPU has 1 to 47 bytes"
+    end
+    for one in tables
+        if accel_entry(one) == 0
+            return "There is no table {one}"
+        end
+    end
+    if accel() == 0 or accel_word(72) == 0
+        return "No programs for the GPU have been built"
+    end
+    const pool = pool_begun()
+    const ready = accel_program(program)
+    if ready == 0
+        var said = "There is no program `{program}` for the GPU"
+        if accel_word(216) != 0
+            said = reason_of(accel() + 216, doing: "The program `{program}` could not be made ready for the GPU")
+        end
+        pool_ended(pool)
+        return said
+    end
+    if accel_word(80) == 0
+        const commands = kept_object(ask(accel_word(64), name: "commandBuffer"))
+        set_accel_word(80, value: commands)
+        set_accel_word(88, value: kept_object(ask(commands, name: "computeCommandEncoder")))
+    end
+    const writer = accel_word(88)
+    const chosen = tell_quickly(writer, name_at: 128, first: ready, second: 0, third: 0)
+    var place = 0
+    for one in tables
+        const given = tell_quickly(writer, name_at: 136, first: memory.read_integer(memory.as_address(accel_entry(one)), at: 0), second: 0, third: place)
+        place = place + 1
+    end
+    const room = accel() + 4096
+    if whole.length() > 0
+        for index, one in whole
+            memory.write_half(memory.as_address(room), at: index * 4, value: one.bit_and(4294967295).to_uint64() else 0)
+        end
+        const given = tell_quickly(writer, name_at: 144, first: room, second: whole.length() * 4, third: place)  // copied at once
+        place = place + 1
+    end
+    if numbers.length() > 0
+        for index, one in numbers
+            memory.write_half(memory.as_address(room), at: index * 4, value: float_narrowed(one).to_uint64() else 0)
+        end
+        const given = tell_quickly(writer, name_at: 144, first: room, second: numbers.length() * 4, third: place)
+    end
+    set_accel_word(168, value: across)
+    set_accel_word(176, value: 1.maximum(down))
+    set_accel_word(184, value: 1)
+    set_accel_word(192, value: threads)
+    set_accel_word(200, value: 1)
+    set_accel_word(208, value: 1)
+    var how = 160
+    if down == 0
+        how = 152
+        set_accel_word(192, value: across.minimum(threads))
+    end
+    const asked = tell_quickly(writer, name_at: how, first: accel() + 168, second: accel() + 192, third: 0)  // a size of 24 bytes is given by where it is
+    set_accel_word(104, value: accel_word(104) + 1)
+    var wrong = ""
+    if accel_word(104) >= 200
+        wrong = accel_send()
+    end
+    pool_ended(pool)
+    return wrong
+end
+
+// ----- what a program calls -----
+
+function accel_begin(line: Integer, name: Text)
+    uses hardware
+    atomic_refuse(line, what: "`accelerator.{name}`")
+    checkpoint()  // where a task may be stopped
+    lock(1800)
+end
+
+// Gives the lock back, and fails if something was wrong.
+function accel_end(wrong: Text) fails AcceleratorError
+    uses hardware
+    unlock(1800)
+    if not wrong.is_empty()
+        fail AcceleratorError(message: "{wrong}.")
+    end
+end
+
+public function accelerator_name(line: Integer) returns Text fails AcceleratorError
+    uses hardware
+    accel_begin(line, name: "name")
+    const wrong = accel_ready()
+    var name = ""
+    if wrong.is_empty()
+        const pool = pool_begun()
+        name = text_of_objective(ask(accel_word(56), name: "name"))
+        pool_ended(pool)
+    end
+    try accel_end(wrong)
+    return name
+end
+
+public function accelerator_build(source: Text, line: Integer) fails AcceleratorError
+    uses hardware
+    accel_begin(line, name: "build")
+    try accel_end(accel_build(source))
+end
+
+public function accelerator_table(size: Integer, line: Integer) returns Integer fails AcceleratorError
+    uses hardware
+    accel_begin(line, name: "table")
+    var wrong = accel_ready()
+    var number = 0
+    if wrong.is_empty() and (size < 1 or size > 1099511627776)
+        wrong = "A table cannot have {size} bytes"
+    end
+    if wrong.is_empty()
+        var place = 0
+        while place < 4096 and accel_word(8192 + place * 32) != 0
+            place = place + 1
+        end
+        if place == 4096
+            wrong = "There are 4096 tables already, and there can be no more"
+        else
+            const made = tell(accel_word(56), name: "newBufferWithLength:options:", first: size, second: 0, third: 0)  // memory that the GPU and the processor share, all zeros
+            if made == 0
+                wrong = "There is no memory for a table of {size} bytes"
+            else
+                const at = 8192 + place * 32
+                set_accel_word(at + 8, value: ask(made, name: "contents"))
+                set_accel_word(at + 16, value: size)
+                set_accel_word(at, value: made)
+                number = accel_word(at + 24) * 4096 + place + 1
+            end
+        end
+    end
+    try accel_end(wrong)
+    return number
+end
+
+public function accelerator_free(table: Integer, line: Integer)
+    uses hardware
+    accel_begin(line, name: "free")
+    const entry = accel_entry(table)
+    if entry != 0
+        let_go(memory.read_integer(memory.as_address(entry), at: 0))  // work under way keeps what it needs
+        memory.write_integer(memory.as_address(entry), at: 0, value: 0)
+        memory.write_integer(memory.as_address(entry), at: 24, value: memory.read_integer(memory.as_address(entry), at: 24) + 1)
+    end
+    unlock(1800)
+end
+
+public function accelerator_write(table: Integer, at: Integer, data: Bytes, line: Integer) fails AcceleratorError
+    uses hardware
+    accel_begin(line, name: "write")
+    const wrong = accel_part(table, at: at, length: bytes_size(data))
+    if wrong.is_empty()
+        kernel.copy_bytes(memory.as_address(bytes_data(data)), into: memory.as_address(accel_bytes_at(table) + at), count: bytes_size(data))
+    end
+    try accel_end(wrong)
+end
+
+public function accelerator_write_floats(table: Integer, at: Integer, numbers: List<Float>, line: Integer) fails AcceleratorError
+    uses hardware
+    accel_begin(line, name: "write_floats")
+    const wrong = accel_part(table, at: at, length: numbers.length() * 4)
+    if wrong.is_empty()
+        const to = memory.as_address(accel_bytes_at(table) + at)
+        var place = 0
+        for one in numbers
+            memory.write_half(to, at: place, value: float_narrowed(one).to_uint64() else 0)
+            place = place + 4
+        end
+    end
+    try accel_end(wrong)
+end
+
+public function accelerator_read(table: Integer, at: Integer, length: Integer, line: Integer) returns Bytes fails AcceleratorError
+    uses hardware
+    accel_begin(line, name: "read")
+    const wrong = accel_part(table, at: at, length: length)
+    var made: Bytes = []
+    if wrong.is_empty()
+        made = memory.owned_bytes(kernel.bytes_of(memory.as_address(accel_bytes_at(table) + at), length: length))
+    end
+    try accel_end(wrong)
+    return made
+end
+
+public function accelerator_read_floats(table: Integer, at: Integer, count: Integer, line: Integer) returns List<Float> fails AcceleratorError
+    uses hardware
+    accel_begin(line, name: "read_floats")
+    var wrong = ""
+    if count > 274877906944
+        wrong = "No table has {count} numbers"
+    else
+        wrong = accel_part(table, at: at, length: count * 4)
+    end
+    var made: List<Float> = []
+    if wrong.is_empty()
+        made = floats_at(accel_bytes_at(table) + at, count: count)
+        wrong = short_of(count, found: made.length())
+    end
+    try accel_end(wrong)
+    return made
+end
+
+public function accelerator_run(program: Text, tables: List<Integer>, whole: List<Integer>, numbers: List<Float>, count: Integer, line: Integer) fails AcceleratorError
+    uses hardware
+    accel_begin(line, name: "run")
+    try accel_end(accel_run(program, tables: tables, whole: whole, numbers: numbers, across: count, down: 0, threads: 256))
+end
+
+public function accelerator_run_groups(program: Text, tables: List<Integer>, whole: List<Integer>, numbers: List<Float>, across: Integer, down: Integer, threads: Integer, line: Integer) fails AcceleratorError
+    uses hardware
+    accel_begin(line, name: "run_groups")
+    var wrong = ""
+    if down < 1
+        wrong = "The GPU cannot run `{program}` that many times"
+    else
+        wrong = accel_run(program, tables: tables, whole: whole, numbers: numbers, across: across, down: down, threads: threads)
+    end
+    try accel_end(wrong)
+end
+
+public function accelerator_finish(line: Integer) fails AcceleratorError
+    uses hardware
+    accel_begin(line, name: "finish")
+    try accel_end(accel_finish())
+end
+
+// ----- the Neural Engine -----
+
+// A table of 32-bit numbers as Core ML has them, or 0 with an error at `error_at`.
+function core_ml_table(rows: Integer, columns: Integer, error_at: Integer) returns Integer
+    const list = ask(class_named("NSMutableArray"), name: "array")
+    for side in [rows, columns]
+        const added = tell(list, name: "addObject:", first: tell(class_named("NSNumber"), name: "numberWithLong:", first: side, second: 0, third: 0), second: 0, third: 0)
+    end
+    const empty = ask(class_named("MLMultiArray"), name: "alloc")
+    const made = tell(empty, name: "initWithShape:dataType:error:", first: list, second: 65568, third: error_at)  // MLMultiArrayDataTypeFloat32
+    if made == 0
+        return 0
+    end
+    return ask(made, name: "autorelease")
+end
+
+// The model in a file, ready for the Neural Engine, and for the processor what that cannot do; or 0. It is for
+// whoever asked to let go of.
+function core_ml_model(path: Text, error_at: Integer) returns Integer
+    const place = tell(class_named("NSURL"), name: "fileURLWithPath:", first: objective_text(path), second: 0, third: 0)
+    const built = tell(class_named("MLModel"), name: "compileModelAtURL:error:", first: place, second: error_at, third: 0)
+    if built == 0
+        return 0
+    end
+    const choice = ask(ask(class_named("MLModelConfiguration"), name: "new"), name: "autorelease")
+    const told = tell(choice, name: "setComputeUnits:", first: 3, second: 0, third: 0)  // MLComputeUnitsCPUAndNeuralEngine
+    const model = tell(class_named("MLModel"), name: "modelWithContentsOfURL:configuration:error:", first: built, second: choice, third: error_at)
+    const gone = tell(ask(class_named("NSFileManager"), name: "defaultManager"), name: "removeItemAtURL:error:", first: built, second: 0, third: 0)
+    return kept_object(model)
+end
+
+// Each `rows` of the questions put to a model in turn: what comes out goes to `answers`. Says what went wrong.
+function core_ml_answers(path: Text, input: Text, questions: Bytes, rows: Integer, columns: Integer, output: Text, choices: Integer, answers: Integer, error_at: Integer) returns Text
+    uses hardware
+    const model = core_ml_model(path, error_at: error_at)
+    if model == 0
+        return reason_of(error_at, doing: "Core ML does not take the model")
+    end
+    const asked = core_ml_table(rows, columns: columns, error_at: error_at)
+    const copied = core_ml_table(rows, columns: choices, error_at: error_at)
+    if asked == 0 or copied == 0
+        let_go(model)
+        return reason_of(error_at, doing: "There is no memory for the questions and answers")
+    end
+    const named_table = tell(class_named("NSDictionary"), name: "dictionaryWithObject:forKey:", first: asked, second: objective_text(input), third: 0)
+    const provider = tell(ask(class_named("MLDictionaryFeatureProvider"), name: "alloc"), name: "initWithDictionary:error:", first: named_table, second: error_at, third: 0)
+    if provider == 0
+        let_go(model)
+        return reason_of(error_at, doing: "The questions could not be handed over")
+    end
+    const output_name = objective_text(output)
+    const size = rows * columns * 4
+    const answer_size = rows * choices * 4
+    const count = bytes_size(questions).divided_by(size)
+    var wrong = ""
+    var index = 0
+    while index < count and wrong.is_empty()
+        const pool = pool_begun()
+        kernel.copy_bytes(memory.as_address(bytes_data(questions) + index * size), into: memory.as_address(ask(asked, name: "dataPointer")), count: size)
+        const answer = tell(model, name: "predictionFromFeatures:error:", first: provider, second: error_at, third: 0)
+        var table = 0
+        if answer != 0
+            const feature = tell(answer, name: "featureValueForName:", first: output_name, second: 0, third: 0)
+            if feature != 0
+                table = ask(feature, name: "multiArrayValue")
+            end
+        end
+        if answer == 0
+            wrong = reason_of(error_at, doing: "The model gave no answers")
+        else if table == 0 or ask(table, name: "count") != rows * choices
+            wrong = "The model gives no `{output}` of {rows} by {choices}"
+        else
+            const moved = tell(table, name: "transferToMultiArray:", first: copied, second: 0, third: 0)  // however the Neural Engine laid them out
+            kernel.copy_bytes(memory.as_address(ask(copied, name: "dataPointer")), into: memory.as_address(answers + index * answer_size), count: answer_size)
+        end
+        pool_ended(pool)
+        index = index + 1
+    end
+    let_go(provider)
+    let_go(model)
+    return wrong
+end
+
+// It has no lock while it works, so that the GPU can go on, and several tasks can ask at once.
+public function accelerator_answer(model: Bytes, input: Text, questions: Bytes, rows: Integer, columns: Integer, output: Text, choices: Integer, line: Integer) returns List<Float> fails AcceleratorError
+    uses hardware
+    accel_begin(line, name: "answer")
+    try accel_end(accel_ready())
+    if library_at("/System/Library/Frameworks/CoreML.framework/CoreML") == 0
+        fail AcceleratorError(message: "This system has no Core ML.")
+    end
+    if rows < 1 or columns < 1 or choices < 1 or rows > 16777216 or columns > 16777216 or choices > 16777216 or bytes_size(questions) == 0 or bytes_size(questions) % (rows * columns * 4) != 0
+        fail AcceleratorError(message: "The questions have to be tables of {rows} by {columns} numbers of 4 bytes, one after the other, and these are {bytes_size(questions)} bytes.")
+    end
+    const folder = temporary(true) else fail AcceleratorError(message: error.message.copy())
+    const path = "{folder}/model.mlmodel"
+    put_file(path, data: bytes_data(model), length: bytes_size(model), flags: 16777216 + 1024 + 512 + 1, scope: "") else fail AcceleratorError(message: error.message.copy())
+    const length = bytes_size(questions).divided_by(columns) * choices
+    const answers = kernel.bytes_zeros(length, line: line)
+    const pool = pool_begun()
+    const error_at = own_scratch() + 184
+    memory.write_integer(memory.as_address(error_at), at: 0, value: 0)
+    var wrong = core_ml_answers(path, input: input, questions: questions, rows: rows, columns: columns, output: output, choices: choices, answers: memory.as_integer(memory.read_address(answers, at: 16)), error_at: error_at)
+    pool_ended(pool)
+    const removed = call(10, first: path_bytes(path), second: 0, third: 0)         // unlink
+    const folder_gone = call(137, first: path_bytes(folder), second: 0, third: 0)  // rmdir
+    var made: List<Float> = []
+    if wrong.is_empty()
+        made = floats_at(memory.as_integer(memory.read_address(answers, at: 16)), count: length.divided_by(4))
+        wrong = short_of(length.divided_by(4), found: made.length())
+    end
+    kernel.bytes_free(answers)
+    if not wrong.is_empty()
+        fail AcceleratorError(message: "{wrong}.")
+    end
+    return made
 end
