@@ -2,7 +2,8 @@
 //
 //     primer build examples/tensors/digits.primer -o /tmp/digits && /tmp/digits
 //
-// It goes 5 times through them, or as many as you say after its name, and keeps them in `mnist/`.
+// It goes 5 times through them, and keeps them in `mnist/`. `/tmp/digits 10 adam` goes 10 times, and learns in
+// another way: `steps`, `momentum` (when you name none), `adagrad`, `rmsprop`, `adam` or `adamw`.
 // It learns from 60,000 of them. The other 10,000 it is only tested on, so it has never seen those.
 module digits
 
@@ -16,6 +17,7 @@ import primer.gzip
 import primer.https
 import primer.rng
 import layers
+import learners
 import tensors
 
 record Problem
@@ -123,8 +125,39 @@ function prepare(digits: Digits, order: List<Integer>, size: Integer, ready: Cha
     ready.close()
 end
 
+// A learner by its name, and how large its first steps are.
+function learner_named(name: Text) returns learners.Learner?
+    if name == "steps"
+        return learners.steps()
+    else if name == "momentum"
+        return learners.momentum(0.9)
+    else if name == "adagrad"
+        return learners.adagrad()
+    else if name == "rmsprop"
+        return learners.rmsprop()
+    else if name == "adam"
+        return learners.adam()
+    else if name == "adamw"
+        return learners.adamw(0.01)
+    end
+    return nothing
+end
+
+function first_rate(name: Text) returns Float
+    if name == "steps"
+        return 0.5
+    else if name == "momentum"
+        return 0.1
+    else if name == "adagrad"
+        return 0.02
+    else if name == "rmsprop"
+        return 0.001
+    end
+    return 0.002
+end
+
 // Goes once through the digits, in this order. Gives how wrong the network was on the way.
-function learn_from(digits: Digits, order: List<Integer>, change network: layers.Network, rate: Float) returns Float fails tensors.ShapeError
+function learn_from(digits: Digits, order: List<Integer>, change network: layers.Network, change learner: learners.Learner, rate: Float) returns Float fails tensors.ShapeError
     const size = 128
     const ready = Channel<Batch>(capacity: 4)
     var wrong: Float = 0.0
@@ -133,7 +166,7 @@ function learn_from(digits: Digits, order: List<Integer>, change network: layers
         start prepare(digits, order: order, size: size, ready: ready)
         for batch in ready
             const labels = batch.labels.copy()
-            const off = network.learn(move batch.images, labels: labels, rate: rate) else
+            const off = network.learn(move batch.images, labels: labels, learner: change learner, rate: rate) else
                 failed = error.copy()  // a block is only left at its end
                 continue
             end
@@ -173,16 +206,16 @@ function percent(part: Integer, of: Integer) returns Text
     return "{(100.0 * part.to_float() / of.to_float()).to_text(places: 2)}%"
 end
 
-function run(times: Integer) fails Problem
+function run(times: Integer, change learner: learners.Learner, rate: Float) fails Problem
     uses clock, console, random
     uses files under "mnist/"
     uses network to "ossci-datasets.s3.amazonaws.com"
     const train = Digits(images: try part_of("train-images-idx3-ubyte", digest: "440fcabf73cc546fa21475e81ea370265605f56be210a4024d2ca8f203523609", head: 16, count: 60000 * dots()), labels: try part_of("train-labels-idx1-ubyte", digest: "3552534a0a558bbed6aed32b30c495cca23d567ec52cac8be1a0730e8010255c", head: 8, count: 60000))
     const test = Digits(images: try part_of("t10k-images-idx3-ubyte", digest: "8d422c7b0a1c1c79245a5bcf07fe86e33eeafee792b84584aec276f5a2dbc4e6", head: 16, count: 10000 * dots()), labels: try part_of("t10k-labels-idx1-ubyte", digest: "f7ae60f92e00ec6debd23a6088c31dbd2371eca3ffa0defaefb259924204aec6", head: 8, count: 10000))
-    learn_and_show(train, test: test, times: times) else fail Problem(message: error.message.copy())
+    learn_and_show(train, test: test, times: times, learner: change learner, rate: rate) else fail Problem(message: error.message.copy())
 end
 
-function learn_and_show(train: Digits, test: Digits, times: Integer) fails tensors.ShapeError
+function learn_and_show(train: Digits, test: Digits, times: Integer, change learner: learners.Learner, rate: Float) fails tensors.ShapeError
     uses clock, console
     var generator = rng.from_seed(1)
     var network = layers.network([dots(), 128, 10], generator: change generator)
@@ -192,8 +225,8 @@ function learn_and_show(train: Digits, test: Digits, times: Integer) fails tenso
     for time in range(1, to: times)
         const started = clock.now()
         generator.shuffle(change order)
-        const rate = 0.1 * (times - time + 1).to_float() / times.to_float()  // smaller steps towards the end
-        const wrong = try learn_from(train, order: order, network: change network, rate: rate)
+        const now = rate * (times - time + 1).to_float() / times.to_float()  // smaller steps towards the end
+        const wrong = try learn_from(train, order: order, network: change network, learner: change learner, rate: now)
         const took = clock.now() - started
         found = try read_all(network, digits: test)
         console.print("time {time}: off by {wrong.to_text(places: 4)}, reads {percent(right(found, digits: test), of: found.length())} of the others right, {took.to_text(places: 1)} s")
@@ -234,13 +267,21 @@ function main()
     uses files under "mnist/"
     uses network to "ossci-datasets.s3.amazonaws.com"
     var times = 5
+    var name = "momentum"
     const words = environment.arguments()
     if words.length() > 0
         times = words[0].to_integer() else 0
+    end
+    if words.length() > 1
+        name = words[1].copy()
+    end
+    var learner = learner_named(name) else
+        console.print("Say how to learn: steps, momentum, adagrad, rmsprop, adam or adamw.")
+        return
     end
     if times < 1
         console.print("Say how many times to go through the digits, such as: digits 5")
         return
     end
-    run(times) else console.print(error.message)
+    run(times, learner: change learner, rate: first_rate(name)) else console.print(error.message)
 end

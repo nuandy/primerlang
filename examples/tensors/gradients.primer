@@ -80,6 +80,10 @@ public function result(self: Tape, value: Value) returns tensors.Tensor
     return self.steps[value.step].result.copy()
 end
 
+public function shape_of(self: Tape, value: Value) returns List<Integer>
+    return self.steps[value.step].result.shape.copy()
+end
+
 function from_one(change self: Tape, from: Value, move operation: Operation, move made: tensors.Tensor) returns Value
     self.steps.add(Step(made_by: move operation, result: move made, is_followed: self.steps[from.step].is_followed))
     return Value(step: self.steps.length() - 1)
