@@ -17,13 +17,16 @@ round 2000: off by 0.00022
 11 example(s) passed, 0 failed.
 --- primer test $PRIMER/examples/tensors/gradients.primer
 --- prints
-14 example(s) passed, 0 failed.
+15 example(s) passed, 0 failed.
 --- primer test $PRIMER/examples/tensors/learners.primer
 --- prints
-19 example(s) passed, 0 failed.
+23 example(s) passed, 0 failed.
 --- primer test $PRIMER/examples/tensors/layers.primer
 --- prints
-21 example(s) passed, 0 failed.
+25 example(s) passed, 0 failed.
+--- primer test $PRIMER/examples/tensors/language_model.primer
+--- prints
+31 example(s) passed, 0 failed.
 === tensors: the programs beside it have no errors, and say what they touch
 --- primer check $PRIMER/examples/tensors/digits.primer
 --- prints
@@ -51,10 +54,66 @@ $PRIMER/examples/tensors/check_layers.primer: no errors.
 --- prints
 console
 environment
+--- primer check $PRIMER/examples/tensors/shakespeare.primer
+--- prints
+$PRIMER/examples/tensors/shakespeare.primer: no errors.
+--- primer check --effects $PRIMER/examples/tensors/shakespeare.primer
+--- prints
+clock
+console
+environment
+files under shakespeare/
+network to raw.githubusercontent.com
+random
+--- primer check $PRIMER/examples/tensors/check_language_model.primer
+--- prints
+$PRIMER/examples/tensors/check_language_model.primer: no errors.
+=== tensors: a small language model learns a sentence, is saved and read back, and writes the sentence
+--- copy examples/tensors/tensors.primer
+--- copy examples/tensors/gradients.primer
+--- copy examples/tensors/learners.primer
+--- copy examples/tensors/layers.primer
+--- copy examples/tensors/language_model.primer
+--- file examples/tensors/main.primer
+module main
+import primer.console
+import primer.rng
+import language_model
+import learners
+function show(sentence: Text) fails language_model.Problem
+    uses console
+    var generator = rng.from_seed(3)
+    var model = try language_model.model(language_model.alphabet_of(sentence), sizes: language_model.Sizes(span: 12, width: 24, heads: 3, layers: 2), generator: change generator)
+    const text = try model.numbers_of(sentence)
+    const starts = range(0, below: text.length() - 12)
+    var learner = learners.adam()
+    var wrong: Float = 0.0
+    for step in range(0, below: 150)
+        wrong = model.learn(text, starts: starts, learner: change learner, rate: 0.005) else fail language_model.Problem(message: error.message.copy())
+    end
+    const saved = model.to_bytes()
+    const same = try language_model.from_bytes(saved)
+    console.print("{model.size()} numbers, {saved.length()} bytes, off by {wrong.to_text(places: 6)}")
+    console.print("the{try same.write("the", count: 60, warmth: 0.1, generator: change generator)}")
+    const short = language_model.from_bytes(saved.slice(0, length: saved.length() - 1)) else
+        console.print(error.message)
+        return
+    end
+    console.print("read {short.size()} numbers of a file that is cut off")
+end
+function main()
+    uses console
+    show("the quick brown fox jumps over a lazy dog while it rains again.") else console.print(error.message)
+end
+--- primer run examples/tensors/main.primer
+--- prints
+15936 numbers, 127691 bytes, off by 0.089452
+the quick brown fox jumps over a lazy dog while it rains again.
+The model has 15936 numbers, and this file does not have as many
 === tensors: the programs for the GPU have no errors, and call no C
 --- primer test $PRIMER/examples/tensors/core_ml.primer
 --- prints
-26 example(s) passed, 0 failed.
+30 example(s) passed, 0 failed.
 --- primer check $PRIMER/examples/tensors/digits_fast.primer
 --- prints
 $PRIMER/examples/tensors/digits_fast.primer: no errors.

@@ -10,6 +10,8 @@ have to be in Metal's language: see [On the GPU](#on-the-gpu-of-a-mac).
     primer run examples/tensors/xor.primer            a small network learns "one or the other, but not both"
     primer build examples/tensors/digits.primer -o /tmp/digits && /tmp/digits
                                                       a larger one learns to read handwritten digits
+    primer build examples/tensors/shakespeare.primer -o /tmp/shakespeare && /tmp/shakespeare learn 3000
+                                                      a language model learns to write: see below
 
 The second fetches the 70,000 digits of the MNIST collection (11 MB, kept in `mnist/` in the folder it is run
 in), learns from 60,000 of them, and is tested on the 10,000 others. On a Mac with 15 cores:
@@ -33,17 +35,64 @@ console.print("{tape.result(y)} {slopes.for_value(x)}")         // 12.0 7.0
 
 | File | What is in it |
 |---|---|
-| `tensors.primer` | `Tensor`: making one, arithmetic number by number with sides repeated as NumPy does, sums, matrix products, transposing and reshaping |
+| `tensors.primer` | `Tensor`: making one, arithmetic number by number with sides repeated as NumPy does, sums, products of tables and of stacks of tables, swapping sides, taking rows and reshaping |
 | `gradients.primer` | `Tape`: the same steps, written down as they are made, and `backward`, which goes through them from the end to the start |
 | `layers.primer` | `Network`: layers of weights, a step of learning shared out among the cores, and the network's answers |
 | `learners.primer` | `Learner`: six ways to change weights by their gradients, from plain steps to Adam |
+| `language_model.primer` | `Model`: a small transformer that learns which letter comes next, writes, and is saved to a file |
 | `mnist.primer` | The handwritten digits: fetching them, and drawing them |
-| `xor.primer`, `digits.primer` | The examples |
+| `xor.primer`, `digits.primer`, `shakespeare.primer` | The examples |
 | `gpu.primer` | Tables on the GPU, and what is done with them there |
 | `accelerated.primer`, `core_ml.primer`, `digits_fast.primer` | A `Network` on the GPU, the same as a file for the Neural Engine, and the example |
 | `check_graph.primer`, `check/against_torch.py` | Random calculations, worked out here and by PyTorch, and every gradient compared |
 | `check_layers.primer`, `check/layers_against_torch.py` | Random networks that learn, each in one of the six ways, here and in PyTorch, and every weight compared |
+| `check_language_model.primer`, `check/language_model_against_torch.py` | The same for random language models |
 | `check_accelerated.primer` | Random networks that learn on the GPU and with `layers.primer`, and how far apart they end up |
+
+## A language model
+
+    /tmp/shakespeare learn 3000            learn, and keep the model in shakespeare/model.bin
+    /tmp/shakespeare write "ROMEO:" 800    go on from there for 800 letters
+
+It fetches a million letters of Shakespeare's plays (1.1 MB) and learns to say which letter comes next. It is a
+transformer like the large ones, but tiny: 4 layers with 4 heads each, 128 numbers for a letter, 64 letters to look
+back at. That is 816,128 numbers, and the plays are all it has ever read. On a Mac
+with 15 cores:
+
+    step 250: off by 2.479, and by 2.031 on the others, after 36 s
+    ...
+    step 3000: off by 1.259, and by 1.535 on the others, after 472 s
+
+"The others" are the last tenth of the plays, which it does not learn from. Then it writes, after `ROMEO:`
+
+    You pray to my redamrhening: now it's my deed.
+
+    Groom:
+    Had not but been now the strength nor and there.
+
+    TRANIO:
+    Pray you, mark you, that thou keep me his slave?
+
+    KING RICHARD II:
+    Northumberland thou art a princely vant:
+    I must not be gone for the last, that embraced
+    Was much, to desire this betide the time
+
+Most of the words are English and the names are of the plays, but it means nothing: it has learned how such a text
+looks, one letter at a time.
+
+Each step looks at 64 pieces of the plays. They are shared out among 8 tasks, which each work out what their pieces
+say about the weights, and that is added up in the order they were started. So the same model comes out, to the last
+bit, on any number of cores. The file has every weight bit for bit (`x.to_bits()`).
+
+Seconds for one step of learning, on an M5 Pro:
+
+| | |
+|---|---|
+| This, 64-bit numbers | 0.127 |
+| PyTorch on the processor, 64-bit numbers | 0.072 |
+| PyTorch on the processor, 32-bit numbers | 0.028 |
+| PyTorch on the GPU, 32-bit numbers | 0.008 |
 
 ## Ways to learn
 
@@ -87,6 +136,8 @@ What Primer brings to it:
     python check/against_torch.py /tmp/check_graph 20000      # a Python that has torch
     primer build check_layers.primer -o /tmp/check_layers
     python check/layers_against_torch.py /tmp/check_layers 1000 1
+    primer build check_language_model.primer -o /tmp/check_language_model
+    python check/language_model_against_torch.py /tmp/check_language_model 40
 
 ## How fast it is
 
@@ -135,5 +186,6 @@ Adam, half ended up less than 0.000001 apart, as PyTorch's do between 32 and 64 
 
 ## What it does not do
 
-There is one kind of layer, and one loss function, for choosing among answers. Only the networks of `layers.primer`
-learn on the GPU, not any calculation on a `Tape`, and only on a Mac.
+There is one loss function, for choosing among answers. Only the networks of `layers.primer` learn on the GPU, not the
+language model or any other calculation on a `Tape`, and only on a Mac. The language model is saved without what its
+learner remembers, so learning cannot be taken up again where it stopped.
