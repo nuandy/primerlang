@@ -134,6 +134,13 @@ A function whose first parameter is `self` is called with a dot, and is written 
 must have every case or an `else`. Records are compared with `==`. A record that is a map's key or in a set says
 `implements Hashable`.
 
+A tuple holds two to eight values with no names, and is how a function gives back two things: `returns (Text, Integer)`,
+`return (name, 3)`, `const (name, count) = f()` with `_` for one that is not wanted, or `pair.0` and `pair.1`.
+
+An interface lists functions, `interface Shape` with `function area(self) returns Integer`, and a record says
+`implements Shape`. A `List<Shape>` holds any of them. `shape is Square` asks which it is, and
+`if const square = shape as Square` gives it as one.
+
 `example` lines come first in a function, before anything else, and are its tests: `primer test file.primer`.
 
 ## Functions there are
@@ -146,17 +153,20 @@ bytes. `to_lower()` and `to_upper()` change only A to Z, `is_digit()` is only 0 
 character beyond ASCII for a letter. These can fail: `to_integer()`, `to_decimal()`, `to_float()`. There is no `text[i]`.
 **Integer:** `to_text()`, `to_text(width: 2, fill: "0")`, `to_decimal()`, `to_float()`, `divided_by(n)`, `absolute()`,
 `power(n)`, `minimum(n)`, `maximum(n)`, `bit_and`, `bit_or`, `bit_xor`, `shifted_left(n)`, `shifted_right(n)`.
-**Decimal and Float:** `to_text(places: 2)`, `round(2)`, `to_integer()` (drops the fraction), `absolute()`. Float also
+**Decimal and Float:** `to_text(places: 2)`, `round(2)`, `to_integer()` (drops the fraction), `absolute()`. Decimal also has
+`divided_by(3.0, places: 2)`, and `round_with(2, mode: "half_even")` (or `half_up`, `ceiling`, `floor`, `truncate`). Float also
 has `square_root()`, `floor()`, `ceiling()`, `sin()`, `log()` and the like.
 **List:** `items[i] = x` and `items[i].field = x` change one item. `length()`, `is_empty()`, `add(x)`, `add_all(xs)`, `insert(x, at: 0)`, `pop()`, `remove_at(i)`, `clear()`, `at(i)`,
 `first()`, `last()`, `slice(start, length: n)`, `contains(x)`, `index_of(x)`, `join(", ")`, `reverse()`, `sort()`,
 `sort_by(function(x) x.age)`, `filter(function(x) x > 1)`, `map(function(x) x * 2)`, `any(f)`, `all(f)`, `find(f)`, `sum()`,
-`minimum()`, `maximum()`, `to_set()`. `sort`, `reverse`, `filter` and `map` give a new list. `sort_by` keeps
+`minimum()`, `maximum()`, `to_set()`. `sort`, `reverse`, `filter` and `map` give a new list; `sort_in_place()` and `reverse_in_place()` change a `var` one. `sort_by` keeps
 the order of equal items, so to sort by age and then by name, sort by name first and then by age. `at`, `first`, `last`, `pop`, `find`,
 `minimum`, `maximum` and `index_of` give `T?`.
-**Map** (keeps the order of adding): `get(k)`, `has(k)`, `set(k, value: v)`, `remove(k)`, `keys()`, `values()`, `length()`,
-`add_to(k, amount: 1)` on Integers, `get_or_set(k, default: v)`, `for key, value in map`.
+**Map** (keeps the order of adding): `get(k)`, `has(k)`, `set(k, value: v)`, `remove(k)`, `take(k)` (removes it and gives its value, `T?`),
+`keys()`, `values()`, `length()`, `add_to(k, amount: 1)` on Integers, `get_or_set(k, default: v)`, `for key, value in map`.
 **Set** (`var seen: Set<Text> = []`): `add`, `contains`, `remove`, `length()`, `union`, `intersection`, `difference`, `to_list()`.
+**Queue** (`var line: Queue<Text> = []`): `add(x)` at the back, `take()` from the front and `first()` (both `T?`), `length()`. Sets and queues
+have `filter`, `map`, `sort`, `any`, `all` and `find` too.
 
 A function written on the spot is only for passing to a call: `function(x) x * 2`, or with several lines, a `return`
 and `end`. It cannot change what is around it: use a `for` loop for that. A Text it gives back is copied:

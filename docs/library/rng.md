@@ -33,6 +33,8 @@ record Rng
 end
 ```
 
+Where a run of numbers has got to: made by `from_seed`, and changed by each number that is drawn.
+
 #### `next_uint64`
 
 ```

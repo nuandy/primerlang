@@ -9,10 +9,12 @@
 // Nothing here touches the outside world.
 module semver
 
+// What `parse` fails with when a text is not a version.
 public record SemverError
     message: Text
 end
 
+// A version, such as 1.4.0-rc.1+build.5. `<` and `sort` put them in the order that the standard gives.
 public record Version implements Comparable
     major: Integer
     minor: Integer
@@ -124,14 +126,17 @@ public function is_prerelease(self: Version) returns Boolean
     return not self.prerelease.is_empty()
 end
 
+// The version after this one that may break what used it: 2.0.0 after 1.4.2.
 public function next_major(self: Version) returns Version
     return Version(major: self.major + 1, minor: 0, patch: 0, prerelease: [], build: "")
 end
 
+// The version after this one that adds something: 1.5.0 after 1.4.2.
 public function next_minor(self: Version) returns Version
     return Version(major: self.major, minor: self.minor + 1, patch: 0, prerelease: [], build: "")
 end
 
+// The version after this one that only mends something: 1.4.3 after 1.4.2.
 public function next_patch(self: Version) returns Version
     return Version(major: self.major, minor: self.minor, patch: self.patch + 1, prerelease: [], build: "")
 end

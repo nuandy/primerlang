@@ -32,6 +32,8 @@ record ModularError
 end
 ```
 
+What the functions of this module fail with: `message` says why.
+
 ### record `Modulus`
 
 ```
@@ -78,6 +80,8 @@ function compare(a: List<UInt64>, b: List<UInt64>) returns Integer
 ```
 function is_zero(a: List<UInt64>) returns Boolean
 ```
+
+Whether the number is 0.
 
 ### `minus`
 
@@ -140,6 +144,8 @@ a in Montgomery's form, a R modulo n, and back.
 ```
 function out_of(a: List<UInt64>, modulus: Modulus) returns List<UInt64>
 ```
+
+The number that `a` stands for in Montgomery form.
 
 ### `power`
 

@@ -34,17 +34,23 @@ variant Value
 end
 ```
 
+What a TOML document can hold.
+
 #### `get`
 
 ```
 function get(self: Value?, name: Text) returns Value?
 ```
 
+What a table has under this name, or `nothing` if it has no such name or this is not a table.
+
 #### `item`
 
 ```
 function item(self: Value?, index: Integer) returns Value?
 ```
+
+The item at this place of a list, from 0, or `nothing` if there is none or this is not a list.
 
 #### `at_path`
 
@@ -60,11 +66,15 @@ Navigates a dot-separated path of table keys and list indices, such as `"server.
 function as_text(self: Value?) returns Text?
 ```
 
+The text that a value is, or `nothing` if it is absent or something else.
+
 #### `as_integer`
 
 ```
 function as_integer(self: Value?) returns Integer?
 ```
+
+The whole number that a value is, or `nothing`.
 
 #### `as_float`
 
@@ -72,11 +82,15 @@ function as_integer(self: Value?) returns Integer?
 function as_float(self: Value?) returns Float?
 ```
 
+The number that a value is, a whole one too, or `nothing`.
+
 #### `as_boolean`
 
 ```
 function as_boolean(self: Value?) returns Boolean?
 ```
+
+The `true` or `false` that a value is, or `nothing`.
 
 #### `items`
 
@@ -84,11 +98,15 @@ function as_boolean(self: Value?) returns Boolean?
 function items(self: Value?) returns List<Value>
 ```
 
+The items of a list, or an empty list if this is not one.
+
 #### `fields`
 
 ```
 function fields(self: Value?) returns Map<Text, Value>
 ```
+
+The names and values of a table, or an empty map if this is not one.
 
 ### record `TomlError`
 
@@ -97,6 +115,8 @@ record TomlError
     message: Text
 end
 ```
+
+What `parse` fails with when a text is not TOML: `message` says where and why.
 
 ## Functions
 

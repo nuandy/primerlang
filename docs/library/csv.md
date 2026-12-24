@@ -37,6 +37,8 @@ record CsvError
 end
 ```
 
+What reading a text that is not CSV fails with.
+
 ## Functions
 
 ### `parse`

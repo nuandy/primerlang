@@ -33,6 +33,7 @@ import primer.random
 import primer.tls
 import primer.url
 
+// What the functions of this module fail with, and what the server says of a statement it refuses.
 public record PgError
     message: Text
     code: Text
@@ -50,12 +51,15 @@ public secret record Config
     sslmode: Text
 end
 
+// What another session sent with NOTIFY, to a channel that this one listens on.
 public record Notification
     pid: Integer
     channel: Text
     payload: Text
 end
 
+// What a statement gave: the names of the columns, the rows, with `nothing` for a NULL, and what the server says it did,
+// such as "INSERT 0 1".
 public record QueryResult
     columns: List<Text>
     rows: List<List<Text?>>
@@ -190,23 +194,28 @@ public function parse_url(address: Text) returns Config fails PgError
     return Config(host: move host, port: port, user: move user, password: move password, database: move database, sslmode: move sslmode)
 end
 
+// A text as a parameter of `query` or `execute`, where `$1` stands in the statement.
 public function param_text(value: Text) returns Text?
     return value.copy()
 end
 
+// A whole number as a parameter.
 public function param_integer(value: Integer) returns Text?
     return "{value}"
 end
 
+// A Float as a parameter.
 public function param_float(value: Float) returns Text?
     return "{value}"
 end
 
+// A Decimal as a parameter, with every digit it has.
 public function param_decimal(value: Decimal) returns Text?
     example param_decimal(12.50) == "12.50"
     return "{value}"
 end
 
+// `true` or `false` as a parameter.
 public function param_boolean(value: Boolean) returns Text?
     if value
         return "true"
@@ -214,6 +223,7 @@ public function param_boolean(value: Boolean) returns Text?
     return "false"
 end
 
+// NULL as a parameter.
 public function param_null() returns Text?
     return nothing
 end
@@ -1413,14 +1423,17 @@ public function simple_query_all(change self: Session, connection: network.Conne
     return try drain_results(change self, connection: connection)
 end
 
+// Begins a transaction: what follows is kept by `commit`, or undone by `rollback`.
 public function begin(change self: Session, connection: network.Connection) fails PgError
     const _ = try self.simple_query(connection, sql: "BEGIN")
 end
 
+// Ends the transaction and keeps what it did.
 public function commit(change self: Session, connection: network.Connection) fails PgError
     const _ = try self.simple_query(connection, sql: "COMMIT")
 end
 
+// Ends the transaction and undoes what it did.
 public function rollback(change self: Session, connection: network.Connection) fails PgError
     const _ = try self.simple_query(connection, sql: "ROLLBACK")
 end
