@@ -5,7 +5,7 @@ Constants, and functions of two numbers. What is done to one number is that numb
 
 Its functions use no effects.
 
-Functions: `pi`, `e`, `angle`, `distance`, `tau`, `clamp`, `clamp_integer`, `lerp`, `to_radians`, `to_degrees`, `sign`, `sign_integer`, `sinh`, `cosh`, `tanh`, `is_nan`, `is_infinite`, `is_finite`, `sum_of_products`
+Functions: `pi`, `e`, `angle`, `distance`, `tau`, `clamp`, `clamp_integer`, `lerp`, `to_radians`, `to_degrees`, `sign`, `sign_integer`, `sinh`, `cosh`, `tanh`, `is_nan`, `is_infinite`, `is_finite`, `sum_of_products`, `add_matrix_product`
 
 ## Functions
 
@@ -309,3 +309,28 @@ sum_of_products([1.0, 2.0, 3.0], start: 0, other: [4.0, 5.0, 6.0], other_start: 
 sum_of_products([1.0, 2.0, 3.0], start: 1, other: [4.0, 5.0, 6.0], other_start: 0, count: 2) == 23.0
 sum_of_products([1.0], start: 0, other: [], other_start: 0, count: 0) == 0.0
 ```
+
+### `add_matrix_product`
+
+```
+function add_matrix_product(change into: List<Float>, first: List<Float>, second: List<Float>, start: Integer, across: Integer, down: Integer, rows: Integer, columns: Integer)
+```
+
+Adds the product of two tables to the numbers of `into`: what a layer of a neural network works out, and what
+turning and stretching points comes to. `second` is a table with `columns` numbers in each row, one row after
+another, and `into` gets `rows` rows of as many. Each row of `into` has every row of `second` added to it,
+times a number of `first`: the first of them at `start`, each next one `across` further on, and those of the
+next row `down` further on.
+
+```
+// [2, 3] by [3, 2]: the rows of the first table one after another
+math.add_matrix_product(change made, first: a, second: b, start: 0, across: 1, down: 3, rows: 2, columns: 2)
+```
+
+With `across: 3, down: 1` that is a table of \[3, 2] used with its columns as rows, so that it does not have to
+be turned around first. A place outside a list stops the program.
+
+The products are added to each number one after another, so the result is the same on every machine. A 0 in
+`first` is passed over with all that it would multiply: a Float is always a number, so that changes nothing,
+and a table that is mostly 0 takes less time. The compiler has instructions of its own for this function too
+(`tables_multiplied` in compiler/arm64.primer and compiler/x64.primer).
