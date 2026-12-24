@@ -1,0 +1,422 @@
+// The language model of language_model.primer on the GPU of a Mac and its tensor cores.
+//
+//     var fast = try accelerated_model.model(model, learner: learners.adamw(0.01), brief: false, leave_out: 0.0)
+//     try fast.learn(gpu.Pieces(text: text, starts: starts, first: 0, span: 64), count: 64, off: off, rate: 0.001)
+//     const learned = try fast.to_model()
+//
+// It takes the same steps as `Model.learn`, with numbers of 32 bits. With `brief`, the products of large tables are
+// those of 16-bit numbers, and the weights keep their 32: for larger models, on an M5 or later.
+//
+// `leave_out` is how much of what goes into the rows is left out in a step of learning, each time something else:
+// what is called dropout. It keeps a large model from learning a short text by heart, and is not in `Model.learn`.
+//
+// `learn` only asks for a step: the GPU is busy with the last few while the program asks for the next.
+module accelerated_model
+
+import primer.rng
+import gpu
+import gpu_weights
+import gradients
+import language_model
+import learners
+import tensors
+
+public record Model
+    alphabet: List<Text>
+    sizes: language_model.Sizes
+    weights: gpu_weights.Weights  // in the order of `language_model.shapes_of`
+    brief: Boolean
+    leave_out: Float
+    seed: Integer                 // of what the next step leaves out
+    products: List<Both>          // the same weights, for products
+    rooms: List<Room>
+end
+
+// A table that goes into products, and what those take in its place if they are brief: its numbers in 16 bits.
+public record Both
+    full: gpu.Table
+    brief: gpu.Table?
+end
+
+function both(rows: Integer, columns: Integer, brief: Boolean) returns Both fails AcceleratorError
+    uses accelerator
+    return try with_brief(try gpu.floats(rows, columns: columns), brief: brief)
+end
+
+function with_brief(full: gpu.Table, brief: Boolean) returns Both fails AcceleratorError
+    uses accelerator
+    var made = Both(full: full.copy(), brief: nothing)
+    if brief
+        made.brief = try gpu.table(full.rows, columns: full.columns, kind: gpu.Kind.brief)
+    end
+    return made
+end
+
+// Has the products take the numbers that the table has now.
+function settle(self: Both) fails AcceleratorError
+    uses accelerator
+    if const table = self.brief
+        try table.narrow(self.full)
+    end
+end
+
+// `to` becomes the product of two tables. `turned` says of which the rows are taken as columns.
+variant Turned
+    none
+    left
+    right
+end
+
+function product(to: gpu.Table, left: Both, right: Both, turned: Turned) fails AcceleratorError
+    uses accelerator
+    var a = left.full.copy()
+    var b = right.full.copy()
+    if const brief_left = left.brief
+        if const brief_right = right.brief
+            a = brief_left.copy()
+            b = brief_right.copy()
+        end
+    end
+    match turned
+        case none
+            try to.multiply(a, by: b)
+        case left
+            try to.multiply_turned(a, by: b)
+        case right
+            try to.multiply_by_turned(a, by: b)
+    end
+end
+
+// The tables that a step makes on its way, for a number of pieces at a time.
+public record Room
+    pieces: Integer
+    letters: gpu.Table  // a 1 in each row, in the place of its letter
+    layers: List<Layer>
+    last: gpu.Table     // the rows after the last layer
+    done: gpu.Table     // and evened out
+    scores: gpu.Table
+    slope: Both         // the slopes by the rows, on the way back
+    added: Both         // the slopes by what a layer adds to the rows, if some of that was left out
+    part: gpu.Table     // slopes by what a layer adds to them
+    some: gpu.Table
+    of_stretch: gpu.Table
+    wide_slope: Both
+    of_questions: Both
+    of_keys: Both
+    of_gifts: Both
+    of_taken: gpu.Table
+    of_shares: gpu.Table
+    sums: gpu.Table     // of some rows each
+end
+
+// What a layer made of the rows, kept for the way back.
+public record Layer
+    rows: gpu.Table    // as they came in
+    even: Both
+    questions: gpu.Table
+    keys: gpu.Table
+    gifts: gpu.Table
+    shares: gpu.Table  // how much each letter takes from each, for each head
+    taken: Both
+    looked: gpu.Table  // the rows with what looking back added
+    even_again: Both
+    wide: Both
+end
+
+// A model as it is, taken over by the GPU. The learner has to be a new one.
+public function model(from: language_model.Model, learner: learners.Learner, brief: Boolean, leave_out: Float) returns Model fails AcceleratorError
+    uses accelerator
+    if leave_out < 0.0 or leave_out >= 1.0
+        fail AcceleratorError(message: "What is left out is a part from 0 to below 1")
+    end
+    if from.alphabet.length() > 256
+        fail AcceleratorError(message: "The GPU is given a byte for each letter, and this alphabet has {from.alphabet.length()}")
+    end
+    var made = Model(alphabet: from.alphabet.copy(), sizes: from.sizes.copy(), weights: try gpu_weights.weights(learner), brief: brief, leave_out: leave_out, seed: 0, products: [], rooms: [])
+    for one in from.weights
+        const columns = one.shape[one.shape.length() - 1]
+        try made.weights.add(one.numbers.length().divided_by(columns), columns: columns, numbers: one.numbers)
+    end
+    for index, one in from.weights
+        const inside = index > 1 and index < from.weights.length() - 1  // of the layers, where the large products are
+        made.products.add(try with_brief(made.weights.tables[index], brief: brief and inside and one.shape.length() == 2))
+    end
+    return made
+end
+
+// What the model has become, as one of language_model.primer.
+public function to_model(self: Model) returns language_model.Model fails AcceleratorError
+    uses accelerator
+    var weights: List<tensors.Tensor> = []
+    for index, shape in language_model.shapes_of(self.sizes, letters: self.alphabet.length())
+        weights.add(tensors.of(try self.weights.tables[index].take_floats(), shape: shape) else fail AcceleratorError(message: error.message.copy()))
+    end
+    return language_model.Model(alphabet: self.alphabet.copy(), sizes: self.sizes.copy(), weights: move weights)
+end
+
+// Letters of the alphabet as a table that pieces are taken from.
+public function text_table(numbers: List<Integer>) returns gpu.Table fails AcceleratorError
+    uses accelerator
+    var data: Bytes = []
+    for one in numbers
+        data.add(one.to_byte() else fail AcceleratorError(message: "The letter {one} does not go into a byte"))
+    end
+    return try gpu.of_bytes(data, columns: 1)
+end
+
+// Gives back all the memory that it has of the GPU.
+public function free(self: Model)
+    uses accelerator
+    self.weights.free()
+    for one in self.products
+        if const table = one.brief
+            table.free()
+        end
+    end
+    for room in self.rooms
+        for one in [room.letters.copy(), room.last.copy(), room.done.copy(), room.scores.copy(), room.part.copy(), room.some.copy(), room.of_stretch.copy(), room.of_taken.copy(), room.of_shares.copy(), room.sums.copy()]
+            one.free()
+        end
+        for one in [room.slope.copy(), room.added.copy(), room.wide_slope.copy(), room.of_questions.copy(), room.of_keys.copy(), room.of_gifts.copy()]
+            one.free_both()
+        end
+        for layer in room.layers
+            for one in [layer.rows.copy(), layer.questions.copy(), layer.keys.copy(), layer.gifts.copy(), layer.shares.copy(), layer.looked.copy()]
+                one.free()
+            end
+            for one in [layer.even.copy(), layer.taken.copy(), layer.even_again.copy(), layer.wide.copy()]
+                one.free_both()
+            end
+        end
+    end
+end
+
+function free_both(self: Both)
+    uses accelerator
+    self.full.free()
+    if const table = self.brief
+        table.free()
+    end
+end
+
+// The place of the room for this many pieces, which is made the first time.
+function room_for(change self: Model, pieces: Integer) returns Integer fails AcceleratorError
+    uses accelerator
+    for index, room in self.rooms
+        if room.pieces == pieces
+            return index
+        end
+    end
+    const rows = pieces * self.sizes.span
+    const width = self.sizes.width
+    const fits = self.sizes.span * self.sizes.heads
+    var layers: List<Layer> = []
+    for layer in range(0, below: self.sizes.layers)
+        layers.add(Layer(rows: try gpu.floats(rows, columns: width), even: try both(rows, columns: width, brief: self.brief), questions: try gpu.floats(rows, columns: width), keys: try gpu.floats(rows, columns: width), gifts: try gpu.floats(rows, columns: width), shares: try gpu.floats(rows, columns: fits), taken: try both(rows, columns: width, brief: self.brief), looked: try gpu.floats(rows, columns: width), even_again: try both(rows, columns: width, brief: self.brief), wide: try both(rows, columns: 4 * width, brief: self.brief)))
+    end
+    const letters = self.alphabet.length()
+    self.rooms.add(Room(pieces: pieces, letters: try gpu.floats(rows, columns: letters), layers: move layers, last: try gpu.floats(rows, columns: width), done: try gpu.floats(rows, columns: width), scores: try gpu.floats(rows, columns: letters), slope: try both(rows, columns: width, brief: self.brief), added: try both(rows, columns: width, brief: self.brief), part: try gpu.floats(rows, columns: width), some: try gpu.floats(rows, columns: width), of_stretch: try gpu.floats(rows, columns: width), wide_slope: try both(rows, columns: 4 * width, brief: self.brief), of_questions: try both(rows, columns: width, brief: self.brief), of_keys: try both(rows, columns: width, brief: self.brief), of_gifts: try both(rows, columns: width, brief: self.brief), of_taken: try gpu.floats(rows, columns: width), of_shares: try gpu.floats(rows, columns: fits), sums: try gpu.floats(rows.divided_by(128) + 1, columns: (4 * width).maximum(self.sizes.span * width))))
+    return self.rooms.length() - 1
+end
+
+function heads(self: Model) returns gpu.Heads
+    return gpu.Heads(span: self.sizes.span, count: self.sizes.heads)
+end
+
+// What the fits of questions and keys are multiplied by.
+function softly(self: Model) returns Float
+    return 1.0 / self.sizes.width.divided_by(self.sizes.heads).to_float().square_root()
+end
+
+// Leaves out some of a table, if anything is to be. Each place in the model, in each step, has a seed of its own.
+function drop(self: Model, table: gpu.Table, place: Integer) fails AcceleratorError
+    uses accelerator
+    if self.leave_out > 0.0
+        try table.leave_out(table, part: self.leave_out, seed: self.seed_at(place))
+    end
+end
+
+function seed_at(self: Model, place: Integer) returns Integer
+    return (self.seed * (1 + 2 * self.sizes.layers) + place) % 2147483648
+end
+
+// The slopes by what a layer added to the rows: those by the rows, but for what was left out at this place.
+function slope_added(self: Model, room: Room, place: Integer) returns Both fails AcceleratorError
+    uses accelerator
+    var found = room.slope.copy()
+    if self.leave_out > 0.0
+        found = room.added.copy()
+        try found.full.leave_out(room.slope.full, part: self.leave_out, seed: self.seed_at(place))
+    end
+    try found.settle()
+    return found
+end
+
+// From the letters of some pieces to the scores of what comes after each.
+function forward(self: Model, room: Room, pieces: gpu.Pieces, is_learning: Boolean) fails AcceleratorError
+    uses accelerator
+    const w = self.weights.tables
+    const p = self.products
+    const rows = room.layers[0].rows
+    for one in p
+        try one.settle()
+    end
+    try room.letters.mark(pieces)
+    try rows.multiply(room.letters, by: w[0])
+    try (try rows.seen_as(self.sizes.span * self.sizes.width)).add_row(w[1])
+    if is_learning
+        try self.drop(rows, place: 0)
+    end
+    for index, one in room.layers
+        const first = 2 + 12 * index
+        try one.even.full.even_out(one.rows, stretch: w[first], move_by: w[first + 1])
+        try one.even.settle()
+        try product(one.questions, left: one.even, right: p[first + 2], turned: Turned.none)
+        try product(one.keys, left: one.even, right: p[first + 3], turned: Turned.none)
+        try product(one.gifts, left: one.even, right: p[first + 4], turned: Turned.none)
+        try one.shares.fit(one.questions, other: one.keys, heads: self.heads())
+        try one.shares.soften(self.sizes.span, by: self.softly())
+        try one.taken.full.mix(one.shares, from: one.gifts, turned: false, heads: self.heads())
+        try one.taken.settle()
+        try product(room.some, left: one.taken, right: p[first + 5], turned: Turned.none)
+        if is_learning
+            try self.drop(room.some, place: 1 + 2 * index)
+        end
+        try one.looked.plus(one.rows, other: room.some)
+        try one.even_again.full.even_out(one.looked, stretch: w[first + 6], move_by: w[first + 7])
+        try one.even_again.settle()
+        try product(one.wide.full, left: one.even_again, right: p[first + 8], turned: Turned.none)
+        try one.wide.full.add_row(w[first + 9])
+        try one.wide.full.rectify()
+        try one.wide.settle()
+        try product(room.some, left: one.wide, right: p[first + 10], turned: Turned.none)
+        try room.some.add_row(w[first + 11])
+        if is_learning
+            try self.drop(room.some, place: 2 + 2 * index)
+        end
+        var next = room.last.copy()
+        if index + 1 < room.layers.length()
+            next = room.layers[index + 1].rows.copy()
+        end
+        try next.plus(one.looked, other: room.some)
+    end
+    const last = 2 + 12 * self.sizes.layers
+    try room.done.even_out(room.last, stretch: w[last], move_by: w[last + 1])
+    try room.scores.multiply(room.done, by: w[last + 2])
+end
+
+// The way back through an evening out of `from`, by weights from `first` on. `part` has the slopes by what it made.
+function norm_back(self: Model, room: Room, part: gpu.Table, from: gpu.Table, first: Integer) fails AcceleratorError
+    uses accelerator
+    try self.weights.slopes[first + 1].sum_many_rows(part, sums: room.sums)
+    try part.even_back(room.of_stretch, from: from, stretch: self.weights.tables[first])
+    try self.weights.slopes[first].sum_many_rows(room.of_stretch, sums: room.sums)
+end
+
+// From the slopes by the scores to those by all the weights.
+function backward(self: Model, room: Room) fails AcceleratorError
+    uses accelerator
+    const w = self.weights.tables
+    const p = self.products
+    const slopes = self.weights.slopes
+    const last = 2 + 12 * self.sizes.layers
+    try slopes[last + 2].multiply_turned(room.done, by: room.scores)
+    try room.slope.full.multiply_by_turned(room.scores, by: w[last + 2])
+    try self.norm_back(room, part: room.slope.full, from: room.last, first: last)
+    for back in range(0, below: self.sizes.layers)
+        const index = self.sizes.layers - 1 - back
+        const one = room.layers[index]
+        const first = 2 + 12 * index
+        // the small network
+        const added = try self.slope_added(room, place: 2 + 2 * index)
+        try product(slopes[first + 10], left: one.wide, right: added, turned: Turned.left)
+        try slopes[first + 11].sum_many_rows(added.full, sums: room.sums)
+        try product(room.wide_slope.full, left: added, right: p[first + 10], turned: Turned.right)
+        try room.wide_slope.full.rectify_back(one.wide.full)
+        try room.wide_slope.settle()
+        try product(slopes[first + 8], left: one.even_again, right: room.wide_slope, turned: Turned.left)
+        try slopes[first + 9].sum_many_rows(room.wide_slope.full, sums: room.sums)
+        try product(room.part, left: room.wide_slope, right: p[first + 8], turned: Turned.right)
+        try self.norm_back(room, part: room.part, from: one.looked, first: first + 6)
+        try room.slope.full.blend(room.part, keep: 1.0, by: 1.0)
+        // looking back
+        const looked = try self.slope_added(room, place: 1 + 2 * index)
+        try product(slopes[first + 5], left: one.taken, right: looked, turned: Turned.left)
+        try product(room.of_taken, left: looked, right: p[first + 5], turned: Turned.right)
+        try room.of_shares.fit(room.of_taken, other: one.gifts, heads: self.heads())
+        try room.of_shares.soften_back(one.shares, span: self.sizes.span, by: self.softly())
+        try room.of_questions.full.mix(room.of_shares, from: one.keys, turned: false, heads: self.heads())
+        try room.of_keys.full.mix(room.of_shares, from: one.questions, turned: true, heads: self.heads())
+        try room.of_gifts.full.mix(one.shares, from: room.of_taken, turned: true, heads: self.heads())
+        for place, by in [room.of_questions.copy(), room.of_keys.copy(), room.of_gifts.copy()]
+            try by.settle()
+            try product(slopes[first + 2 + place], left: one.even, right: by, turned: Turned.left)
+            if place == 0
+                try product(room.part, left: by, right: p[first + 2], turned: Turned.right)
+            else
+                try product(room.some, left: by, right: p[first + 2 + place], turned: Turned.right)
+                try room.part.blend(room.some, keep: 1.0, by: 1.0)
+            end
+        end
+        try self.norm_back(room, part: room.part, from: one.rows, first: first)
+        try room.slope.full.blend(room.part, keep: 1.0, by: 1.0)
+    end
+    try self.drop(room.slope.full, place: 0)
+    try slopes[0].multiply_turned(room.letters, by: room.slope.full)
+    try slopes[1].sum_many_rows(try room.slope.full.seen_as(self.sizes.span * self.sizes.width), sums: room.sums)
+end
+
+// One step of learning from `count` pieces. How wrong the model was about each letter goes into `off`.
+public function learn(change self: Model, pieces: gpu.Pieces, count: Integer, off: gpu.Table, rate: Float) fails AcceleratorError
+    uses accelerator
+    const place = try self.room_for(count)
+    const room = self.rooms[place].copy()
+    try self.forward(room, pieces: pieces, is_learning: true)
+    try room.scores.judge_next(pieces, off: off)
+    try self.backward(room)
+    try self.weights.improve(rate)
+    self.seed = self.seed + 1
+end
+
+// Puts how wrong the model is about each letter of some pieces into `off`, without learning from them.
+public function test(change self: Model, pieces: gpu.Pieces, count: Integer, off: gpu.Table) fails AcceleratorError
+    uses accelerator
+    const place = try self.room_for(count)
+    const room = self.rooms[place].copy()
+    try self.forward(room, pieces: pieces, is_learning: false)
+    try room.scores.judge_next(pieces, off: off)
+end
+
+// Goes on from `beginning` for `count` letters, as `write` of language_model.primer does.
+public function write(change self: Model, beginning: Text, count: Integer, warmth: Float, change generator: rng.Rng) returns Text fails AcceleratorError
+    uses accelerator
+    if beginning.is_empty() or warmth <= 0.0
+        fail AcceleratorError(message: "Writing needs a letter to begin with, and a warmth above 0")
+    end
+    var letters = language_model.numbers_in(beginning, alphabet: self.alphabet) else fail AcceleratorError(message: error.message.copy())
+    const place = try self.room_for(1)
+    const room = self.rooms[place].copy()
+    const starts = try gpu.table(1, columns: 1, kind: gpu.Kind.integer)
+    const text = try gpu.table(self.sizes.span + 1, columns: 1, kind: gpu.Kind.byte)
+    var written: List<Text> = []
+    for time in range(0, below: count)
+        // the last letters that it can look at, and any others after them: nothing is taken from those
+        const seen = letters.length().minimum(self.sizes.span)
+        var data: Bytes = []
+        for letter in letters.slice(letters.length() - seen, length: seen)
+            data.add(letter.to_byte() else 0)
+        end
+        data.add_all(Bytes.zeros(self.sizes.span + 1 - seen))
+        try text.put_bytes(data)
+        try self.forward(room, pieces: gpu.Pieces(text: text.copy(), starts: starts.copy(), first: 0, span: self.sizes.span), is_learning: false)
+        const scores = (try room.scores.take_floats()).slice((seen - 1) * self.alphabet.length(), length: self.alphabet.length())
+        const last = tensors.of(scores.map(function(one) one / warmth), shape: [1, self.alphabet.length()]) else fail AcceleratorError(message: error.message.copy())
+        const chances = gradients.chances_of(last) else fail AcceleratorError(message: error.message.copy())
+        const letter = language_model.drawn(chances.numbers, by: generator.float())
+        letters.add(letter)
+        written.add(self.alphabet[letter].copy())
+    end
+    starts.free()
+    text.free()
+    return written.join("")
+end

@@ -40,7 +40,7 @@ end
 // ----- the weights -----
 
 // The shape of each of its tables of weights.
-function shapes_of(sizes: Sizes, letters: Integer) returns List<List<Integer>>
+public function shapes_of(sizes: Sizes, letters: Integer) returns List<List<Integer>>
     const width = sizes.width
     var shapes = [[letters, width], [sizes.span, width]]
     for layer in range(0, below: sizes.layers)
@@ -90,8 +90,13 @@ end
 
 // The number of each letter of a text.
 public function numbers_of(self: Model, text: Text) returns List<Integer> fails Problem
+    return try numbers_in(text, alphabet: self.alphabet)
+end
+
+public function numbers_in(text: Text, alphabet: List<Text>) returns List<Integer> fails Problem
+    example (numbers_in("bab", alphabet: ["a", "b"]) else []) == [1, 0, 1]
     var places: Map<Text, Integer> = [:]
-    for index, letter in self.alphabet
+    for index, letter in alphabet
         places.set(letter.copy(), value: index)
     end
     var found: List<Integer> = []
@@ -296,7 +301,7 @@ function go_on(self: Model, move letters: List<Integer>, count: Integer, warmth:
 end
 
 // The place where the chances, added up from the first, pass `by`.
-function drawn(chances: List<Float>, by: Float) returns Integer
+public function drawn(chances: List<Float>, by: Float) returns Integer
     example drawn([0.25, 0.5, 0.25], by: 0.1) == 0
     example drawn([0.25, 0.5, 0.25], by: 0.7) == 1
     example drawn([0.25, 0.5, 0.25], by: 1.0) == 2

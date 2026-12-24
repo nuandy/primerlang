@@ -1,0 +1,143 @@
+// Learns to write like Shakespeare, as shakespeare.primer does, on the GPU of a Mac and its tensor cores.
+//
+//     primer build examples/tensors/shakespeare_fast.primer -o /tmp/shakespeare_fast
+//     /tmp/shakespeare_fast learn 3500           # 3500 steps, and keeps the model in shakespeare/model.bin
+//     /tmp/shakespeare_fast learn 3000 small     # a model as small as that of shakespeare.primer
+//     /tmp/shakespeare_fast write "ROMEO:" 800   # goes on for 800 letters
+//
+// Either program writes with the models of both. It takes a Mac with Apple's processors and macOS 26 or later.
+module shakespeare_fast
+
+import primer.clock
+import primer.console
+import primer.environment
+import primer.random
+import primer.rng
+import accelerated_model
+import gpu
+import language_model
+import layers
+import learners
+import plays
+
+function problem_of(error_found: AcceleratorError) returns language_model.Problem
+    return language_model.Problem(message: error_found.message.copy())
+end
+
+function learn(count: Integer, is_small: Boolean) fails language_model.Problem
+    uses accelerator, clock, console, random
+    uses files under "shakespeare/"
+    uses network to "raw.githubusercontent.com"
+    const card = gpu.ready() else fail problem_of(error)
+    const text = try plays.text()
+    var generator = rng.from_seed(1)
+    var sizes = language_model.Sizes(span: 128, width: 256, heads: 4, layers: 6)
+    if is_small
+        sizes = language_model.Sizes(span: 64, width: 128, heads: 4, layers: 4)
+    end
+    const start_model = try language_model.model(language_model.alphabet_of(text), sizes: sizes, generator: change generator)
+    const letters = try start_model.numbers_of(text)
+    const cut = (letters.length() * 9).divided_by(10)
+    console.print("A model of {start_model.size()} numbers learns from {cut} letters on the {card}, and is tested on {letters.length() - cut} others.\n")
+    const model = learn_from(start_model, letters: letters, cut: cut, count: count, is_small: is_small, generator: change generator) else fail problem_of(error)
+    try plays.keep(plays.model_path(), data: model.to_bytes())
+    console.print("\nThe model is in {plays.model_path()}. It writes:\n")
+    console.print(written(model, beginning: "\n", count: 500, generator: change generator) else fail problem_of(error))
+end
+
+function written(model: language_model.Model, beginning: Text, count: Integer, change generator: rng.Rng) returns Text fails AcceleratorError
+    uses accelerator
+    var fast = try accelerated_model.model(model, learner: learners.steps(), brief: false, leave_out: 0.0)
+    const text = try fast.write(beginning, count: count, warmth: 0.8, generator: change generator)
+    fast.free()
+    return text
+end
+
+function write(beginning: Text, count: Integer) fails language_model.Problem
+    uses accelerator, console, random
+    uses files under "shakespeare/"
+    const card = gpu.ready() else fail problem_of(error)
+    const model = try plays.model()
+    var generator = rng.from_seed(random.integer(1, to: 1000000000))
+    console.print("{beginning}{written(model, beginning: beginning, count: count, generator: change generator) else fail problem_of(error)}")
+end
+
+// The places of some pieces, and room for how wrong the model is about their letters.
+record Batch
+    pieces: gpu.Pieces
+    off: gpu.Table
+end
+
+function batch(text: gpu.Table, count: Integer, span: Integer) returns Batch fails AcceleratorError
+    uses accelerator
+    const starts = try gpu.table(count, columns: 1, kind: gpu.Kind.integer)
+    return Batch(pieces: gpu.Pieces(text: text.copy(), starts: starts.copy(), first: 0, span: span), off: try gpu.floats(count * span, columns: 1))
+end
+
+function learn_from(start_model: language_model.Model, letters: List<Integer>, cut: Integer, count: Integer, is_small: Boolean, change generator: rng.Rng) returns language_model.Model fails AcceleratorError
+    uses accelerator, clock, console
+    const at_once = 64    // pieces in a step
+    const in_a_row = 250  // steps that are asked for before the program looks at how it goes
+    const span = start_model.sizes.span
+    var most: Float = 0.001
+    var leave_out: Float = 0.2
+    if is_small
+        most = 0.002
+        leave_out = 0.0
+    end
+    var model = try accelerated_model.model(start_model, learner: learners.adamw(0.01), brief: not is_small, leave_out: leave_out)
+    const text = try accelerated_model.text_table(letters)
+    const known = try batch(text, count: in_a_row * at_once, span: span)
+    const unseen = layers.steps(cut, below: letters.length() - span, by: span)
+    const tests = try batch(text, count: unseen.length(), span: span)
+    try tests.pieces.starts.put_integers(unseen)
+    const started = clock.now()
+    for first in layers.steps(0, below: count, by: in_a_row)
+        const steps = in_a_row.minimum(count - first)
+        var starts: List<Integer> = []
+        for piece in range(0, below: steps * at_once)
+            starts.add(generator.integer(0, to: cut - span - 1))
+        end
+        try known.pieces.starts.put_integers(starts)
+        for step in range(0, below: steps)
+            try model.learn(gpu.Pieces(text: text.copy(), starts: known.pieces.starts.copy(), first: step * at_once, span: span), count: at_once, off: known.off, rate: plays.rate_at(first + step + 1, of: count, most: most))
+        end
+        const wrong = try mean_of(known.off, count: steps * at_once * span)
+        for from in layers.steps(0, below: unseen.length(), by: at_once)
+            try model.test(gpu.Pieces(text: text.copy(), starts: tests.pieces.starts.copy(), first: from, span: span), count: at_once.minimum(unseen.length() - from), off: tests.off)
+        end
+        const other = try mean_of(tests.off, count: unseen.length() * span)
+        console.print("step {first + steps}: off by {wrong.to_text(places: 3)}, and by {other.to_text(places: 3)} on the others, after {(clock.now() - started).to_text(places: 0)} s")
+    end
+    return try model.to_model()
+end
+
+function mean_of(off: gpu.Table, count: Integer) returns Float fails AcceleratorError
+    uses accelerator
+    var sum: Float = 0.0
+    for one in (try off.take_floats()).slice(0, length: count)
+        sum = sum + one
+    end
+    return sum / count.to_float()
+end
+
+function main()
+    uses accelerator, clock, console, environment, random
+    uses files under "shakespeare/"
+    uses network to "raw.githubusercontent.com"
+    const words = environment.arguments()
+    if (words.length() == 2 or (words.length() == 3 and words[2] == "small")) and words[0] == "learn"
+        const count = words[1].to_integer() else 0
+        if count > 0
+            learn(count, is_small: words.length() == 3) else console.print(error.message)
+            return
+        end
+    else if words.length() == 3 and words[0] == "write"
+        const count = words[2].to_integer() else 0
+        if count > 0
+            write(words[1], count: count) else console.print(error.message)
+            return
+        end
+    end
+    console.print("Say what to do, such as: shakespeare_fast learn 3500, or: shakespeare_fast write \"ROMEO:\" 800")
+end

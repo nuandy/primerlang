@@ -82,8 +82,8 @@ public function file_of(network: accelerated.Network, batch: Integer) returns By
     for index in range(0, below: count)
         const rows = network.sizes[index]
         const columns = network.sizes[index + 1]
-        const weights = field_of(1, value: turned(try network.weights[index].take(), rows: rows, columns: columns))
-        const bias = field_of(1, value: try network.weights[count + index].take())
+        const weights = field_of(1, value: turned(try network.weights.tables[index].take(), rows: rows, columns: columns))
+        const bias = field_of(1, value: try network.weights.tables[count + index].take())
         const what = together([number_field(1, value: rows), number_field(2, value: columns), number_field(10, value: 1), field_of(20, value: weights), field_of(21, value: bias)])
         if index + 1 == count
             parts.add(layer("layer {index}", from: from, to: "scores", kind: inner_product, what: what))

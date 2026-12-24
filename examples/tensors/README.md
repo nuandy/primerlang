@@ -4,7 +4,7 @@ A small version of what is at the heart of PyTorch: blocks of numbers with any n
 **automatic gradients**, which say how much each number that went into a calculation changes the result. That
 is what a neural network learns by.
 
-It is all Primer: no C, no Python, no other library. `digits_fast.primer` also uses the GPU of a Mac, whose programs
+It is all Primer: no C, no Python, no other library. `digits_fast.primer` and `shakespeare_fast.primer` also use the GPU of a Mac, whose programs
 have to be in Metal's language: see [On the GPU](#on-the-gpu-of-a-mac).
 
     primer run examples/tensors/xor.primer            a small network learns "one or the other, but not both"
@@ -43,11 +43,15 @@ console.print("{tape.result(y)} {slopes.for_value(x)}")         // 12.0 7.0
 | `mnist.primer` | The handwritten digits: fetching them, and drawing them |
 | `xor.primer`, `digits.primer`, `shakespeare.primer` | The examples |
 | `gpu.primer` | Tables on the GPU, and what is done with them there |
+| `gpu_weights.primer` | Weights there, and how a learner changes them |
+| `accelerated_model.primer`, `shakespeare_fast.primer` | The language model on the GPU, and the example |
+| `plays.primer` | Shakespeare's plays: fetching them, and keeping the model |
 | `accelerated.primer`, `core_ml.primer`, `digits_fast.primer` | A `Network` on the GPU, the same as a file for the Neural Engine, and the example |
 | `check_graph.primer`, `check/against_torch.py` | Random calculations, worked out here and by PyTorch, and every gradient compared |
 | `check_layers.primer`, `check/layers_against_torch.py` | Random networks that learn, each in one of the six ways, here and in PyTorch, and every weight compared |
 | `check_language_model.primer`, `check/language_model_against_torch.py` | The same for random language models |
 | `check_accelerated.primer` | Random networks that learn on the GPU and with `layers.primer`, and how far apart they end up |
+| `check_accelerated_model.primer` | The same for language models |
 
 ## A language model
 
@@ -93,6 +97,8 @@ Seconds for one step of learning, on an M5 Pro:
 | PyTorch on the processor, 64-bit numbers | 0.072 |
 | PyTorch on the processor, 32-bit numbers | 0.028 |
 | PyTorch on the GPU, 32-bit numbers | 0.008 |
+
+On the GPU this takes 0.008 too: see [the same on the GPU](#the-language-model-on-the-gpu).
 
 ## Ways to learn
 
@@ -160,7 +166,7 @@ What makes up for some of that:
 
 It takes a Mac with Apple's processors and macOS 26 or later. There is no C: Primer's own
 [`primer.accelerator`](../../docs/accelerator.md) talks to the GPU and the Neural Engine. What the GPU itself runs,
-about 90 lines at the start of `gpu.primer`, is in Metal's language, the only one it takes.
+about 230 lines at the start of `gpu.primer`, is in Metal's language, the only one it takes.
 
 - **The GPU learns.** Its programs multiply with Apple's `matmul2d`, which the tensor cores in the GPU of an M5 work
   out. A program in Primer asks for the next steps while the GPU does the last ones.
@@ -184,8 +190,53 @@ The GPU rounds in its own way, so the promise of the same result on every machin
 `check_accelerated.primer` has it learn beside `layers.primer`: over 200 random networks with each of RMSProp and
 Adam, half ended up less than 0.000001 apart, as PyTorch's do between 32 and 64 bits.
 
+### The language model on the GPU
+
+    primer build examples/tensors/shakespeare_fast.primer -o /tmp/shakespeare_fast
+    /tmp/shakespeare_fast learn 3500                  a larger model, of 4,798,976 numbers
+    /tmp/shakespeare_fast learn 3000 small            the same model as on the processor
+    /tmp/shakespeare_fast write "ROMEO:" 800
+
+The small model learns in 24 s what takes 472 s on the processor, and how wrong it is on the way is the same to three
+places. The larger one has 6 layers, 256 numbers for a letter and 128 letters to look back at:
+
+    step 250: off by 2.486, and by 2.040 on the others, after 10 s
+    ...
+    step 3500: off by 1.172, and by 1.473 on the others, after 138 s
+
+It writes, after `ROMEO:`
+
+    I have made a gall; and by my head,
+    I'll light to give thee that all thy brother.
+
+    ROMEO:
+    I talk no more of that, my son, lord, I will not;
+    Give me my army approach presence.
+
+    ROMEO:
+    I say, sir, I fear, here is it wounded the youth:
+    That thou hast lived; come to be your charity.
+
+In each step it leaves out a fifth of what goes into the rows (dropout). Without that it would soon know the plays by
+heart, and with it that still begins after some 3,500 steps: it gets better at the plays, and worse at the tenth that
+it has not seen.
+
+Seconds for one step of 64 pieces, on an M5 Pro with 16 GPU cores:
+
+| Letters to look back at, width, layers | Numbers | This | PyTorch | This, 16 bits | PyTorch, 16 bits |
+|---|---|---|---|---|---|
+| 64, 128, 4 | 816,128 | 0.0078 | 0.0079 | 0.0068 | 0.0072 |
+| 128, 256, 6 | 4,798,976 | 0.061 | 0.066 | 0.038 | 0.043 |
+| 256, 384, 6 | 10,786,560 | 0.264 | 0.278 | 0.152 | 0.161 |
+
+"16 bits" is for the products of the layers: the weights keep their 32. The larger model learns that way, and is no
+worse for it: with 32 bits it was off by 1.479 in the end, after 219 s.
+
+`check_accelerated_model.primer` has random models learn here and with `language_model.primer`. Over 100 of them,
+taking plain steps, half ended up less than 0.0000003 apart, and all less than 0.0002. All 100 write the same letters.
+
 ## What it does not do
 
-There is one loss function, for choosing among answers. Only the networks of `layers.primer` learn on the GPU, not the
-language model or any other calculation on a `Tape`, and only on a Mac. The language model is saved without what its
+There is one loss function, for choosing among answers. Only the networks of `layers.primer` and the language model
+learn on the GPU, not any calculation on a `Tape`, and only on a Mac. The language model is saved without what its
 learner remembers, so learning cannot be taken up again where it stopped.

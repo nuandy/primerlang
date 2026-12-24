@@ -1,0 +1,64 @@
+// The weights of a network on the GPU, with what a learner remembers about them.
+module gpu_weights
+
+import gpu
+import learners
+
+public record Weights
+    learner: learners.Learner  // how they learn: what that remembers is in the tables below
+    tables: List<gpu.Table>
+    slopes: List<gpu.Table>
+    paces: List<gpu.Table>
+    squares: List<gpu.Table>
+end
+
+// Room for weights. The learner has to be a new one.
+public function weights(learner: learners.Learner) returns Weights fails AcceleratorError
+    if not learner.shapes.is_empty()
+        fail AcceleratorError(message: "This learner has been changing another network")
+    end
+    return Weights(learner: learner.copy(), tables: [], slopes: [], paces: [], squares: [])
+end
+
+public function add(change self: Weights, rows: Integer, columns: Integer, numbers: List<Float>) fails AcceleratorError
+    uses accelerator
+    const table = try gpu.floats(rows, columns: columns)
+    try table.put_floats(numbers)
+    self.tables.add(table.copy())
+    self.slopes.add(try gpu.floats(rows, columns: columns))
+    if self.learner.way == learners.Way.by_pace or self.learner.way == learners.Way.by_both
+        self.paces.add(try gpu.floats(rows, columns: columns))
+    end
+    if self.learner.way == learners.Way.by_squares or self.learner.way == learners.Way.by_both
+        self.squares.add(try gpu.floats(rows, columns: columns))
+    end
+end
+
+public function free(self: Weights)
+    uses accelerator
+    for tables in [self.tables.copy(), self.slopes.copy(), self.paces.copy(), self.squares.copy()]
+        for one in tables
+            one.free()
+        end
+    end
+end
+
+// Changes the weights by their slopes, as `Learner.improve` does.
+public function improve(change self: Weights, rate: Float) fails AcceleratorError
+    uses accelerator
+    self.learner.early = self.learner.early * self.learner.keep
+    self.learner.early_squares = self.learner.early_squares * self.learner.keep_squares
+    for index, table in self.tables
+        const slope = self.slopes[index]
+        if self.learner.way == learners.Way.by_pace
+            try self.paces[index].blend(slope, keep: self.learner.keep, by: 1.0)
+            try table.blend(self.paces[index], keep: 1.0, by: 0.0 - rate)
+        else if self.learner.way == learners.Way.by_squares
+            try table.step_by_squares(self.squares[index], slope: slope, keep_squares: self.learner.keep_squares, rate: rate)
+        else if self.learner.way == learners.Way.by_both
+            try table.step_by_both(self.paces[index], squares: self.squares[index], slope: slope, keep: self.learner.keep, keep_squares: self.learner.keep_squares, step: rate / (1.0 - self.learner.early), larger: 1.0 / (1.0 - self.learner.early_squares).square_root(), shrink: 1.0 - rate * self.learner.shrink)
+        else
+            try table.blend(slope, keep: 1.0, by: 0.0 - rate)
+        end
+    end
+end
