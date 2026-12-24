@@ -1,4 +1,4 @@
-// Networks of chance sizes that learn on the GPU as well as with layers.primer, from the same questions in the same
+// Networks of chance sizes that learn on the GPU as well as on the processor, from the same questions in the same
 // steps: how far apart the two end up. The GPU has 32 bits, or 16 in its products with `brief`, so they are close
 // and not the same.
 //
@@ -9,11 +9,8 @@ module check_accelerated
 import primer.console
 import primer.environment
 import primer.rng
-import accelerated
-import gpu
-import layers
-import learners
-import tensors
+import primer.undercoat
+import primer.undercoat_gpu
 
 record Apart
     weights: Float  // the largest difference between two weights
@@ -21,11 +18,11 @@ record Apart
     moved: Float    // the largest change of a weight, to compare with
 end
 
-function trouble_of(shape: tensors.ShapeError) returns AcceleratorError
+function trouble_of(shape: undercoat.ShapeError) returns AcceleratorError
     return AcceleratorError(message: shape.message.copy())
 end
 
-function furthest(one: layers.Network, other: layers.Network) returns Float
+function furthest(one: undercoat.Network, other: undercoat.Network) returns Float
     var most: Float = 0.0
     for index, table in one.weights
         for place, x in table.numbers
@@ -46,10 +43,10 @@ function run(way: Text, brief: Boolean, change generator: rng.Rng) returns Apart
     for layer in range(1, to: generator.integer(1, to: 3))
         sizes.add(generator.integer(2, to: largest))
     end
-    var slow = layers.network(sizes, generator: change generator)
+    var slow = undercoat.network(sizes, generator: change generator)
     const before = slow.copy()
-    var learner = learners.named(way) else fail AcceleratorError(message: "There is no learner {way}")
-    var fast = try accelerated.network(slow, learner: learner, brief: brief)
+    var learner = undercoat.learner_named(way) else fail AcceleratorError(message: "There is no learner {way}")
+    var fast = try undercoat_gpu.network(slow, learner: learner, brief: brief)
     var rate = generator.float() * 0.1
     if way != "steps" and way != "momentum"
         rate = rate * 0.1
@@ -63,11 +60,11 @@ function run(way: Text, brief: Boolean, change generator: rng.Rng) returns Apart
         order.add(place)
     end
     generator.shuffle(change order)
-    const images = try gpu.of_bytes(data, columns: sizes[0])
-    const labels = try gpu.of_bytes(said, columns: 1)
-    const places = try gpu.table(many, columns: 1, kind: gpu.Kind.integer)
+    const images = try undercoat_gpu.of_bytes(data, columns: sizes[0])
+    const labels = try undercoat_gpu.of_bytes(said, columns: 1)
+    const places = try undercoat_gpu.table(many, columns: 1, kind: undercoat_gpu.Kind.integer)
     try places.put_integers(order)
-    const off = try gpu.floats(many, columns: 1)
+    const off = try undercoat_gpu.floats(many, columns: 1)
 
     var from = 0
     var sum: Float = 0.0
@@ -82,7 +79,7 @@ function run(way: Text, brief: Boolean, change generator: rng.Rng) returns Apart
                 numbers.add(data[at].to_integer().to_float() / 255.0)
             end
         end
-        const asked = tensors.from_list(move numbers, shape: [rows, sizes[0]]) else fail trouble_of(error)
+        const asked = undercoat.tensor_from(move numbers, shape: [rows, sizes[0]]) else fail trouble_of(error)
         const wrong = slow.learn(move asked, labels: answers, learner: change learner, rate: rate) else fail trouble_of(error)
         sum = sum + wrong * rows.to_float()
         from = from + rows
@@ -99,7 +96,7 @@ end
 function main() fails AcceleratorError
     uses console, environment
     uses accelerator
-    const card = try gpu.ready()
+    const card = try undercoat_gpu.ready()
     const words = environment.arguments()  // how many networks for each way to learn, a number that they are drawn from, and `brief`
     const count = words[0].to_integer() else 0
     const seed = words[1].to_integer() else 0

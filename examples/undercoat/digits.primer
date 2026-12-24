@@ -1,6 +1,6 @@
 // Learns to read handwritten digits: the 70,000 of the MNIST collection, which it fetches the first time.
 //
-//     primer build examples/tensors/digits.primer -o /tmp/digits && /tmp/digits
+//     primer build examples/undercoat/digits.primer -o /tmp/digits && /tmp/digits
 //
 // It goes 5 times through them, and keeps them in `mnist/`. `/tmp/digits 10 adam` goes 10 times, and learns in
 // another way: `steps`, `momentum` (when you name none), `adagrad`, `rmsprop`, `adam` or `adamw`.
@@ -11,22 +11,20 @@ import primer.clock
 import primer.console
 import primer.environment
 import primer.rng
-import layers
-import learners
+import primer.undercoat
 import mnist
-import tensors
 
 // ----- between dots and numbers -----
 
 // The images at these places, as a table with one in each row, from 0.0 (paper) to 1.0 (ink).
-function table_of(digits: mnist.Digits, places: List<Integer>) returns tensors.Tensor fails tensors.ShapeError
+function table_of(digits: mnist.Digits, places: List<Integer>) returns undercoat.Tensor fails undercoat.ShapeError
     var numbers: List<Float> = []
     for place in places
         for dot in range(place * mnist.dots(), below: (place + 1) * mnist.dots())
             numbers.add(digits.images[dot].to_integer().to_float() / 255.0)
         end
     end
-    return try tensors.from_list(move numbers, shape: [places.length(), mnist.dots()])
+    return try undercoat.tensor_from(move numbers, shape: [places.length(), mnist.dots()])
 end
 
 function labels_of(digits: mnist.Digits, places: List<Integer>) returns List<Integer>
@@ -37,13 +35,13 @@ end
 
 // Some digits to learn from in one step.
 record Batch
-    images: tensors.Tensor
+    images: undercoat.Tensor
     labels: List<Integer>
 end
 
 // Makes the batches ready, a few ahead of the network that learns from them.
-function prepare(digits: mnist.Digits, order: List<Integer>, size: Integer, ready: Channel<Batch>) fails tensors.ShapeError
-    for from in layers.steps(0, below: order.length(), by: size)
+function prepare(digits: mnist.Digits, order: List<Integer>, size: Integer, ready: Channel<Batch>) fails undercoat.ShapeError
+    for from in undercoat.starts(0, below: order.length(), by: size)
         const places = order.slice(from, length: size.minimum(order.length() - from))
         ready.send(Batch(images: try table_of(digits, places: places), labels: labels_of(digits, places: places)))
     end
@@ -51,11 +49,11 @@ function prepare(digits: mnist.Digits, order: List<Integer>, size: Integer, read
 end
 
 // Goes once through the digits, in this order. Gives how wrong the network was on the way.
-function learn_from(digits: mnist.Digits, order: List<Integer>, change network: layers.Network, change learner: learners.Learner, rate: Float) returns Float fails tensors.ShapeError
+function learn_from(digits: mnist.Digits, order: List<Integer>, change network: undercoat.Network, change learner: undercoat.Learner, rate: Float) returns Float fails undercoat.ShapeError
     const size = 128
     const ready = Channel<Batch>(capacity: 4)
     var wrong: Float = 0.0
-    var failed: tensors.ShapeError? = nothing
+    var failed: undercoat.ShapeError? = nothing
     try together
         start prepare(digits, order: order, size: size, ready: ready)
         for batch in ready
@@ -74,16 +72,16 @@ function learn_from(digits: mnist.Digits, order: List<Integer>, change network: 
 end
 
 // What the network answers for `count` images from `from` on.
-function read(network: layers.Network, digits: mnist.Digits, from: Integer, count: Integer) returns List<Integer> fails tensors.ShapeError
+function read(network: undercoat.Network, digits: mnist.Digits, from: Integer, count: Integer) returns List<Integer> fails undercoat.ShapeError
     const places = range(from, below: from + count)
-    return layers.answers(try network.scores(try table_of(digits, places: places)))
+    return undercoat.answers(try network.scores(try table_of(digits, places: places)))
 end
 
 // What it answers for all of them, shared out among tasks.
-function read_all(network: layers.Network, digits: mnist.Digits) returns List<Integer> fails tensors.ShapeError
+function read_all(network: undercoat.Network, digits: mnist.Digits) returns List<Integer> fails undercoat.ShapeError
     var parts: List<List<Integer>> = []
     try together
-        for from in layers.steps(0, below: digits.labels.length(), by: 500)
+        for from in undercoat.starts(0, below: digits.labels.length(), by: 500)
             start read(network, digits: digits, from: from, count: 500.minimum(digits.labels.length() - from))
         end
     end into parts
@@ -96,7 +94,7 @@ function read_all(network: layers.Network, digits: mnist.Digits) returns List<In
     return found
 end
 
-function run(times: Integer, change learner: learners.Learner, rate: Float) fails mnist.Problem
+function run(times: Integer, change learner: undercoat.Learner, rate: Float) fails mnist.Problem
     uses clock, console, random
     uses files under "mnist/"
     uses network to "ossci-datasets.s3.amazonaws.com"
@@ -105,10 +103,10 @@ function run(times: Integer, change learner: learners.Learner, rate: Float) fail
     learn_and_show(train, test: test, times: times, learner: change learner, rate: rate) else fail mnist.Problem(message: error.message.copy())
 end
 
-function learn_and_show(train: mnist.Digits, test: mnist.Digits, times: Integer, change learner: learners.Learner, rate: Float) fails tensors.ShapeError
+function learn_and_show(train: mnist.Digits, test: mnist.Digits, times: Integer, change learner: undercoat.Learner, rate: Float) fails undercoat.ShapeError
     uses clock, console
     var generator = rng.from_seed(1)
-    var network = layers.network([mnist.dots(), 128, 10], generator: change generator)
+    var network = undercoat.network([mnist.dots(), 128, 10], generator: change generator)
     console.print("A network of {network.size()} numbers learns from {train.labels.length()} digits, and is tested on {test.labels.length()} others.\n")
     var order = range(0, below: train.labels.length())
     var found = try read_all(network, digits: test)
@@ -137,7 +135,7 @@ function main()
     if words.length() > 1
         name = words[1].copy()
     end
-    var learner = learners.named(name) else
+    var learner = undercoat.learner_named(name) else
         console.print("Say how to learn: steps, momentum, adagrad, rmsprop, adam or adamw.")
         return
     end

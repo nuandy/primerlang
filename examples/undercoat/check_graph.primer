@@ -6,8 +6,7 @@ import primer.console
 import primer.environment
 import primer.files
 import primer.json
-import gradients
-import tensors
+import primer.undercoat
 
 record Line implements Json
     name: Text
@@ -24,15 +23,15 @@ record Answer implements Json
     slopes: List<List<Float>>
 end
 
-function worked_out(lines: List<Line>) returns Answer fails tensors.ShapeError
-    var tape = gradients.tape()
-    var values: List<gradients.Value> = []
+function worked_out(lines: List<Line>) returns Answer fails undercoat.ShapeError
+    var tape = undercoat.tape()
+    var values: List<undercoat.Value> = []
     for line in lines
         if line.name == "variable"
-            values.add(tape.variable(try tensors.of(line.numbers, shape: line.shape)))
+            values.add(tape.variable(try undercoat.tensor(line.numbers, shape: line.shape)))
             continue
         else if line.name == "constant"
-            values.add(tape.constant(try tensors.of(line.numbers, shape: line.shape)))
+            values.add(tape.constant(try undercoat.tensor(line.numbers, shape: line.shape)))
             continue
         end
         const a = values[line.left].copy()
@@ -82,7 +81,7 @@ function worked_out(lines: List<Line>) returns Answer fails tensors.ShapeError
         else if line.name == "even_out"
             values.add(try tape.even_out(a))
         else
-            fail tensors.ShapeError(message: "No step is called {line.name}")
+            fail undercoat.ShapeError(message: "No step is called {line.name}")
         end
     end
     const last = values[values.length() - 1].copy()
@@ -95,13 +94,13 @@ function worked_out(lines: List<Line>) returns Answer fails tensors.ShapeError
     return Answer(result: made.numbers.copy(), shape: made.shape.copy(), slopes: move found)
 end
 
-function read_lines(path: Text) returns List<Line> fails tensors.ShapeError
+function read_lines(path: Text) returns List<Line> fails undercoat.ShapeError
     uses files
-    const text = files.read(path) else fail tensors.ShapeError(message: error.message.copy())
-    return json.decode<List<Line>>(text) else fail tensors.ShapeError(message: error.message.copy())
+    const text = files.read(path) else fail undercoat.ShapeError(message: error.message.copy())
+    return json.decode<List<Line>>(text) else fail undercoat.ShapeError(message: error.message.copy())
 end
 
-function main() fails tensors.ShapeError
+function main() fails undercoat.ShapeError
     uses console
     uses environment
     uses files

@@ -15,10 +15,7 @@ module language_model
 
 import primer.json
 import primer.rng
-import gradients
-import layers
-import learners
-import tensors
+import primer.undercoat
 
 public record Sizes implements Json
     span: Integer   // how many letters it looks at
@@ -30,7 +27,7 @@ end
 public record Model
     alphabet: List<Text>
     sizes: Sizes
-    weights: List<tensors.Tensor>  // in the order of `shapes_of`
+    weights: List<undercoat.Tensor>  // in the order of `shapes_of`
 end
 
 public record Problem
@@ -40,7 +37,7 @@ end
 // ----- the weights -----
 
 // The shape of each of its tables of weights.
-function shapes_of(sizes: Sizes, letters: Integer) returns List<List<Integer>>
+public function shapes_of(sizes: Sizes, letters: Integer) returns List<List<Integer>>
     const width = sizes.width
     var shapes = [[letters, width], [sizes.span, width]]
     for layer in range(0, below: sizes.layers)
@@ -56,7 +53,7 @@ public function model(alphabet: List<Text>, sizes: Sizes, change generator: rng.
     if sizes.span < 1 or sizes.width < 1 or sizes.heads < 1 or sizes.layers < 1 or alphabet.is_empty() or sizes.width % sizes.heads != 0
         fail Problem(message: "A model needs an alphabet, and sizes above 0 with a width that its heads can share")
     end
-    var weights: List<tensors.Tensor> = []
+    var weights: List<undercoat.Tensor> = []
     for index, shape in shapes_of(sizes, letters: alphabet.length())
         const part = (index - 2) % 12  // of a layer
         const inside = index >= 2 and index < 2 + 12 * sizes.layers
@@ -65,11 +62,11 @@ public function model(alphabet: List<Text>, sizes: Sizes, change generator: rng.
             if inside and (part == 5 or part == 10)  // what is added to the rows, by twice as many steps as layers
                 spread = spread / (2 * sizes.layers).to_float().square_root()
             end
-            weights.add(tensors.random(shape, spread: spread, generator: change generator))
+            weights.add(undercoat.random(shape, spread: spread, generator: change generator))
         else if (inside and (part == 0 or part == 6)) or index == 2 + 12 * sizes.layers  // what an evened out row is multiplied by
-            weights.add(tensors.filled(shape, with: 1.0))
+            weights.add(undercoat.filled(shape, with: 1.0))
         else
-            weights.add(tensors.zeros(shape))
+            weights.add(undercoat.zeros(shape))
         end
     end
     return Model(alphabet: alphabet.copy(), sizes: sizes.copy(), weights: move weights)
@@ -90,8 +87,13 @@ end
 
 // The number of each letter of a text.
 public function numbers_of(self: Model, text: Text) returns List<Integer> fails Problem
+    return try numbers_in(text, alphabet: self.alphabet)
+end
+
+public function numbers_in(text: Text, alphabet: List<Text>) returns List<Integer> fails Problem
+    example (numbers_in("bab", alphabet: ["a", "b"]) else []) == [1, 0, 1]
     var places: Map<Text, Integer> = [:]
-    for index, letter in self.alphabet
+    for index, letter in alphabet
         places.set(letter.copy(), value: index)
     end
     var found: List<Integer> = []
@@ -105,19 +107,19 @@ end
 // ----- from letters to scores -----
 
 // A row evened out, and then stretched and moved by numbers that are learned.
-function norm(change tape: gradients.Tape, rows: gradients.Value, values: List<gradients.Value>, first: Integer) returns gradients.Value fails tensors.ShapeError
+function norm(change tape: undercoat.Tape, rows: undercoat.Value, values: List<undercoat.Value>, first: Integer) returns undercoat.Value fails undercoat.ShapeError
     return try tape.add(try tape.multiply(try tape.even_out(rows), by: values[first]), with: values[first + 1])
 end
 
 // Rows of `width` numbers as those of each head: [pieces, letters, width] is made [pieces, heads, letters, width / heads].
-function for_heads(change tape: gradients.Tape, rows: gradients.Value, pieces: Integer, sizes: Sizes) returns gradients.Value fails tensors.ShapeError
-    const count = tensors.size_of(tape.shape_of(rows)).divided_by(pieces * sizes.width)
+function for_heads(change tape: undercoat.Tape, rows: undercoat.Value, pieces: Integer, sizes: Sizes) returns undercoat.Value fails undercoat.ShapeError
+    const count = undercoat.size_of(tape.shape_of(rows)).divided_by(pieces * sizes.width)
     return try tape.swap(try tape.reshape(rows, shape: [pieces, count, sizes.heads, sizes.width.divided_by(sizes.heads)]), side: 1, with: 2)
 end
 
 // What each letter takes from itself and those before it. A letter asks a question, and each has a key to be found
 // by and something to give; the better a key fits the question, the more is taken.
-function look_back(change tape: gradients.Tape, rows: gradients.Value, values: List<gradients.Value>, first: Integer, pieces: Integer, sizes: Sizes) returns gradients.Value fails tensors.ShapeError
+function look_back(change tape: undercoat.Tape, rows: undercoat.Value, values: List<undercoat.Value>, first: Integer, pieces: Integer, sizes: Sizes) returns undercoat.Value fails undercoat.ShapeError
     const questions = try for_heads(change tape, rows: try tape.matrix_multiply(rows, by: values[first]), pieces: pieces, sizes: sizes)
     const keys = try for_heads(change tape, rows: try tape.matrix_multiply(rows, by: values[first + 1]), pieces: pieces, sizes: sizes)
     const gifts = try for_heads(change tape, rows: try tape.matrix_multiply(rows, by: values[first + 2]), pieces: pieces, sizes: sizes)
@@ -131,7 +133,7 @@ function look_back(change tape: gradients.Tape, rows: gradients.Value, values: L
 end
 
 // Added to the scores of a letter for those after it, so that nothing is taken from them.
-function later_ones(count: Integer) returns tensors.Tensor fails tensors.ShapeError
+function later_ones(count: Integer) returns undercoat.Tensor fails undercoat.ShapeError
     var numbers: List<Float> = []
     for row in range(0, below: count)
         for column in range(0, below: count)
@@ -142,12 +144,12 @@ function later_ones(count: Integer) returns tensors.Tensor fails tensors.ShapeEr
             end
         end
     end
-    return try tensors.from_list(move numbers, shape: [count, count])
+    return try undercoat.tensor_from(move numbers, shape: [count, count])
 end
 
 // The scores of what comes after each letter of some pieces of text, which are as long as each other: a row for
 // each letter, piece after piece. `values` are the weights.
-function scores(change tape: gradients.Tape, values: List<gradients.Value>, sizes: Sizes, letters: List<Integer>, pieces: Integer) returns gradients.Value fails tensors.ShapeError
+function scores(change tape: undercoat.Tape, values: List<undercoat.Value>, sizes: Sizes, letters: List<Integer>, pieces: Integer) returns undercoat.Value fails undercoat.ShapeError
     const count = letters.length().divided_by(pieces)
     const width = sizes.width
     const meant = try tape.reshape(try tape.rows_at(values[0], places: letters), shape: [pieces, count, width])
@@ -190,13 +192,13 @@ end
 // What some of the pieces say about the weights.
 record Part
     wrong: Float
-    slopes: List<tensors.Tensor>  // the gradient of each table of weights
+    slopes: List<undercoat.Tensor>  // the gradient of each table of weights
 end
 
-function part_of(self: Model, text: List<Integer>, starts: List<Integer>, is_learning: Boolean) returns Part fails tensors.ShapeError
+function part_of(self: Model, text: List<Integer>, starts: List<Integer>, is_learning: Boolean) returns Part fails undercoat.ShapeError
     const pieces = pieces_of(text, starts: starts, span: self.sizes.span)
-    var tape = gradients.tape()
-    var values: List<gradients.Value> = []
+    var tape = undercoat.tape()
+    var values: List<undercoat.Value> = []
     for table in self.weights
         if is_learning
             values.add(tape.variable(table.copy()))
@@ -205,7 +207,7 @@ function part_of(self: Model, text: List<Integer>, starts: List<Integer>, is_lea
         end
     end
     const wrong = try tape.cross_entropy(try scores(change tape, values: values, sizes: self.sizes, letters: pieces.letters, pieces: starts.length()), labels: pieces.next)
-    var found: List<tensors.Tensor> = []
+    var found: List<undercoat.Tensor> = []
     if is_learning
         var slopes = tape.room()
         try tape.backward_onto(wrong, slopes: change slopes)
@@ -221,13 +223,13 @@ function pieces_in_a_task() returns Integer
     return 8
 end
 
-function parts_of(self: Model, text: List<Integer>, starts: List<Integer>, is_learning: Boolean) returns List<Part> fails tensors.ShapeError
+function parts_of(self: Model, text: List<Integer>, starts: List<Integer>, is_learning: Boolean) returns List<Part> fails undercoat.ShapeError
     if starts.is_empty() or starts.any(function(from) from < 0 or from + self.sizes.span >= text.length())
-        fail tensors.ShapeError(message: "A piece has to have {self.sizes.span + 1} letters")
+        fail undercoat.ShapeError(message: "A piece has to have {self.sizes.span + 1} letters")
     end
     var parts: List<Part> = []
     try together
-        for from in layers.steps(0, below: starts.length(), by: pieces_in_a_task())
+        for from in undercoat.starts(0, below: starts.length(), by: pieces_in_a_task())
             start self.part_of(text, starts: starts.slice(from, length: pieces_in_a_task().minimum(starts.length() - from)), is_learning: is_learning)
         end
     end into parts
@@ -235,10 +237,10 @@ function parts_of(self: Model, text: List<Integer>, starts: List<Integer>, is_le
 end
 
 // One step of learning from the pieces of the text that begin at `starts`. Gives how wrong the model was before it.
-public function learn(change self: Model, text: List<Integer>, starts: List<Integer>, change learner: learners.Learner, rate: Float) returns Float fails tensors.ShapeError
+public function learn(change self: Model, text: List<Integer>, starts: List<Integer>, change learner: undercoat.Learner, rate: Float) returns Float fails undercoat.ShapeError
     const parts = try self.parts_of(text, starts: starts, is_learning: true)
     var wrong: Float = 0.0
-    var slopes = self.weights.map(function(table) tensors.zeros(table.shape))
+    var slopes = self.weights.map(function(table) undercoat.zeros(table.shape))
     for index, part in parts
         const share = pieces_in_a_task().minimum(starts.length() - index * pieces_in_a_task()).to_float() / starts.length().to_float()
         wrong = wrong + part.wrong * share
@@ -251,10 +253,10 @@ public function learn(change self: Model, text: List<Integer>, starts: List<Inte
 end
 
 // How wrong the model is about pieces of text, without learning from them.
-public function test(self: Model, text: List<Integer>, starts: List<Integer>) returns Float fails tensors.ShapeError
+public function test(self: Model, text: List<Integer>, starts: List<Integer>) returns Float fails undercoat.ShapeError
     const together_now = 8 * pieces_in_a_task()  // and not all at once, which would take a lot of memory
     var wrong: Float = 0.0
-    for from in layers.steps(0, below: starts.length(), by: together_now)
+    for from in undercoat.starts(0, below: starts.length(), by: together_now)
         const some = starts.slice(from, length: together_now.minimum(starts.length() - from))
         for index, part in try self.parts_of(text, starts: some, is_learning: false)
             wrong = wrong + part.wrong * pieces_in_a_task().minimum(some.length() - index * pieces_in_a_task()).to_float()
@@ -275,9 +277,9 @@ public function write(self: Model, beginning: Text, count: Integer, warmth: Floa
     return self.go_on(move letters, count: count, warmth: warmth, generator: change generator) else fail Problem(message: error.message.copy())
 end
 
-function go_on(self: Model, move letters: List<Integer>, count: Integer, warmth: Float, change generator: rng.Rng) returns Text fails tensors.ShapeError
-    var tape = gradients.tape()
-    var values: List<gradients.Value> = []
+function go_on(self: Model, move letters: List<Integer>, count: Integer, warmth: Float, change generator: rng.Rng) returns Text fails undercoat.ShapeError
+    var tape = undercoat.tape()
+    var values: List<undercoat.Value> = []
     for table in self.weights
         values.add(tape.constant(table.copy()))
     end
@@ -287,7 +289,7 @@ function go_on(self: Model, move letters: List<Integer>, count: Integer, warmth:
         const seen = all.length().minimum(self.sizes.span)
         const made = try scores(change tape, values: values, sizes: self.sizes, letters: all.slice(all.length() - seen, length: seen), pieces: 1)
         const last = try (try tape.result(made).rows_at([seen - 1])).reshape([1, self.alphabet.length()])
-        const letter = drawn((try gradients.chances_of(last.scale(1.0 / warmth))).numbers, by: generator.float())
+        const letter = drawn((try undercoat.chances_of(last.scale(1.0 / warmth))).numbers, by: generator.float())
         all.add(letter)
         written.add(self.alphabet[letter].copy())
         tape.go_back(self.weights.length())
@@ -296,7 +298,7 @@ function go_on(self: Model, move letters: List<Integer>, count: Integer, warmth:
 end
 
 // The place where the chances, added up from the first, pass `by`.
-function drawn(chances: List<Float>, by: Float) returns Integer
+public function drawn(chances: List<Float>, by: Float) returns Integer
     example drawn([0.25, 0.5, 0.25], by: 0.1) == 0
     example drawn([0.25, 0.5, 0.25], by: 0.7) == 1
     example drawn([0.25, 0.5, 0.25], by: 1.0) == 2
