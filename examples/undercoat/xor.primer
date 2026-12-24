@@ -5,20 +5,19 @@ module xor
 
 import primer.console
 import primer.rng
-import gradients
-import tensors
+import primer.undercoat
 
 record Network
-    first: tensors.Tensor
-    first_bias: tensors.Tensor
-    second: tensors.Tensor
-    second_bias: tensors.Tensor
+    first: undercoat.Tensor
+    first_bias: undercoat.Tensor
+    second: undercoat.Tensor
+    second_bias: undercoat.Tensor
 end
 
 // One round: what the network answers, how wrong it is, and each weight moved a little the way that is
 // less wrong. Gives how wrong it was.
-function learn(change network: Network, questions: tensors.Tensor, answers: tensors.Tensor, rate: Float) returns Float fails tensors.ShapeError
-    var tape = gradients.tape()
+function learn(change network: Network, questions: undercoat.Tensor, answers: undercoat.Tensor, rate: Float) returns Float fails undercoat.ShapeError
+    var tape = undercoat.tape()
     const w1 = tape.variable(network.first.copy())
     const b1 = tape.variable(network.first_bias.copy())
     const w2 = tape.variable(network.second.copy())
@@ -39,8 +38,8 @@ function learn(change network: Network, questions: tensors.Tensor, answers: tens
     return tape.result(loss).numbers[0]
 end
 
-function answer(network: Network, questions: tensors.Tensor) returns tensors.Tensor fails tensors.ShapeError
-    var tape = gradients.tape()
+function answer(network: Network, questions: undercoat.Tensor) returns undercoat.Tensor fails undercoat.ShapeError
+    var tape = undercoat.tape()
     const x = tape.constant(questions.copy())
     const w1 = tape.constant(network.first.copy())
     const b1 = tape.constant(network.first_bias.copy())
@@ -50,12 +49,12 @@ function answer(network: Network, questions: tensors.Tensor) returns tensors.Ten
     return tape.result(tape.sigmoid(try tape.add(try tape.matrix_multiply(hidden, by: w2), with: b2)))
 end
 
-function main() fails tensors.ShapeError
+function main() fails undercoat.ShapeError
     uses console
-    const questions = try tensors.of([0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0], shape: [4, 2])
-    const answers = try tensors.of([0.0, 1.0, 1.0, 0.0], shape: [4, 1])
+    const questions = try undercoat.tensor([0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0], shape: [4, 2])
+    const answers = try undercoat.tensor([0.0, 1.0, 1.0, 0.0], shape: [4, 1])
     var generator = rng.from_seed(1)
-    var network = Network(first: tensors.random([2, 8], spread: 1.0, generator: change generator), first_bias: tensors.zeros([8]), second: tensors.random([8, 1], spread: 1.0, generator: change generator), second_bias: tensors.zeros([1]))
+    var network = Network(first: undercoat.random([2, 8], spread: 1.0, generator: change generator), first_bias: undercoat.zeros([8]), second: undercoat.random([8, 1], spread: 1.0, generator: change generator), second_bias: undercoat.zeros([1]))
     for round in range(0, to: 2000)
         const wrong = try learn(change network, questions: questions, answers: answers, rate: 1.0)
         if round % 400 == 0

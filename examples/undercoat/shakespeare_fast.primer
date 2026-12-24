@@ -13,11 +13,10 @@ import primer.console
 import primer.environment
 import primer.random
 import primer.rng
+import primer.undercoat
+import primer.undercoat_gpu
 import accelerated_model
-import gpu
 import language_model
-import layers
-import learners
 import plays
 
 function problem_of(error_found: AcceleratorError) returns language_model.Problem
@@ -28,7 +27,7 @@ function learn(count: Integer, is_small: Boolean) fails language_model.Problem
     uses accelerator, clock, console, random
     uses files under "shakespeare/"
     uses network to "raw.githubusercontent.com"
-    const card = gpu.ready() else fail problem_of(error)
+    const card = undercoat_gpu.ready() else fail problem_of(error)
     const text = try plays.text()
     var generator = rng.from_seed(1)
     var sizes = language_model.Sizes(span: 128, width: 256, heads: 4, layers: 6)
@@ -47,7 +46,7 @@ end
 
 function written(model: language_model.Model, beginning: Text, count: Integer, change generator: rng.Rng) returns Text fails AcceleratorError
     uses accelerator
-    var fast = try accelerated_model.model(model, learner: learners.steps(), brief: false, leave_out: 0.0)
+    var fast = try accelerated_model.model(model, learner: undercoat.plain_steps(), brief: false, leave_out: 0.0)
     const text = try fast.write(beginning, count: count, warmth: 0.8, generator: change generator)
     fast.free()
     return text
@@ -56,7 +55,7 @@ end
 function write(beginning: Text, count: Integer) fails language_model.Problem
     uses accelerator, console, random
     uses files under "shakespeare/"
-    const card = gpu.ready() else fail problem_of(error)
+    const card = undercoat_gpu.ready() else fail problem_of(error)
     const model = try plays.model()
     var generator = rng.from_seed(random.integer(1, to: 1000000000))
     console.print("{beginning}{written(model, beginning: beginning, count: count, generator: change generator) else fail problem_of(error)}")
@@ -64,14 +63,14 @@ end
 
 // The places of some pieces, and room for how wrong the model is about their letters.
 record Batch
-    pieces: gpu.Pieces
-    off: gpu.Table
+    pieces: undercoat_gpu.Pieces
+    off: undercoat_gpu.Table
 end
 
-function batch(text: gpu.Table, count: Integer, span: Integer) returns Batch fails AcceleratorError
+function batch(text: undercoat_gpu.Table, count: Integer, span: Integer) returns Batch fails AcceleratorError
     uses accelerator
-    const starts = try gpu.table(count, columns: 1, kind: gpu.Kind.integer)
-    return Batch(pieces: gpu.Pieces(text: text.copy(), starts: starts.copy(), first: 0, span: span), off: try gpu.floats(count * span, columns: 1))
+    const starts = try undercoat_gpu.table(count, columns: 1, kind: undercoat_gpu.Kind.integer)
+    return Batch(pieces: undercoat_gpu.Pieces(text: text.copy(), starts: starts.copy(), first: 0, span: span), off: try undercoat_gpu.floats(count * span, columns: 1))
 end
 
 function learn_from(start_model: language_model.Model, letters: List<Integer>, cut: Integer, count: Integer, is_small: Boolean, change generator: rng.Rng) returns language_model.Model fails AcceleratorError
@@ -85,14 +84,14 @@ function learn_from(start_model: language_model.Model, letters: List<Integer>, c
         most = 0.002
         leave_out = 0.0
     end
-    var model = try accelerated_model.model(start_model, learner: learners.adamw(0.01), brief: not is_small, leave_out: leave_out)
+    var model = try accelerated_model.model(start_model, learner: undercoat.adamw(0.01), brief: not is_small, leave_out: leave_out)
     const text = try accelerated_model.text_table(letters)
     const known = try batch(text, count: in_a_row * at_once, span: span)
-    const unseen = layers.steps(cut, below: letters.length() - span, by: span)
+    const unseen = undercoat.starts(cut, below: letters.length() - span, by: span)
     const tests = try batch(text, count: unseen.length(), span: span)
     try tests.pieces.starts.put_integers(unseen)
     const started = clock.now()
-    for first in layers.steps(0, below: count, by: in_a_row)
+    for first in undercoat.starts(0, below: count, by: in_a_row)
         const steps = in_a_row.minimum(count - first)
         var starts: List<Integer> = []
         for piece in range(0, below: steps * at_once)
@@ -100,11 +99,11 @@ function learn_from(start_model: language_model.Model, letters: List<Integer>, c
         end
         try known.pieces.starts.put_integers(starts)
         for step in range(0, below: steps)
-            try model.learn(gpu.Pieces(text: text.copy(), starts: known.pieces.starts.copy(), first: step * at_once, span: span), count: at_once, off: known.off, rate: plays.rate_at(first + step + 1, of: count, most: most))
+            try model.learn(undercoat_gpu.Pieces(text: text.copy(), starts: known.pieces.starts.copy(), first: step * at_once, span: span), count: at_once, off: known.off, rate: plays.rate_at(first + step + 1, of: count, most: most))
         end
         const wrong = try mean_of(known.off, count: steps * at_once * span)
-        for from in layers.steps(0, below: unseen.length(), by: at_once)
-            try model.test(gpu.Pieces(text: text.copy(), starts: tests.pieces.starts.copy(), first: from, span: span), count: at_once.minimum(unseen.length() - from), off: tests.off)
+        for from in undercoat.starts(0, below: unseen.length(), by: at_once)
+            try model.test(undercoat_gpu.Pieces(text: text.copy(), starts: tests.pieces.starts.copy(), first: from, span: span), count: at_once.minimum(unseen.length() - from), off: tests.off)
         end
         const other = try mean_of(tests.off, count: unseen.length() * span)
         console.print("step {first + steps}: off by {wrong.to_text(places: 3)}, and by {other.to_text(places: 3)} on the others, after {(clock.now() - started).to_text(places: 0)} s")
@@ -112,7 +111,7 @@ function learn_from(start_model: language_model.Model, letters: List<Integer>, c
     return try model.to_model()
 end
 
-function mean_of(off: gpu.Table, count: Integer) returns Float fails AcceleratorError
+function mean_of(off: undercoat_gpu.Table, count: Integer) returns Float fails AcceleratorError
     uses accelerator
     var sum: Float = 0.0
     for one in (try off.take_floats()).slice(0, length: count)

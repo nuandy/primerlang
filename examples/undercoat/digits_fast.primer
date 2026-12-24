@@ -14,11 +14,8 @@ import primer.console
 import primer.environment
 import primer.files
 import primer.rng
-import accelerated
-import core_ml
-import gpu
-import layers
-import learners
+import primer.undercoat
+import primer.undercoat_gpu
 import mnist
 
 function said(trouble: AcceleratorError) returns mnist.Problem
@@ -26,10 +23,10 @@ function said(trouble: AcceleratorError) returns mnist.Problem
 end
 
 // One time through the digits. Gives how wrong the network was on the way.
-function learn_from(change fast: accelerated.Network, images: gpu.Table, labels: gpu.Table, order: gpu.Table, off: gpu.Table, rate: Float) returns Float fails AcceleratorError
+function learn_from(change fast: undercoat_gpu.Network, images: undercoat_gpu.Table, labels: undercoat_gpu.Table, order: undercoat_gpu.Table, off: undercoat_gpu.Table, rate: Float) returns Float fails AcceleratorError
     uses accelerator
     const size = 128
-    for from in layers.steps(0, below: images.rows, by: size)
+    for from in undercoat.starts(0, below: images.rows, by: size)
         try fast.learn(images, labels: labels, order: order, start: from, rows: size.minimum(images.rows - from), off: off, rate: rate)
     end
     return try off.total() / images.rows.to_float()
@@ -41,7 +38,7 @@ record Learned
     trouble: Text
 end
 
-function learn_once(change fast: accelerated.Network, images: gpu.Table, labels: gpu.Table, places: gpu.Table, order: List<Integer>, off: gpu.Table, rate: Float) returns Learned
+function learn_once(change fast: undercoat_gpu.Network, images: undercoat_gpu.Table, labels: undercoat_gpu.Table, places: undercoat_gpu.Table, order: List<Integer>, off: undercoat_gpu.Table, rate: Float) returns Learned
     uses accelerator
     places.put_integers(order) else return Learned(off: 0.0, trouble: error.message.copy())
     const wrong = learn_from(change fast, images: images, labels: labels, order: places, off: off, rate: rate) else return Learned(off: 0.0, trouble: error.message.copy())
@@ -52,10 +49,10 @@ end
 function numbers_of(digits: mnist.Digits) returns Bytes fails AcceleratorError
     uses accelerator
     const count = digits.labels.length()
-    const dots = try gpu.of_bytes(digits.images, columns: mnist.dots())
-    const places = try gpu.table(count, columns: 1, kind: gpu.Kind.integer)
+    const dots = try undercoat_gpu.of_bytes(digits.images, columns: mnist.dots())
+    const places = try undercoat_gpu.table(count, columns: 1, kind: undercoat_gpu.Kind.integer)
     try places.put_integers(range(0, below: count))
-    const numbers = try gpu.floats(count, columns: mnist.dots())
+    const numbers = try undercoat_gpu.floats(count, columns: mnist.dots())
     try numbers.gather(dots, order: places, start: 0)
     const bytes = try numbers.take()
     for one in [dots.copy(), places.copy(), numbers.copy()]
@@ -64,20 +61,20 @@ function numbers_of(digits: mnist.Digits) returns Bytes fails AcceleratorError
     return bytes
 end
 
-function run(times: Integer, name: Text, learner: learners.Learner, between: List<Integer>) fails mnist.Problem
+function run(times: Integer, name: Text, learner: undercoat.Learner, between: List<Integer>) fails mnist.Problem
     uses clock, console, files, random
     uses accelerator
     uses network to "ossci-datasets.s3.amazonaws.com"
-    const card = gpu.ready() else fail said(error)
+    const card = undercoat_gpu.ready() else fail said(error)
     const train = try mnist.training()
     const test = try mnist.unseen()
     var generator = rng.from_seed(1)
     var sizes = [mnist.dots()]
     sizes.add_all(between)
     sizes.add(10)
-    const start = layers.network(sizes, generator: change generator)
+    const start = undercoat.network(sizes, generator: change generator)
     const brief = between.any(function(one) one >= 1024)
-    var fast = accelerated.network(start, learner: learner, brief: brief) else fail said(error)
+    var fast = undercoat_gpu.network(start, learner: learner, brief: brief) else fail said(error)
     var bits = 32
     if brief
         bits = 16
@@ -85,10 +82,10 @@ function run(times: Integer, name: Text, learner: learners.Learner, between: Lis
     console.print("A network of {start.size()} numbers learns from {train.labels.length()} digits on the GPU of an {card}, with products of {bits} bits,")
     console.print("and the Neural Engine reads {test.labels.length()} others.\n")
 
-    const images = gpu.of_bytes(train.images, columns: mnist.dots()) else fail said(error)
-    const labels = gpu.of_bytes(train.labels, columns: 1) else fail said(error)
-    const places = gpu.table(train.labels.length(), columns: 1, kind: gpu.Kind.integer) else fail said(error)
-    const off = gpu.floats(train.labels.length(), columns: 1) else fail said(error)
+    const images = undercoat_gpu.of_bytes(train.images, columns: mnist.dots()) else fail said(error)
+    const labels = undercoat_gpu.of_bytes(train.labels, columns: 1) else fail said(error)
+    const places = undercoat_gpu.table(train.labels.length(), columns: 1, kind: undercoat_gpu.Kind.integer) else fail said(error)
+    const off = undercoat_gpu.floats(train.labels.length(), columns: 1) else fail said(error)
     const questions = numbers_of(test) else fail said(error)
     var order = range(0, below: train.labels.length())
     var line = ""
@@ -104,7 +101,7 @@ function run(times: Integer, name: Text, learner: learners.Learner, between: Lis
         const started = clock.now()
         together
             if time > 1
-                start gpu.read(model, questions: questions, columns: mnist.dots(), batch: 500, choices: 10)
+                start undercoat_gpu.answers(model, questions: questions, columns: mnist.dots(), batch: 500, choices: 10)
             end
             learned = learn_once(change fast, images: images, labels: labels, places: places, order: order, off: off, rate: rate)
             took = clock.now() - started
@@ -117,9 +114,9 @@ function run(times: Integer, name: Text, learner: learners.Learner, between: Lis
             console.print("{line}, reads {mnist.percent(mnist.right(found, digits: test), of: found.length())} of the others right")
         end
         line = "time {time}: {took.to_text(places: 3)} s, off by {learned.off.to_text(places: 4)}"
-        model = core_ml.file_of(fast, batch: 500) else fail said(error)
+        model = fast.to_core_ml(500) else fail said(error)
     end
-    found = gpu.read(model, questions: questions, columns: mnist.dots(), batch: 500, choices: 10) else fail said(error)
+    found = undercoat_gpu.answers(model, questions: questions, columns: mnist.dots(), batch: 500, choices: 10) else fail said(error)
     console.print("{line}, reads {mnist.percent(mnist.right(found, digits: test), of: found.length())} of the others right")
     console.print("\nAll of it took {(clock.now() - began).to_text(places: 2)} s.")
     fast.free()
@@ -152,7 +149,7 @@ function main()
     if between.is_empty()
         between.add(128)
     end
-    const learner = learners.named(name) else
+    const learner = undercoat.learner_named(name) else
         console.print("Say how to learn: steps, momentum, adagrad, rmsprop, adam or adamw.")
         return
     end

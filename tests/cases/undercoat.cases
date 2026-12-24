@@ -12,21 +12,152 @@ round 2000: off by 0.00022
 1 and 0: 0.984
 1 and 1: 0.017
 === undercoat: the examples in its files hold
---- primer test $PRIMER/examples/undercoat/tensors.primer
---- prints
-11 example(s) passed, 0 failed.
---- primer test $PRIMER/examples/undercoat/gradients.primer
---- prints
-15 example(s) passed, 0 failed.
---- primer test $PRIMER/examples/undercoat/learners.primer
---- prints
-23 example(s) passed, 0 failed.
---- primer test $PRIMER/examples/undercoat/layers.primer
+--- primer test $PRIMER/library/undercoat.primer
 --- prints
 25 example(s) passed, 0 failed.
+--- primer test $PRIMER/library/undercoat_gpu.primer
+--- prints
+5 example(s) passed, 0 failed.
 --- primer test $PRIMER/examples/undercoat/language_model.primer
 --- prints
-32 example(s) passed, 0 failed.
+7 example(s) passed, 0 failed.
+=== undercoat: what the reference and the first lines of the module show
+--- file main.primer
+module main
+
+import primer.console
+import primer.rng
+import primer.undercoat
+
+// The program of the reference: learns "one or the other, but not both".
+function either() fails undercoat.ShapeError
+    uses console
+    const questions = try undercoat.tensor([0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0], shape: [4, 2])
+    const answers = [0, 1, 1, 0]
+    var generator = rng.from_seed(1)
+    var network = undercoat.network([2, 16, 2], generator: change generator)
+    var learner = undercoat.adam()
+    for step in range(0, below: 200)
+        const wrong = try network.learn(questions.copy(), labels: answers, learner: change learner, rate: 0.02)
+    end
+    console.print("{undercoat.answers(try network.scores(questions))}")  // [0, 1, 1, 0]
+end
+
+function main() fails undercoat.ShapeError
+    uses console
+    const table = try undercoat.tensor([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], shape: [2, 3])
+    const product = try table.matrix_multiply(try table.transpose())
+    console.print("{product}")
+    var tape = undercoat.tape()
+    const x = tape.variable(undercoat.single(3.0))
+    const y = try tape.add(try tape.multiply(x, by: x), with: x)
+    const slopes = try tape.backward(y)
+    console.print("{tape.result(y)} {slopes.for_value(x)}")
+    try either()
+end
+--- primer run main.primer
+--- prints
+[[14.0, 32.0], [32.0, 77.0]]
+12.0 7.0
+[0, 1, 1, 0]
+=== undercoat: shapes that do not go together, and what else is refused
+--- file main.primer
+module main
+
+import primer.console
+import primer.rng
+import primer.undercoat
+
+// Prints why there is no tensor, and gives an empty one.
+function none(message: Text) returns undercoat.Tensor
+    uses console
+    console.print(message)
+    return undercoat.single(0.0)
+end
+
+function no_number(message: Text) returns Float
+    uses console
+    console.print(message)
+    return 0.0
+end
+
+function no_slopes(tape: undercoat.Tape, message: Text) returns undercoat.Gradients
+    uses console
+    console.print(message)
+    return tape.room()
+end
+
+function main() fails undercoat.ShapeError
+    uses console
+    const table = undercoat.zeros([2, 3])
+    const refused1 = undercoat.tensor([1.0, 2.0], shape: [3]) else none(error.message)
+    const refused2 = undercoat.tensor([], shape: [0]) else none(error.message)
+    const refused3 = table.add(undercoat.zeros([2])) else none(error.message)
+    const refused4 = table.matrix_multiply(table) else none(error.message)
+    var tape = undercoat.tape()
+    const x = tape.variable(table.copy())
+    const refused5 = tape.backward(x) else no_slopes(tape, message: error.message)
+
+    var generator = rng.from_seed(1)
+    var network = undercoat.network([3, 2], generator: change generator)
+    var other = undercoat.network([4, 2], generator: change generator)
+    var learner = undercoat.adam()
+    const refused6 = network.learn(table.copy(), labels: [0, 2], learner: change learner, rate: 0.1) else no_number(error.message)
+    const wrong = try network.learn(table.copy(), labels: [0, 1], learner: change learner, rate: 0.1)
+    const refused7 = other.learn(undercoat.zeros([1, 4]), labels: [0], learner: change learner, rate: 0.1) else no_number(error.message)
+    console.print("{network.size()} and {other.size()} numbers are still there, off by {wrong.round(4)}")
+end
+--- primer run main.primer
+--- prints
+[3] holds 3 numbers, and 2 were given
+A side of a tensor is 1 or more, and [0] has one that is not
+[2, 3] and [2] do not go together: 3 against 2
+[2, 3] cannot be matrix multiplied by [2, 3]: it takes [a, b] by [b, c], or stacks of those
+Gradients are those of one number, and this is [2, 3]: take its total or its mean first
+The right answers of this network are from 0 to 1, and one of these is not
+This learner has been changing tensors of [[3, 2], [2]], and these are [[4, 2], [2]]
+8 and 10 numbers are still there, off by 0.6931
+=== undercoat: a program that uses the GPU is checked and built for every system
+--- file main.primer
+module main
+
+import primer.console
+import primer.rng
+import primer.undercoat
+import primer.undercoat_gpu
+
+function learned() returns undercoat.Network fails AcceleratorError
+    uses accelerator, console
+    console.print(try undercoat_gpu.ready())
+    var generator = rng.from_seed(1)
+    const network = undercoat.network([2, 16, 2], generator: change generator)
+    const fast = try undercoat_gpu.network(network, learner: undercoat.adam(), brief: false)
+    return try fast.to_network()
+end
+
+function main()
+    uses accelerator, console
+    const network = learned() else
+        console.print(error.message)
+        return
+    end
+    console.print("{network.size()}")
+end
+--- check
+--- prints
+main.primer: no errors.
+--- primer build main.primer --target macos-arm64 -o made
+--- prints
+Built made, a program for macOS on ARM64.
+--- primer build main.primer --target macos-x86_64 -o made
+--- prints
+Built made, a program for macOS on x86-64.
+--- primer build main.primer --target linux-arm64 -o made
+--- prints
+Built made, a program for Linux on ARM64.
+--- primer build main.primer --target linux-x86_64 -o made
+--- prints
+Built made, a program for Linux on x86-64.
 === undercoat: the programs beside it have no errors, and say what they touch
 --- primer check $PRIMER/examples/undercoat/digits.primer
 --- prints
@@ -69,24 +200,20 @@ random
 --- prints
 $PRIMER/examples/undercoat/check_language_model.primer: no errors.
 === undercoat: a small language model learns a sentence, is saved and read back, and writes the sentence
---- copy examples/undercoat/tensors.primer
---- copy examples/undercoat/gradients.primer
---- copy examples/undercoat/learners.primer
---- copy examples/undercoat/layers.primer
 --- copy examples/undercoat/language_model.primer
 --- file examples/undercoat/main.primer
 module main
 import primer.console
 import primer.rng
+import primer.undercoat
 import language_model
-import learners
 function show(sentence: Text) fails language_model.Problem
     uses console
     var generator = rng.from_seed(3)
     var model = try language_model.model(language_model.alphabet_of(sentence), sizes: language_model.Sizes(span: 12, width: 24, heads: 3, layers: 2), generator: change generator)
     const text = try model.numbers_of(sentence)
     const starts = range(0, below: text.length() - 12)
-    var learner = learners.adam()
+    var learner = undercoat.adam()
     var wrong: Float = 0.0
     for step in range(0, below: 150)
         wrong = model.learn(text, starts: starts, learner: change learner, rate: 0.005) else fail language_model.Problem(message: error.message.copy())
@@ -111,9 +238,6 @@ end
 the quick brown fox jumps over a lazy dog while it rains again.
 The model has 15936 numbers, and this file does not have as many
 === undercoat: the programs for the GPU have no errors, and call no C
---- primer test $PRIMER/examples/undercoat/core_ml.primer
---- prints
-30 example(s) passed, 0 failed.
 --- primer check $PRIMER/examples/undercoat/digits_fast.primer
 --- prints
 $PRIMER/examples/undercoat/digits_fast.primer: no errors.
