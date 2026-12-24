@@ -1,0 +1,69 @@
+// A small network that learns "one or the other, but not both", which no straight line can tell apart.
+//
+//     primer run examples/tensors/xor.primer
+module xor
+
+import primer.console
+import primer.rng
+import gradients
+import tensors
+
+record Network
+    first: tensors.Tensor
+    first_bias: tensors.Tensor
+    second: tensors.Tensor
+    second_bias: tensors.Tensor
+end
+
+// One round: what the network answers, how wrong it is, and each weight moved a little the way that is
+// less wrong. Gives how wrong it was.
+function learn(change network: Network, questions: tensors.Tensor, answers: tensors.Tensor, rate: Float) returns Float fails tensors.ShapeError
+    var tape = gradients.tape()
+    const w1 = tape.variable(network.first.copy())
+    const b1 = tape.variable(network.first_bias.copy())
+    const w2 = tape.variable(network.second.copy())
+    const b2 = tape.variable(network.second_bias.copy())
+    const x = tape.constant(questions.copy())
+    const y = tape.constant(answers.copy())
+
+    const hidden = tape.tanh(try tape.add(try tape.matrix_multiply(x, by: w1), with: b1))
+    const guess = tape.sigmoid(try tape.add(try tape.matrix_multiply(hidden, by: w2), with: b2))
+    const off = try tape.subtract(guess, less: y)
+    const loss = tape.mean(try tape.multiply(off, by: off))
+
+    const slopes = try tape.backward(loss)
+    network.first = try network.first.subtract(slopes.for_value(w1).scale(rate))
+    network.first_bias = try network.first_bias.subtract(slopes.for_value(b1).scale(rate))
+    network.second = try network.second.subtract(slopes.for_value(w2).scale(rate))
+    network.second_bias = try network.second_bias.subtract(slopes.for_value(b2).scale(rate))
+    return tape.result(loss).numbers[0]
+end
+
+function answer(network: Network, questions: tensors.Tensor) returns tensors.Tensor fails tensors.ShapeError
+    var tape = gradients.tape()
+    const x = tape.constant(questions.copy())
+    const w1 = tape.constant(network.first.copy())
+    const b1 = tape.constant(network.first_bias.copy())
+    const w2 = tape.constant(network.second.copy())
+    const b2 = tape.constant(network.second_bias.copy())
+    const hidden = tape.tanh(try tape.add(try tape.matrix_multiply(x, by: w1), with: b1))
+    return tape.result(tape.sigmoid(try tape.add(try tape.matrix_multiply(hidden, by: w2), with: b2)))
+end
+
+function main() fails tensors.ShapeError
+    uses console
+    const questions = try tensors.of([0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0], shape: [4, 2])
+    const answers = try tensors.of([0.0, 1.0, 1.0, 0.0], shape: [4, 1])
+    var generator = rng.from_seed(1)
+    var network = Network(first: tensors.random([2, 8], spread: 1.0, generator: change generator), first_bias: tensors.zeros([8]), second: tensors.random([8, 1], spread: 1.0, generator: change generator), second_bias: tensors.zeros([1]))
+    for round in range(0, to: 2000)
+        const wrong = try learn(change network, questions: questions, answers: answers, rate: 1.0)
+        if round % 400 == 0
+            console.print("round {round}: off by {wrong.to_text(places: 5)}")
+        end
+    end
+    const guesses = try answer(network, questions: questions)
+    for row in range(0, below: 4)
+        console.print("{questions.numbers[row * 2].to_integer()} and {questions.numbers[row * 2 + 1].to_integer()}: {guesses.numbers[row].to_text(places: 3)}")
+    end
+end
