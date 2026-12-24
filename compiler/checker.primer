@@ -3743,16 +3743,6 @@ function pop_scope(change state: State)
     end
 end
 
-// The name a statement declares, or empty text if it declares none.
-function declared_name(statement: tree.Stmt) returns Text
-    match statement.kind
-        case declaration(changeable, name, type, value)
-            return name.copy()
-        else
-            return ""
-    end
-end
-
 function check_block(change state: State, world: World, statements: List<tree.Stmt>, views: List<Pending>)
     state.scopes.add([:])
     state.positions.add(0)
@@ -3763,16 +3753,19 @@ function check_block(change state: State, world: World, statements: List<tree.St
     var index = 0
     for statement in statements
         state.positions[depth] = index
-        var last_use = index
-        const name = declared_name(statement)
-        if not name.is_empty()
-            last_use = last_mention(statements, first: index, name: name, default: index)
-        end
-        check_statement(change state, world: world, statement: statement, last_use: last_use)
+        check_statement(change state, world: world, statement: statement, block: statements)
         index = index + 1
     end
     state.positions.remove_at(depth)
     pop_scope(change state)
+end
+
+// Records that `viewer`, which the statement being checked declares, reads part of `viewed` until the last
+// statement of its block that mentions it.
+function add_declared_view(change state: State, viewer: Text, viewed: Text, statements: List<tree.Stmt>)
+    const depth = state.positions.length() - 1
+    const index = state.positions[depth]
+    add_view(change state, viewer: viewer, viewed: viewed, block: depth, last: last_mention(statements, first: index, name: viewer, default: index))
 end
 
 // Records that `viewer` reads part of `viewed` until statement `last` of block `block`.
@@ -4613,7 +4606,8 @@ function check_fail_value(change state: State, world: World, line: Integer, colu
     end
 end
 
-function check_statement(change state: State, world: World, statement: tree.Stmt, last_use: Integer)
+// `block` holds the statement and those around it.
+function check_statement(change state: State, world: World, statement: tree.Stmt, block: List<tree.Stmt>)
     const line = statement.line
     const column = statement.column
     match statement.kind
@@ -4659,7 +4653,7 @@ function check_statement(change state: State, world: World, statement: tree.Stmt
             state.facts.variables.set("{line}:{column}", value: Variable(type: final.copy(), kind: kind.copy()))
             declare(change state, world: world, line: line, column: column, name: name, type: move final, kind: kind)
             if kind == "view"
-                add_view(change state, viewer: name, viewed: path[0], block: state.positions.length() - 1, last: last_use)
+                add_declared_view(change state, viewer: name, viewed: path[0], statements: block)
             end
         case tuple_declaration(changeable, names, value)
             var found = check_expr(change state, world: world, e: value, expected: types.Type.unknown, consumed: true)
@@ -4720,7 +4714,7 @@ function check_statement(change state: State, world: World, statement: tree.Stmt
                 state.facts.variables.set("{binding.line}:{binding.column}", value: Variable(type: elem_type.copy(), kind: elem_kind.copy()))
                 declare(change state, world: world, line: binding.line, column: binding.column, name: binding.name, type: move elem_type, kind: elem_kind)
                 if elem_kind == "view" and not path.is_empty()
-                    add_view(change state, viewer: binding.name, viewed: path[0], block: state.positions.length() - 1, last: last_use)
+                    add_declared_view(change state, viewer: binding.name, viewed: path[0], statements: block)
                 end
             end
         case assignment(target, value)
