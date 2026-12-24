@@ -1,0 +1,411 @@
+// Tables of numbers that the GPU of a Mac works on, its tensor cores included, and answers from the Neural Engine.
+//
+//     const a = try gpu.floats(128, columns: 784)
+//     try product.multiply(a, by: b)       // is asked for here, and done while the program goes on
+//     const bytes = try product.take()     // waits for all of it
+//
+// The GPU has numbers of 32 bits, not 64, and adds them up in an order of its own: its results are as good, but
+// not the same to the last digit as those of `tensors`, nor on every machine. `Kind.brief` has 16 bits
+// (bfloat), for products of large tables: it is the format that the tensor cores are fastest at.
+//
+// `primer.accelerator` keeps the tables and passes on the work. What the GPU runs is `programs` below, in the one
+// language it takes, Metal's. Primer does not check that, so each function here looks at the sides of its tables
+// before it asks for anything. A table keeps its memory until it is given to `free`. It takes a Mac with Apple's
+// processors and macOS 26, and `ready` fails on another.
+module gpu
+
+import primer.accelerator
+
+public variant Kind
+    float
+    byte
+    integer
+    brief
+end
+
+public record Table
+    number: Integer  // what `primer.accelerator` knows it by
+    rows: Integer
+    columns: Integer
+    kind: Kind
+end
+
+// The matrix products are Apple's own (`matmul2d`), which the tensor cores of an M5 work out. Each part of the GPU
+// makes one square tile of the result, and how large that is decides how well the parts are kept busy.
+function programs() returns Text
+    return '#include <metal_stdlib>
+#include <metal_tensor>
+#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
+using namespace metal;
+using namespace mpp::tensor_ops;
+typedef dextents<int32_t, 2> Sides;
+
+#define PRODUCT(NAME, REAL, TILE, TURN_LEFT, TURN_RIGHT) \
+kernel void NAME(device REAL *a [[buffer(0)]], device REAL *b [[buffer(1)]], device float *c [[buffer(2)]], \
+                 constant int4 &s [[buffer(3)]], uint2 g [[threadgroup_position_in_grid]]) { \
+    tensor<device REAL, Sides, tensor_inline> A(a, TURN_LEFT ? Sides(s.x, s.y) : Sides(s.y, s.x)); \
+    tensor<device REAL, Sides, tensor_inline> B(b, TURN_RIGHT ? Sides(s.y, s.z) : Sides(s.z, s.y)); \
+    tensor<device float, Sides, tensor_inline> C(c, Sides(s.z, s.x)); \
+    constexpr auto how = matmul2d_descriptor(TILE, TILE, static_cast<int>(dynamic_extent), TURN_LEFT, TURN_RIGHT, false, \
+                                             matmul2d_descriptor::mode::multiply); \
+    matmul2d<how, execution_simdgroups<1>> product; \
+    int down = g.y * TILE, along = g.x * TILE; \
+    auto left = A.slice(TURN_LEFT ? down : 0, TURN_LEFT ? 0 : down); \
+    auto right = B.slice(TURN_RIGHT ? 0 : along, TURN_RIGHT ? along : 0); \
+    auto made = C.slice(along, down); \
+    product.run(left, right, made); \
+}
+#define PRODUCTS(NAME, REAL, TILE) \
+    PRODUCT(NAME##_0, REAL, TILE, false, false) \
+    PRODUCT(NAME##_1, REAL, TILE, true, false) \
+    PRODUCT(NAME##_2, REAL, TILE, false, true)
+PRODUCTS(small, float, 16)
+PRODUCTS(large, float, 32)
+PRODUCTS(brief, bfloat, 32)
+
+kernel void narrow(device bfloat *to [[buffer(0)]], device const float *from [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    to[i] = bfloat(from[i]);
+}
+
+kernel void add_row(device float *t [[buffer(0)]], device const float *row [[buffer(1)]], constant int4 &s [[buffer(2)]],
+                    uint i [[thread_position_in_grid]]) {
+    t[i] += row[i % s.x];
+}
+
+kernel void sum_rows(device float *to [[buffer(0)]], device const float *t [[buffer(1)]], constant int4 &s [[buffer(2)]],
+                     uint i [[thread_position_in_grid]]) {
+    float sum = 0;
+    for (int r = 0; r < s.y; r++) sum += t[r * s.x + i];
+    to[i] = sum;
+}
+
+kernel void rectify(device float *t [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    t[i] = max(t[i], 0.0f);
+}
+
+kernel void rectify_back(device float *slope [[buffer(0)]], device const float *made [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+    if (!(made[i] > 0)) slope[i] = 0;
+}
+
+kernel void gather(device float *to [[buffer(0)]], device const uchar *from [[buffer(1)]], device const int *order [[buffer(2)]],
+                   constant int4 &s [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    to[i] = from[order[s.y + i / s.x] * s.x + i % s.x] / 255.0f;
+}
+
+kernel void judge(device float *t [[buffer(0)]], device const uchar *labels [[buffer(1)]], device const int *order [[buffer(2)]],
+                  device float *off [[buffer(3)]], constant int4 &s [[buffer(4)]], uint r [[thread_position_in_grid]]) {
+    device float *row = t + r * s.x;
+    int right = labels[order[s.y + r]];
+    float most = row[0], sum = 0;
+    for (int c = 1; c < s.x; c++) most = max(most, row[c]);
+    for (int c = 0; c < s.x; c++) sum += exp(row[c] - most);
+    off[s.y + r] = log(sum) + most - row[right];
+    for (int c = 0; c < s.x; c++) row[c] = (exp(row[c] - most) / sum - (c == right ? 1.0f : 0.0f)) / s.z;
+}
+
+kernel void blend(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], constant float4 &p [[buffer(2)]],
+                  uint i [[thread_position_in_grid]]) {
+    to[i] = to[i] * p.x + from[i] * p.y;
+}
+
+kernel void by_squares(device float *t [[buffer(0)]], device float *squares [[buffer(1)]], device const float *slope [[buffer(2)]],
+                       constant float4 &p [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    float by = slope[i], square = squares[i] * p.x + by * by * p.y;
+    squares[i] = square;
+    t[i] -= p.z * by / (sqrt(square) + p.w);
+}
+
+kernel void by_both(device float *t [[buffer(0)]], device float *paces [[buffer(1)]], device float *squares [[buffer(2)]],
+                    device const float *slope [[buffer(3)]], constant float4 *p [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    float by = slope[i], pace = paces[i] * p[0].x + by * p[0].y, square = squares[i] * p[0].z + by * by * p[0].w;
+    paces[i] = pace;
+    squares[i] = square;
+    t[i] -= p[1].x * pace / (sqrt(square) * p[1].y + 1e-8f);
+}
+'
+end
+
+function wrong(message: Text) returns AcceleratorError
+    return AcceleratorError(message: message.copy())
+end
+
+// Makes the GPU ready and gives its name. It comes before all else here.
+public function ready() returns Text fails AcceleratorError
+    uses accelerator
+    const name = try accelerator.name()
+    try accelerator.build(programs())
+    return name
+end
+
+// ----- tables -----
+
+// A table of zeros.
+public function table(rows: Integer, columns: Integer, kind: Kind) returns Table fails AcceleratorError
+    uses accelerator
+    if rows < 1 or columns < 1 or rows > 2147483647.divided_by(columns)
+        fail wrong("There cannot be a table of {rows} by {columns}")
+    end
+    var width = 4
+    if kind == Kind.byte
+        width = 1
+    else if kind == Kind.brief
+        width = 2
+    end
+    return Table(number: try accelerator.table(rows * columns * width), rows: rows, columns: columns, kind: kind.copy())
+end
+
+public function floats(rows: Integer, columns: Integer) returns Table fails AcceleratorError
+    uses accelerator
+    return try table(rows, columns: columns, kind: Kind.float)
+end
+
+public function of_bytes(data: Bytes, columns: Integer) returns Table fails AcceleratorError
+    uses accelerator
+    const made = try table(data.length().divided_by(columns), columns: columns, kind: Kind.byte)
+    if data.length() != made.count()
+        fail wrong("{data.length()} bytes do not make rows of {columns}")
+    end
+    try accelerator.write(made.number, at: 0, data: data)
+    return made
+end
+
+public function free(self: Table)
+    uses accelerator
+    accelerator.free(self.number)
+end
+
+function count(self: Table) returns Integer
+    return self.rows * self.columns
+end
+
+// Whether each of some tables holds the kind of numbers that is needed of it.
+function look(tables: List<Table>, kinds: List<Kind>) fails AcceleratorError
+    for index, one in tables
+        if one.kind != kinds[index]
+            fail wrong("The table holds another kind of numbers")
+        end
+    end
+end
+
+// Whether some tables of 32-bit numbers are as large as each other.
+function alike(tables: List<Table>) fails AcceleratorError
+    for one in tables
+        if one.kind != Kind.float
+            fail wrong("The table holds another kind of numbers")
+        end
+        if one.count() != tables[0].count()
+            fail wrong("These tables are not of one size")
+        end
+    end
+end
+
+public function put_integers(self: Table, numbers: List<Integer>) fails AcceleratorError
+    uses accelerator
+    try look([self.copy()], kinds: [Kind.integer])
+    var bytes: Bytes = []
+    for one in numbers
+        if one < 0 or one > 2147483647
+            fail wrong("{one} does not go into the table")
+        end
+        var rest = one
+        for index in range(0, below: 4)
+            bytes.add(rest.bit_and(255).to_byte() else 0)
+            rest = rest.shifted_right(8)
+        end
+    end
+    try accelerator.write(self.number, at: 0, data: bytes)
+end
+
+public function put_floats(self: Table, numbers: List<Float>) fails AcceleratorError
+    uses accelerator
+    try look([self.copy()], kinds: [Kind.float])
+    try accelerator.write_floats(self.number, at: 0, numbers: numbers)
+end
+
+// What a table holds, a row after the other: a number of 32 bits is 4 bytes, the lowest first.
+public function take(self: Table) returns Bytes fails AcceleratorError
+    uses accelerator
+    var width = 4
+    if self.kind == Kind.byte
+        width = 1
+    else if self.kind == Kind.brief
+        width = 2
+    end
+    return try accelerator.read(self.number, at: 0, length: self.count() * width)
+end
+
+public function take_floats(self: Table) returns List<Float> fails AcceleratorError
+    uses accelerator
+    try look([self.copy()], kinds: [Kind.float])
+    return try accelerator.read_floats(self.number, at: 0, count: self.count())
+end
+
+// All its numbers added up.
+public function total(self: Table) returns Float fails AcceleratorError
+    uses accelerator
+    var sum: Float = 0.0
+    for one in try self.take_floats()
+        sum = sum + one
+    end
+    return sum
+end
+
+// ----- what the GPU does -----
+
+// Has the GPU run a program once for each number up to `times`. A program has four whole numbers at a time.
+function each(program: Text, tables: List<Table>, sides: List<Integer>, numbers: List<Float>, times: Integer) fails AcceleratorError
+    uses accelerator
+    try accelerator.run(program, tables: tables.map(function(one) one.number), whole: sides, numbers: numbers, count: times)
+end
+
+// Becomes the product of two tables, both of 32 bits or both brief.
+public function multiply(self: Table, left: Table, by: Table) fails AcceleratorError
+    uses accelerator
+    try self.become(left, right: by, turned: 0, sides: [left.rows, left.columns, by.columns, 0], other: by.rows)
+end
+
+// The same, with the rows of the first as columns.
+public function multiply_turned(self: Table, left: Table, by: Table) fails AcceleratorError
+    uses accelerator
+    try self.become(left, right: by, turned: 1, sides: [left.columns, left.rows, by.columns, 0], other: by.rows)
+end
+
+// The same, with the rows of the second as columns.
+public function multiply_by_turned(self: Table, left: Table, by: Table) fails AcceleratorError
+    uses accelerator
+    try self.become(left, right: by, turned: 2, sides: [left.rows, left.columns, by.rows, 0], other: by.columns)
+end
+
+function become(self: Table, left: Table, right: Table, turned: Integer, sides: List<Integer>, other: Integer) fails AcceleratorError
+    uses accelerator
+    if self.kind != Kind.float or left.kind != right.kind or (left.kind != Kind.float and left.kind != Kind.brief)
+        fail wrong("The table holds another kind of numbers")
+    end
+    if sides[1] != other or self.rows != sides[0] or self.columns != sides[2] or self.number == left.number or self.number == right.number
+        fail wrong("These tables cannot be multiplied")
+    end
+    var name = "large"
+    var tile = 32
+    if left.kind == Kind.brief
+        name = "brief"
+    else if self.count() <= 65536
+        name = "small"
+        tile = 16
+    end
+    const across = (self.columns + tile - 1).divided_by(tile)
+    const down = (self.rows + tile - 1).divided_by(tile)
+    try accelerator.run_groups("{name}_{turned}", tables: [left.number, right.number, self.number], whole: sides, numbers: [], across: across, down: down, threads: 32)
+end
+
+// Becomes the numbers of a table of 32 bits, in 16.
+public function narrow(self: Table, from: Table) fails AcceleratorError
+    uses accelerator
+    try look([self.copy(), from.copy()], kinds: [Kind.brief, Kind.float])
+    if self.count() != from.count()
+        fail wrong("These tables are not of one size")
+    end
+    try each("narrow", tables: [self.copy(), from.copy()], sides: [], numbers: [], times: self.count())
+end
+
+// Adds one row to each of its rows.
+public function add_row(self: Table, row: Table) fails AcceleratorError
+    uses accelerator
+    try look([self.copy(), row.copy()], kinds: [Kind.float, Kind.float])
+    if row.count() != self.columns
+        fail wrong("The row is not as wide as the table")
+    end
+    try each("add_row", tables: [self.copy(), row.copy()], sides: [self.columns, 0, 0, 0], numbers: [], times: self.count())
+end
+
+// Becomes all rows of another added up.
+public function sum_rows(self: Table, from: Table) fails AcceleratorError
+    uses accelerator
+    try look([self.copy(), from.copy()], kinds: [Kind.float, Kind.float])
+    if self.count() != from.columns
+        fail wrong("The row is not as wide as the table")
+    end
+    try each("sum_rows", tables: [self.copy(), from.copy()], sides: [from.columns, from.rows, 0, 0], numbers: [], times: from.columns)
+end
+
+// What is below 0 becomes 0.
+public function rectify(self: Table) fails AcceleratorError
+    uses accelerator
+    try alike([self.copy()])
+    try each("rectify", tables: [self.copy()], sides: [], numbers: [], times: self.count())
+end
+
+// Slopes on the way back through `rectify`, which made `made`.
+public function rectify_back(self: Table, made: Table) fails AcceleratorError
+    uses accelerator
+    try alike([self.copy(), made.copy()])
+    try each("rectify_back", tables: [self.copy(), made.copy()], sides: [], numbers: [], times: self.count())
+end
+
+// Becomes the rows of a table of bytes that `order` names from `start` on, with 255 as 1.
+public function gather(self: Table, from: Table, order: Table, start: Integer) fails AcceleratorError
+    uses accelerator
+    try look([self.copy(), from.copy(), order.copy()], kinds: [Kind.float, Kind.byte, Kind.integer])
+    if self.columns != from.columns or start < 0 or start + self.rows > order.count()
+        fail wrong("These rows cannot be gathered")
+    end
+    try each("gather", tables: [self.copy(), from.copy(), order.copy()], sides: [self.columns, start, 0, 0], numbers: [], times: self.count())
+end
+
+// Scores become the slopes by them of the mean cross entropy with the right answers, and how wrong each row was
+// goes into `off`.
+public function judge(self: Table, labels: Table, order: Table, off: Table, start: Integer) fails AcceleratorError
+    uses accelerator
+    try look([self.copy(), labels.copy(), order.copy(), off.copy()], kinds: [Kind.float, Kind.byte, Kind.integer, Kind.float])
+    if start < 0 or start + self.rows > order.count() or start + self.rows > off.count()
+        fail wrong("There are not as many right answers")
+    end
+    try each("judge", tables: [self.copy(), labels.copy(), order.copy(), off.copy()], sides: [self.columns, start, self.rows, 0], numbers: [], times: self.rows)
+end
+
+// Each number becomes `keep` of itself and `by` of the one in the same place of another.
+public function blend(self: Table, from: Table, keep: Float, by: Float) fails AcceleratorError
+    uses accelerator
+    try alike([self.copy(), from.copy()])
+    try each("blend", tables: [self.copy(), from.copy()], sides: [], numbers: [keep, by, 0.0, 0.0], times: self.count())
+end
+
+// A step against the slope, by what its squares came to: as `step_by_squares` of learners.primer.
+public function step_by_squares(self: Table, squares: Table, slope: Table, keep_squares: Float, rate: Float) fails AcceleratorError
+    uses accelerator
+    try alike([self.copy(), squares.copy(), slope.copy()])
+    var of_new = 1.0 - keep_squares  // worked out in 64 bits, and not on the GPU: what is lost there adds up
+    var least: Float = 0.00000001
+    if keep_squares == 1.0
+        of_new = 1.0
+        least = 0.0000000001
+    end
+    try each("by_squares", tables: [self.copy(), squares.copy(), slope.copy()], sides: [], numbers: [keep_squares, of_new, rate, least], times: self.count())
+end
+
+// And against its pace: as `step_by_both`.
+public function step_by_both(self: Table, paces: Table, squares: Table, slope: Table, keep: Float, keep_squares: Float, step: Float, larger: Float) fails AcceleratorError
+    uses accelerator
+    try alike([self.copy(), paces.copy(), squares.copy(), slope.copy()])
+    try each("by_both", tables: [self.copy(), paces.copy(), squares.copy(), slope.copy()], sides: [], numbers: [keep, 1.0 - keep, keep_squares, 1.0 - keep_squares, step, larger, 0.0, 0.0], times: self.count())
+end
+
+// ----- what the Neural Engine does -----
+
+// What the network in a Core ML file (core_ml.primer) answers to each row of the questions, `batch` rows at a
+// time: which of its `choices` has the highest score. The questions are what `take` gives of a table of floats.
+// As a task, it goes on while the GPU does something else.
+public function read(model: Bytes, questions: Bytes, columns: Integer, batch: Integer, choices: Integer) returns List<Integer> fails AcceleratorError
+    uses accelerator
+    const scores = try accelerator.answer(model, input: "questions", questions: questions, rows: batch, columns: columns, output: "scores", choices: choices)
+    var answers: List<Integer> = []
+    for from in range(0, below: scores.length().divided_by(choices))
+        var best = 0
+        for choice in range(1, below: choices)
+            if scores[from * choices + choice] > scores[from * choices + best]
+                best = choice
+            end
+        end
+        answers.add(best)
+    end
+    return answers
+end
