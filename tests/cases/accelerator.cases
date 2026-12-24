@@ -1,0 +1,200 @@
+=== accelerator: tables on the GPU, and a program that it runs
+--- needs an accelerator
+--- file main.primer
+module main
+
+import primer.accelerator
+import primer.console
+
+function main() fails AcceleratorError
+    uses accelerator, console
+    try accelerator.build('
+        kernel void scale(device float *t [[buffer(0)]], constant float &by [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+            t[i] = t[i] * by;
+        }')
+    const table = try accelerator.table(4 * 4)
+    try accelerator.write_floats(table, at: 0, numbers: [1.0, 2.0, 3.0, 4.0])
+    try accelerator.run("scale", tables: [table], whole: [], numbers: [2.5], count: 4)
+    console.print("{try accelerator.read_floats(table, at: 0, count: 4)}")  // [2.5, 5.0, 7.5, 10.0]
+    accelerator.free(table)
+end
+--- run main.primer
+--- prints
+[2.5, 5.0, 7.5, 10.0]
+=== accelerator: a program that uses it is checked and built for every system
+--- file main.primer
+module main
+
+import primer.accelerator
+import primer.console
+
+function main() fails AcceleratorError
+    uses accelerator, console
+    try accelerator.build('
+        kernel void scale(device float *t [[buffer(0)]], constant float &by [[buffer(1)]], uint i [[thread_position_in_grid]]) {
+            t[i] = t[i] * by;
+        }')
+    const table = try accelerator.table(4 * 4)
+    try accelerator.write_floats(table, at: 0, numbers: [1.0, 2.0, 3.0, 4.0])
+    try accelerator.run("scale", tables: [table], whole: [], numbers: [2.5], count: 4)
+    console.print("{try accelerator.read_floats(table, at: 0, count: 4)}")  // [2.5, 5.0, 7.5, 10.0]
+    accelerator.free(table)
+end
+--- check
+--- prints
+main.primer: no errors.
+--- primer check --effects main.primer
+--- prints
+accelerator
+console
+--- primer build main.primer --target macos-arm64 -o made
+--- prints
+Built made, a program for macOS on ARM64.
+--- primer build main.primer --target macos-x86_64 -o made
+--- prints
+Built made, a program for macOS on x86-64.
+--- primer build main.primer --target linux-arm64 -o made
+--- prints
+Built made, a program for Linux on ARM64.
+--- primer build main.primer --target linux-x86_64 -o made
+--- prints
+Built made, a program for Linux on x86-64.
+=== accelerator: a function says that it uses it
+--- file main.primer
+module main
+
+import primer.accelerator
+
+function main()
+    accelerator.free(1)
+end
+--- primer check main.primer
+--- status 1
+--- says
+main.primer:6:17: error: `accelerator.free` uses `accelerator`, but function `main` does not declare it. Add `uses accelerator` under its signature.
+        accelerator.free(1)
+                    ^
+
+1 error(s). The program was not run.
+=== accelerator: a mistake is a failure with a reason, and eight tasks use one table
+--- needs an accelerator
+--- file main.primer
+module mistakes
+import primer.accelerator
+import primer.console
+function say(what: Text, how: Text)
+    uses console
+    console.print("{what}: {how}")
+end
+function tried(what: Text, program: Text, tables: List<Integer>, whole: List<Integer>, count: Integer)
+    uses accelerator, console
+    accelerator.run(program, tables: tables, whole: whole, numbers: [], count: count) else
+        say(what, how: error.message)
+        return
+    end
+    say(what, how: "went well")
+end
+function read(what: Text, table: Integer, at: Integer, length: Integer)
+    uses accelerator, console
+    const got = accelerator.read(table, at: at, length: length) else
+        say(what, how: error.message)
+        return
+    end
+    say(what, how: "{got.length()} bytes")
+end
+function answer(what: Text, model: Bytes, questions: Bytes)
+    uses accelerator, console
+    const got = accelerator.answer(model, input: "questions", questions: questions, rows: 1, columns: 2, output: "scores", choices: 2) else
+        say(what, how: error.message.split(": ")[0])
+        return
+    end
+    say(what, how: "{got}")
+end
+function sum_of(table: Integer, times: Integer) returns Integer fails AcceleratorError
+    uses accelerator
+    var sum = 0
+    for index in range(1, to: times)
+        try accelerator.run("twice", tables: [table], whole: [1], numbers: [], count: 64)
+        const own = try accelerator.table(1000 + index)
+        sum = sum + (try accelerator.read(own, at: 0, length: 1000 + index)).length()
+        accelerator.free(own)
+    end
+    return sum
+end
+function vast()
+    uses accelerator, console
+    const got = accelerator.table(1099511627776) else
+        say("vast", how: error.message)
+        return
+    end
+end
+function infinite(t: Integer)
+    uses accelerator, console
+    const got = accelerator.read_floats(t, at: 0, count: 4) else
+        say("infinite", how: error.message)
+        return
+    end
+end
+function main() fails AcceleratorError
+    uses accelerator, console
+    tried("before all", program: "twice", tables: [], whole: [], count: 1)
+    const t = try accelerator.table(256)
+    tried("before build", program: "twice", tables: [t], whole: [], count: 1)
+    accelerator.build("kernel void broken(") else say("bad program", how: error.message.slice(0, length: 44))
+    try accelerator.build('kernel void twice(device int *t [[buffer(0)]], constant int &by [[buffer(1)]], uint i [[thread_position_in_grid]]) { t[i] += by; }
+kernel void ruin(device float *t [[buffer(0)]], uint i [[thread_position_in_grid]]) { t[i] = INFINITY; }')
+    tried("unknown program", program: "thrice", tables: [t], whole: [], count: 1)
+    tried("no such table", program: "twice", tables: [77], whole: [], count: 1)
+    tried("too large a number", program: "twice", tables: [t], whole: [2147483648], count: 1)
+    tried("none", program: "twice", tables: [t], whole: [1], count: 0)
+    tried("long name", program: "x".repeat(60), tables: [t], whole: [1], count: 1)
+    tried("negative", program: "twice", tables: [t], whole: [-5], count: 64)
+    read("past the end", table: t, at: 250, length: 7)
+    read("before the start", table: t, at: -1, length: 1)
+    read("huge", table: t, at: 9223372036854775807, length: 9223372036854775807)
+    read("to the end", table: t, at: 250, length: 6)
+    console.print("{(try accelerator.read(t, at: 0, length: 4))}")
+    const old = try accelerator.table(16)
+    accelerator.free(old)
+    accelerator.free(old)
+    const new = try accelerator.table(16)
+    read("given back", table: old, at: 0, length: 16)
+    read("the one after", table: new, at: 0, length: 16)
+    const none = accelerator.table(0) else -1
+    vast()
+    try accelerator.run("ruin", tables: [new], whole: [], numbers: [], count: 4)
+    infinite(new)
+    answer("no model", model: "nonsense".to_bytes(), questions: Bytes.zeros(8))
+    answer("wrong size", model: "nonsense".to_bytes(), questions: Bytes.zeros(7))
+    const shared = try accelerator.table(256)
+    var sums: List<Integer> = []
+    try together
+        for index in range(1, to: 8)
+            start sum_of(shared, times: 300)
+        end
+    end into sums
+    console.print("{sums} {try accelerator.read(shared, at: 252, length: 4)}")
+end
+--- run main.primer
+--- prints
+before all: No programs for the GPU have been built.
+before build: No programs for the GPU have been built.
+bad program: The programs for the GPU could not be built:
+unknown program: There is no program `thrice` for the GPU.
+no such table: There is no table 77.
+too large a number: 2147483648 is given to `twice`, and does not fit in 32 bits.
+none: The GPU cannot run `twice` that many times.
+long name: The name of a program for the GPU has 1 to 47 bytes.
+negative: went well
+past the end: Table 1 has 256 bytes, and these are 7 from 250 on.
+before the start: Table 1 has 256 bytes, and these are 1 from -1 on.
+huge: Table 1 has 256 bytes, and these are 9223372036854775807 from 9223372036854775807 on.
+to the end: 6 bytes
+[251, 255, 255, 255]
+given back: There is no table 2.
+the one after: 16 bytes
+vast: There is no memory for a table of 1099511627776 bytes.
+infinite: The number at place 0 has become too large, or is none, and a Float is always a number.
+no model: Core ML does not take the model
+wrong size: The questions have to be tables of 1 by 2 numbers of 4 bytes, one after the other, and these are 7 bytes.
+[345150, 345150, 345150, 345150, 345150, 345150, 345150, 345150] [96, 9, 0, 0]

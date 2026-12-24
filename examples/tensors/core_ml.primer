@@ -1,0 +1,99 @@
+// The network of accelerated.primer as a file that Apple's Core ML takes, which is what the Neural Engine is
+// reached by. The file is a message in the form of Protocol Buffers: fields, each with a number and what it holds.
+// The numbers are those of Model.proto, FeatureTypes.proto and NeuralNetwork.proto of Apple's coremltools.
+module core_ml
+
+import accelerated
+import gpu
+
+// A whole number in groups of 7 bits, the lowest first. All but the last have the highest bit set.
+function whole(number: Integer) returns Bytes
+    example whole(1) == [1]
+    example whole(300) == [172, 2]
+    var bytes: Bytes = []
+    var rest = number
+    while rest > 127
+        bytes.add((rest % 128 + 128).to_byte() else 0)
+        rest = rest.divided_by(128)
+    end
+    bytes.add(rest.to_byte() else 0)
+    return bytes
+end
+
+function number_field(field: Integer, value: Integer) returns Bytes
+    example number_field(1, value: 150) == [8, 150, 1]
+    var bytes = whole(field * 8)
+    bytes.add_all(whole(value))
+    return bytes
+end
+
+function field_of(field: Integer, value: Bytes) returns Bytes
+    example field_of(2, value: "testing".to_bytes()) == [18, 7, 116, 101, 115, 116, 105, 110, 103]
+    var bytes = whole(field * 8 + 2)
+    bytes.add_all(whole(value.length()))
+    bytes.add_all(value)
+    return bytes
+end
+
+function together(parts: List<Bytes>) returns Bytes
+    var bytes: Bytes = []
+    for part in parts
+        bytes.add_all(part)
+    end
+    return bytes
+end
+
+// What goes in or comes out: a table of 32-bit numbers with a name.
+function feature(name: Text, rows: Integer, columns: Integer) returns Bytes
+    const floats = 65568  // ArrayFeatureType.FLOAT32
+    const shape = field_of(1, value: together([whole(rows), whole(columns)]))
+    const array = field_of(5, value: together([move shape, number_field(2, value: floats)]))
+    return together([field_of(1, value: name.to_bytes()), field_of(3, value: array)])
+end
+
+function layer(name: Text, from: Text, to: Text, kind: Integer, what: Bytes) returns Bytes
+    return field_of(1, value: together([field_of(1, value: name.to_bytes()), field_of(2, value: from.to_bytes()), field_of(3, value: to.to_bytes()), field_of(kind, value: what)]))
+end
+
+// The rows of a table as columns, four bytes to a number: Core ML has the weights of an answer side by side.
+function turned(bytes: Bytes, rows: Integer, columns: Integer) returns Bytes
+    example turned([1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4], rows: 2, columns: 2) == [1, 1, 1, 1, 3, 3, 3, 3, 2, 2, 2, 2, 4, 4, 4, 4]
+    var made: Bytes = []
+    for column in range(0, below: columns)
+        for row in range(0, below: rows)
+            const at = (row * columns + column) * 4
+            made.add(bytes[at])
+            made.add(bytes[at + 1])
+            made.add(bytes[at + 2])
+            made.add(bytes[at + 3])
+        end
+    end
+    return made
+end
+
+// The file, for questions that come `batch` at a time. They go in as `questions`, and `scores` come out.
+public function file_of(network: accelerated.Network, batch: Integer) returns Bytes fails AcceleratorError
+    uses accelerator
+    const inner_product = 140
+    const activation = 130
+    const count = network.sizes.length() - 1
+    var parts: List<Bytes> = []
+    var from = "questions"
+    for index in range(0, below: count)
+        const rows = network.sizes[index]
+        const columns = network.sizes[index + 1]
+        const weights = field_of(1, value: turned(try network.weights[index].take(), rows: rows, columns: columns))
+        const bias = field_of(1, value: try network.weights[count + index].take())
+        const what = together([number_field(1, value: rows), number_field(2, value: columns), number_field(10, value: 1), field_of(20, value: weights), field_of(21, value: bias)])
+        if index + 1 == count
+            parts.add(layer("layer {index}", from: from, to: "scores", kind: inner_product, what: what))
+        else
+            parts.add(layer("layer {index}", from: from, to: "made {index}", kind: inner_product, what: what))
+            parts.add(layer("rectify {index}", from: "made {index}", to: "rectified {index}", kind: activation, what: field_of(10, value: [])))
+            from = "rectified {index}"
+        end
+    end
+    parts.add(number_field(5, value: 1))  // the shapes are those that are said
+    const about = together([field_of(1, value: feature("questions", rows: batch, columns: network.sizes[0])), field_of(10, value: feature("scores", rows: batch, columns: network.sizes[count]))])
+    return together([number_field(1, value: 4), field_of(2, value: about), field_of(500, value: together(parts))])
+end
