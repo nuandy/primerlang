@@ -1,0 +1,173 @@
+// Language models of chance sizes that learn on the GPU as well as with language_model.primer, from the same
+// pieces in the same steps: how far apart the two end up. The GPU has 32 bits, or 16 in its large
+// products with `brief`, so they are close and not the same.
+//
+//     primer build check_accelerated_model.primer -o /tmp/check_accelerated_model
+//     /tmp/check_accelerated_model 40 1
+//     /tmp/check_accelerated_model 40 1 brief
+module check_accelerated_model
+
+import primer.console
+import primer.environment
+import primer.rng
+import primer.undercoat
+import primer.undercoat_gpu
+import accelerated_model
+import language_model
+
+record Apart
+    weights: Float  // the largest difference between two weights
+    wrong: Float    // and between how wrong the two were
+    moved: Float    // the largest change of a weight, to compare with
+end
+
+function furthest(one: language_model.Model, other: language_model.Model) returns Float
+    var most: Float = 0.0
+    for index, table in one.weights
+        for place, x in table.numbers
+            most = most.maximum((x - other.weights[index].numbers[place]).absolute())
+        end
+    end
+    return most
+end
+
+function run(way: Text, rate: Float, brief: Boolean, change generator: rng.Rng) returns Apart fails AcceleratorError
+    uses accelerator
+    const steps = 5
+    const heads = generator.integer(1, to: 5)
+    const sizes = language_model.Sizes(span: generator.integer(1, to: 70), width: heads * generator.integer(1, to: 40), heads: heads, layers: generator.integer(1, to: 3))
+    const alphabet = range(0, below: generator.integer(2, to: 90)).map(function(number) "{number}")
+    var slow = language_model.model(alphabet, sizes: sizes, generator: change generator) else fail AcceleratorError(message: error.message.copy())
+    const before = slow.copy()
+    var learner = undercoat.learner_named(way) else fail AcceleratorError(message: "There is no learner {way}")
+    var fast = try accelerated_model.model(slow, learner: learner, brief: brief, leave_out: 0.0)
+    var text: List<Integer> = []
+    for index in range(0, below: 500)
+        text.add(generator.integer(0, to: alphabet.length() - 1))
+    end
+    const count = generator.integer(1, to: 12)
+    var starts: List<Integer> = []
+    for piece in range(0, below: count * (steps + 1))
+        starts.add(generator.integer(0, to: text.length() - sizes.span - 1))
+    end
+    const letters = try accelerated_model.text_table(text)
+    const places = try undercoat_gpu.table(starts.length(), columns: 1, kind: undercoat_gpu.Kind.integer)
+    try places.put_integers(starts)
+    const off = try undercoat_gpu.floats(starts.length() * sizes.span, columns: 1)
+    var sum: Float = 0.0
+    for step in range(0, to: steps)
+        const pieces = undercoat_gpu.Pieces(text: letters.copy(), starts: places.copy(), first: step * count, span: sizes.span)
+        const now = starts.slice(step * count, length: count)
+        if step < steps
+            try fast.learn(pieces, count: count, off: off, rate: rate)
+            sum = sum + (slow.learn(text, starts: now, learner: change learner, rate: rate) else fail AcceleratorError(message: error.message.copy()))
+        else
+            try fast.test(pieces, count: count, off: off)
+            sum = sum + (slow.test(text, starts: now) else fail AcceleratorError(message: error.message.copy()))
+        end
+    end
+    const learned = try fast.to_model()
+    const mean = try off.total() / (count * sizes.span).to_float()
+    const apart = Apart(weights: furthest(slow, other: learned), wrong: (sum - mean).absolute() / (steps + 1).to_float(), moved: furthest(slow, other: before))
+    fast.free()
+    for one in [letters.copy(), places.copy(), off.copy()]
+        one.free()
+    end
+    return apart
+end
+
+// A small step against the slopes makes a model less wrong by the length of the slopes, squared, times the step, if
+// the slopes are right. This is how it is with numbers left out, which language_model.primer does not do: gives what
+// it became less wrong by, divided by what it should.
+function fall(change generator: rng.Rng) returns Float fails AcceleratorError
+    uses accelerator
+    const sizes = language_model.Sizes(span: 24, width: 48, heads: 3, layers: 2)
+    const alphabet = range(0, below: 20).map(function(number) "{number}")
+    const from = language_model.model(alphabet, sizes: sizes, generator: change generator) else fail AcceleratorError(message: error.message.copy())
+    var fast = try accelerated_model.model(from, learner: undercoat.plain_steps(), brief: false, leave_out: 0.3)
+    var text: List<Integer> = []
+    for index in range(0, below: 200)
+        text.add(generator.integer(0, to: 19))
+    end
+    const letters = try accelerated_model.text_table(text)
+    const places = try undercoat_gpu.table(8, columns: 1, kind: undercoat_gpu.Kind.integer)
+    try places.put_integers(range(0, below: 8).map(function(piece) piece * 20))
+    const off = try undercoat_gpu.floats(8 * sizes.span, columns: 1)
+    const pieces = undercoat_gpu.Pieces(text: letters.copy(), starts: places.copy(), first: 0, span: sizes.span)
+    for step in range(0, below: 20)  // so that all the weights matter
+        try fast.learn(pieces, count: 8, off: off, rate: 0.3)
+    end
+    const seed = fast.seed
+    const rate: Float = 0.003
+    try fast.learn(pieces, count: 8, off: off, rate: rate)
+    const before = try off.total()
+    var squares: Float = 0.0
+    for table in fast.weights.slopes
+        for one in try table.take_floats()
+            squares = squares + one * one
+        end
+    end
+    fast.seed = seed  // the same numbers are left out again
+    try fast.learn(pieces, count: 8, off: off, rate: 0.0)
+    const after = try off.total()
+    fast.free()
+    for one in [letters.copy(), places.copy(), off.copy()]
+        one.free()
+    end
+    return (before - after) / (8 * sizes.span).to_float() / (rate * squares)
+end
+
+// Whether a model that knows nothing writes the same letters on the GPU as with language_model.primer, past the end
+// of what it can look at.
+function writes_the_same(change generator: rng.Rng) returns Boolean fails AcceleratorError
+    uses accelerator
+    const sizes = language_model.Sizes(span: generator.integer(1, to: 40), width: 24, heads: 2, layers: 2)
+    const slow = language_model.model(language_model.alphabet_of("some letters, to write with"), sizes: sizes, generator: change generator) else fail AcceleratorError(message: error.message.copy())
+    var fast = try accelerated_model.model(slow, learner: undercoat.plain_steps(), brief: false, leave_out: 0.0)
+    const seed = generator.integer(1, to: 1000000)
+    var one = rng.from_seed(seed)
+    var other = rng.from_seed(seed)
+    const here = try fast.write("some", count: 60, warmth: 0.5, generator: change one)
+    fast.free()
+    return here == (slow.write("some", count: 60, warmth: 0.5, generator: change other) else "")
+end
+
+function main() fails AcceleratorError
+    uses accelerator, console, environment
+    const card = try undercoat_gpu.ready()
+    const words = environment.arguments()  // how many models, a number that they are drawn from, and `brief`
+    const count = words[0].to_integer() else 0
+    var generator = rng.from_seed(words[1].to_integer() else 0)
+    for way in ["steps", "adamw"]
+        var rate: Float = 0.3
+        if way == "adamw"
+            rate = 0.003
+        end
+        var all: List<Float> = []
+        var wrong: Float = 0.0
+        var moved: Float = 0.0
+        for index in range(1, to: count)
+            const one = try run(way, rate: rate, brief: words.length() > 2, generator: change generator)
+            all.add(one.weights)
+            wrong = wrong.maximum(one.wrong)
+            moved = moved.maximum(one.moved)
+        end
+        all = all.sort()
+        console.print("{way}: {count} models, weights at most {all[count - 1].to_text(places: 7)} apart, half of them less than {all[count.divided_by(2)].to_text(places: 7)}, that moved up to {moved.to_text(places: 3)}; how wrong at most {wrong.to_text(places: 7)} apart")
+    end
+    var least: Float = 1000.0
+    var most: Float = -1000.0
+    for index in range(1, to: count)
+        const one = try fall(change generator)
+        least = least.minimum(one)
+        most = most.maximum(one)
+    end
+    console.print("numbers left out: {count} models became less wrong by {least.to_text(places: 3)} to {most.to_text(places: 3)} of what their slopes say")
+    var same = 0
+    for index in range(1, to: count)
+        if try writes_the_same(change generator)
+            same = same + 1
+        end
+    end
+    console.print("writing: {same} of {count} models write the same letters")
+end

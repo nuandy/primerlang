@@ -1,0 +1,1459 @@
+// Undercoat: tensors, gradients, and neural networks that learn.
+//
+// Tensors are blocks of Floats with any number of dimensions:
+//
+//     const table = try undercoat.tensor([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], shape: [2, 3])
+//     const product = try table.matrix_multiply(try table.transpose())
+//     console.print("{product}")                                    // [[14.0, 32.0], [32.0, 77.0]]
+//
+// Shapes that do not go together are a `ShapeError`, which the caller has to deal with: the checker does
+// not let it pass. Two shapes go together when, counted from the last, each pair of sides is equal or one
+// of the two is 1 or missing: that side is then repeated, as NumPy and PyTorch do it.
+//
+// Gradients say how much each number that went into a calculation changes what came out:
+//
+//     var tape = undercoat.tape()
+//     const x = tape.variable(undercoat.single(3.0))
+//     const y = try tape.add(try tape.multiply(x, by: x), with: x)  // x * x + x
+//     const slopes = try tape.backward(y)
+//     console.print("{tape.result(y)} {slopes.for_value(x)}")       // 12.0 7.0
+//
+// A tape writes down each step of a calculation as it is made, and owns every result. What the program
+// holds is a `Value`, the number of a step. As each step reads only steps before it, going through the tape
+// from the end to the start meets every step after all that used it: that walk, `backward`, is the whole of
+// it. A `Value` belongs to the tape that made it. Make a new tape for each round of a calculation.
+//
+// Networks are layers of weights, and a learner changes those by their gradients:
+//
+//     var generator = rng.from_seed(1)
+//     var network = undercoat.network([784, 128, 10], generator: change generator)
+//     var learner = undercoat.adam()
+//     const wrong = try network.learn(images, labels: labels, learner: change learner, rate: 0.001)  // one step
+//     const scores = try network.scores(images)                     // a row for each image
+//
+// Nothing here touches the outside world, and the same program gives the same numbers on every machine.
+// `primer.undercoat_gpu` has networks learn on the GPU of a Mac.
+module undercoat
+
+import primer.math
+import primer.rng
+
+// Numbers in a shape.
+public record Tensor implements Showable
+    shape: List<Integer>  // its sides; none for a single number
+    numbers: List<Float>  // the last side runs fastest
+end
+
+// What is wrong with some shapes.
+public record ShapeError
+    message: Text
+end
+
+// ----- making one -----
+
+// A tensor of these numbers, the last side running fastest.
+public function tensor(numbers: List<Float>, shape: List<Integer>) returns Tensor fails ShapeError
+    return try tensor_from(numbers.copy(), shape: shape)
+end
+
+// The same, of a list that is given to it, which takes no time however long it is.
+public function tensor_from(move numbers: List<Float>, shape: List<Integer>) returns Tensor fails ShapeError
+    if shape.any(function(side) side < 1)
+        fail ShapeError(message: "A side of a tensor is 1 or more, and {shape} has one that is not")
+    end
+    if numbers.length() != size_of(shape)
+        fail ShapeError(message: "{shape} holds {size_of(shape)} numbers, and {numbers.length()} were given")
+    end
+    return Tensor(shape: shape.copy(), numbers: move numbers)
+end
+
+// A tensor of no dimensions: one number.
+public function single(number: Float) returns Tensor
+    return Tensor(shape: [], numbers: [number])
+end
+
+// A tensor with the same number everywhere. A side below 1 counts as 1.
+public function filled(shape: List<Integer>, with: Float) returns Tensor
+    const sides = shape.map(function(side) side.maximum(1))
+    const count = size_of(sides)
+    var numbers = [with]
+    while numbers.length() * 2 <= count  // twice as many each time, which is quicker than one after another
+        numbers.add_all(numbers.copy())
+    end
+    numbers.add_all(numbers.slice(0, length: count - numbers.length()))
+    return Tensor(shape: sides.copy(), numbers: move numbers)
+end
+
+// A tensor of zeros.
+public function zeros(shape: List<Integer>) returns Tensor
+    return filled(shape, with: 0.0)
+end
+
+// Numbers drawn from a normal distribution around 0. The same generator gives the same numbers everywhere.
+public function random(shape: List<Integer>, spread: Float, change generator: rng.Rng) returns Tensor
+    var made = zeros(shape)
+    const turn = math.tau()
+    for index in range(0, below: made.numbers.length())  // Box and Muller
+        const first = 1.0 - generator.float()  // above 0, so that it has a logarithm
+        const second = generator.float()
+        made.numbers[index] = spread * (-2.0 * first.log()).square_root() * (turn * second).cos()
+    end
+    return made
+end
+
+// ----- reading one -----
+
+// How many numbers a shape holds.
+public function size_of(shape: List<Integer>) returns Integer
+    example size_of([2, 3, 4]) == 24
+    example size_of([]) == 1
+    var count = 1
+    for side in shape
+        count = count * side
+    end
+    return count
+end
+
+// The number at a place, which has a position for each side.
+public function at(self: Tensor, place: List<Integer>) returns Float?
+    if place.length() != self.shape.length()
+        return nothing
+    end
+    var offset = 0
+    for axis, side in self.shape
+        if place[axis] < 0 or place[axis] >= side
+            return nothing
+        end
+        offset = offset * side + place[axis]
+    end
+    return self.numbers[offset]
+end
+
+// Whether both have one shape, and no two numbers are further apart than `within`.
+public function is_close(self: Tensor, other: Tensor, within: Float) returns Boolean
+    if self.shape != other.shape
+        return false
+    end
+    for index, number in self.numbers
+        if (number - other.numbers[index]).absolute() > within
+            return false
+        end
+    end
+    return true
+end
+
+// Nested lists, each number to four places.
+function show(self: Tensor) returns Text
+    example "{filled([2, 3], with: 0.5)}" == "[[0.5, 0.5, 0.5], [0.5, 0.5, 0.5]]"
+    example "{single(2.0)}" == "2.0"
+    return shown(self, axis: 0, from: 0)
+end
+
+function shown(table: Tensor, axis: Integer, from: Integer) returns Text
+    if axis == table.shape.length()
+        return "{table.numbers[from].round(4)}"
+    end
+    const step = size_of(table.shape.slice(axis + 1, length: table.shape.length() - axis - 1))
+    var parts: List<Text> = []
+    for index in range(0, below: table.shape[axis])
+        parts.add(shown(table, axis: axis + 1, from: from + index * step))
+    end
+    return "[{parts.join(", ")}]"
+end
+
+// ----- number by number -----
+
+// The numbers of two tensors added up, place by place.
+public function add(self: Tensor, other: Tensor) returns Tensor fails ShapeError
+    if repeats(other.shape, within: self.shape)  // the usual: the same shape, or a row for each row of a table
+        const width = other.numbers.length()
+        const times = self.numbers.length().divided_by(width)
+        var made = self.copy()
+        math.add_matrix_product(change made.numbers, first: ones(times), second: other.numbers, start: 0, across: 1, down: 1, rows: times, columns: width)
+        return made
+    end
+    return try paired(self, other: other, work: function(a, b) a + b)
+end
+
+function ones(count: Integer) returns List<Float>
+    return filled([count], with: 1.0).numbers
+end
+
+// The numbers of another taken from these.
+public function subtract(self: Tensor, other: Tensor) returns Tensor fails ShapeError
+    return try paired(self, other: other, work: function(a, b) a - b)
+end
+
+// Number by number. `matrix_multiply` is the product of two tables.
+public function multiply(self: Tensor, other: Tensor) returns Tensor fails ShapeError
+    return try paired(self, other: other, work: function(a, b) a * b)
+end
+
+// Dividing by a zero stops the program, as it does for any Float.
+public function divide(self: Tensor, other: Tensor) returns Tensor fails ShapeError
+    return try paired(self, other: other, work: function(a, b) a / b)
+end
+
+// These numbers where those of another of the same shape are above 0, and 0 elsewhere.
+public function where_above_zero(self: Tensor, other: Tensor) returns Tensor fails ShapeError
+    if self.shape != other.shape
+        fail ShapeError(message: "{self.shape} and {other.shape} are not the same")
+    end
+    var made = self.copy()
+    for index, number in other.numbers
+        if number <= 0.0
+            made.numbers[index] = 0.0
+        end
+    end
+    return made
+end
+
+// Each number changed by a function of its own.
+public function each(self: Tensor, work: function(Float) returns Float) returns Tensor
+    var numbers: List<Float> = []
+    for number in self.numbers
+        numbers.add(work(number))
+    end
+    return Tensor(shape: self.shape.copy(), numbers: move numbers)
+end
+
+// Every number times `by`.
+public function scale(self: Tensor, by: Float) returns Tensor
+    return self.each(function(number) number * by)
+end
+
+// The shape that two shapes make together.
+public function shape_together(first: List<Integer>, second: List<Integer>) returns List<Integer> fails ShapeError
+    example (shape_together([2, 3], second: [3]) else []) == [2, 3]
+    example (shape_together([4, 1], second: [1, 5]) else []) == [4, 5]
+    const count = first.length().maximum(second.length())
+    var sides: List<Integer> = []
+    for axis in range(0, below: count)
+        const a = side_from(first, axis: axis, count: count)
+        const b = side_from(second, axis: axis, count: count)
+        if a != b and a != 1 and b != 1
+            fail ShapeError(message: "{first} and {second} do not go together: {a} against {b}")
+        end
+        sides.add(a.maximum(b))
+    end
+    return sides
+end
+
+// The side of a shape at an axis of a longer one: 1 where it has none.
+function side_from(shape: List<Integer>, axis: Integer, count: Integer) returns Integer
+    const own = axis - (count - shape.length())
+    if own < 0
+        return 1
+    end
+    return shape[own]
+end
+
+function paired(first: Tensor, other: Tensor, work: function(Float, Float) returns Float) returns Tensor fails ShapeError
+    var numbers: List<Float> = []
+    if first.shape == other.shape  // the usual
+        for index, number in first.numbers
+            numbers.add(work(number, other.numbers[index]))
+        end
+        return Tensor(shape: first.shape.copy(), numbers: move numbers)
+    end
+    if repeats(other.shape, within: first.shape)  // a row for each row of a table
+        const width = other.numbers.length()
+        for start in range(0, below: first.numbers.length().divided_by(width))
+            for index, number in other.numbers
+                numbers.add(work(first.numbers[start * width + index], number))
+            end
+        end
+        return Tensor(shape: first.shape.copy(), numbers: move numbers)
+    end
+    const sides = try shape_together(first.shape, second: other.shape)
+    const left = offsets(first.shape, within: sides)
+    const right = offsets(other.shape, within: sides)
+    for index, from in left
+        numbers.add(work(first.numbers[from], other.numbers[right[index]]))
+    end
+    return Tensor(shape: sides.copy(), numbers: move numbers)
+end
+
+// Whether a shape is the last sides of a larger one, so that its numbers are repeated as they are.
+function repeats(shape: List<Integer>, within: List<Integer>) returns Boolean
+    example repeats([3], within: [2, 3])
+    example not repeats([2, 1], within: [2, 3])
+    const before = within.length() - shape.length()
+    return before >= 0 and within.slice(before, length: shape.length()) == shape
+end
+
+// For each place of a larger shape, in order, where the number for it is in the smaller one.
+function offsets(shape: List<Integer>, within: List<Integer>) returns List<Integer>
+    example offsets([3], within: [2, 3]) == [0, 1, 2, 0, 1, 2]
+    example offsets([2, 1], within: [2, 3]) == [0, 0, 0, 1, 1, 1]
+    var found = [0]
+    for axis, side in within
+        const own = side_from(shape, axis: axis, count: within.length())
+        var next: List<Integer> = []
+        for offset in found
+            for position in range(0, below: side)
+                if own == 1
+                    next.add(offset)
+                else
+                    next.add(offset * own + position)
+                end
+            end
+        end
+        found = move next
+    end
+    return found
+end
+
+// ----- sums -----
+
+// All the numbers added up, as a tensor of one number.
+public function total(self: Tensor) returns Tensor
+    var sum: Float = 0.0
+    for number in self.numbers
+        sum = sum + number
+    end
+    return single(sum)
+end
+
+// Added up along one side, which becomes 1: a table of [2, 3] along 1 gives [2, 1].
+public function total_along(self: Tensor, axis: Integer) returns Tensor fails ShapeError
+    if axis < 0 or axis >= self.shape.length()
+        fail ShapeError(message: "{self.shape} has no side {axis}")
+    end
+    var sides = self.shape.copy()
+    sides[axis] = 1
+    return self.gathered(sides)
+end
+
+// Added up to a smaller shape that goes together with this one: each number goes where it would have been
+// repeated from. What repeats a side on the way forward, this undoes on the way back.
+public function total_to(self: Tensor, shape: List<Integer>) returns Tensor fails ShapeError
+    if (try shape_together(shape, second: self.shape)) != self.shape
+        fail ShapeError(message: "{self.shape} cannot be added up to {shape}")
+    end
+    return self.gathered(shape)
+end
+
+function gathered(self: Tensor, shape: List<Integer>) returns Tensor
+    if shape == self.shape
+        return self.copy()
+    end
+    var made = zeros(shape)
+    gather(change made, from: self)
+    return made
+end
+
+function gather(change into: Tensor, from: Tensor)
+    if repeats(into.shape, within: from.shape)
+        const width = into.numbers.length()
+        const times = from.numbers.length().divided_by(width)
+        math.add_matrix_product(change into.numbers, first: ones(times), second: from.numbers, start: 0, across: 1, down: 1, rows: 1, columns: width)
+        return
+    end
+    for index, place in offsets(into.shape, within: from.shape)
+        into.numbers[place] = into.numbers[place] + from.numbers[index]
+    end
+end
+
+// ----- changing one where it is -----
+//
+// A large tensor takes longer to make than to work out, so what is changed again and again is changed in place.
+
+// Adds the numbers of another to this one's, added up along the sides that this one does not have.
+public function add_on(change self: Tensor, other: Tensor) fails ShapeError
+    if (try shape_together(self.shape, second: other.shape)) != other.shape
+        fail ShapeError(message: "{other.shape} cannot be added on to {self.shape}")
+    end
+    gather(change self, from: other)
+end
+
+// Adds the numbers of another of the same shape, each times `by`.
+public function add_scaled(change self: Tensor, other: Tensor, by: Float) fails ShapeError
+    if self.shape != other.shape
+        fail ShapeError(message: "{other.shape} cannot be added on to {self.shape}")
+    end
+    math.add_matrix_product(change self.numbers, first: [by], second: other.numbers, start: 0, across: 1, down: 1, rows: 1, columns: other.numbers.length())
+end
+
+// Multiplies every number by `by`.
+public function scale_on(change self: Tensor, by: Float)
+    scale_list(change self.numbers, by: by)
+end
+
+function scale_list(change numbers: List<Float>, by: Float)
+    const count = numbers.length()
+    var index = 0
+    while index < count
+        numbers[index] = numbers[index] * by
+        index = index + 1
+    end
+end
+
+// Adds the product of two tables, the first with its rows as columns: [b, a] by [b, c] is added to [a, c].
+public function add_turned_product(change self: Tensor, first: Tensor, by: Tensor) fails ShapeError
+    if first.shape.length() != 2 or by.shape.length() != 2 or first.shape[0] != by.shape[0] or self.shape != [first.shape[1], by.shape[1]]
+        fail ShapeError(message: "{first.shape}, turned, by {by.shape} cannot be added on to {self.shape}")
+    end
+    add_product(change self.numbers, first: first.numbers, across: first.shape[1], down: 1, by: by.numbers, rows: first.shape[1], columns: by.shape[1])
+end
+
+// ----- tables: tensors of two sides -----
+
+// The product of two tables: [a, b] by [b, c] gives [a, c]. The first may be a stack of tables, with more sides
+// before those two: each is then multiplied by the second, or by its own if that is as large a stack.
+public function matrix_multiply(self: Tensor, by: Tensor) returns Tensor fails ShapeError
+    const sides = self.shape.length()
+    const own = by.shape.length()
+    if sides < 2 or own < 2 or self.shape[sides - 1] != by.shape[own - 2] or (own > 2 and self.shape.slice(0, length: sides - 2) != by.shape.slice(0, length: own - 2))
+        fail ShapeError(message: "{self.shape} cannot be matrix multiplied by {by.shape}: it takes [a, b] by [b, c], or stacks of those")
+    end
+    const inner = self.shape[sides - 1]
+    const columns = by.shape[own - 1]
+    var shape = self.shape.slice(0, length: sides - 1)
+    shape.add(columns)
+    if own == 2  // all rows of the stack as those of one table
+        var made = zeros(shape)
+        add_product(change made.numbers, first: self.numbers, across: 1, down: inner, by: by.numbers, rows: self.numbers.length().divided_by(inner), columns: columns)
+        return made
+    end
+    const rows = self.shape[sides - 2]
+    var numbers: List<Float> = []
+    for index in range(0, below: self.numbers.length().divided_by(rows * inner))
+        var part = zeros([rows, columns])
+        math.add_matrix_product(change part.numbers, first: self.numbers, second: by.numbers.slice(index * inner * columns, length: inner * columns), start: index * rows * inner, across: 1, down: inner, rows: rows, columns: columns)
+        numbers.add_all(part.numbers)
+    end
+    return Tensor(shape: move shape, numbers: move numbers)
+end
+
+// Adds a product to `into` (`math.add_matrix_product`). A large one is shared out: this task does the first of
+// its rows, where they are, and two others the rest. Each number is worked out by itself, so it is the same
+// however the rows are shared.
+function add_product(change into: List<Float>, first: List<Float>, across: Integer, down: Integer, by: List<Float>, rows: Integer, columns: Integer)
+    if rows < 32 or rows * by.length() < 4000000  // done before a task has started
+        math.add_matrix_product(change into, first: first, second: by, start: 0, across: across, down: down, rows: rows, columns: columns)
+        return
+    end
+    const share = (rows + 2).divided_by(3)
+    var parts: List<List<Float>> = []
+    together
+        for from in starts(share, below: rows, by: share)
+            start rows_multiplied(first, start: from * down, across: across, down: down, by: by, rows: share.minimum(rows - from), columns: columns)
+        end
+        math.add_matrix_product(change into, first: first, second: by, start: 0, across: across, down: down, rows: share, columns: columns)
+    end into parts
+    var place = share * columns
+    for part in parts
+        for number in part
+            into[place] = into[place] + number
+            place = place + 1
+        end
+    end
+end
+
+// From one number to below another, so many at a time: where each batch of a larger number begins.
+public function starts(from: Integer, below: Integer, by: Integer) returns List<Integer>
+    example starts(4, below: 10, by: 4) == [4, 8]
+    example starts(0, below: 0, by: 4) == []
+    example starts(0, below: 2, by: 0) == [0, 1]
+    var found: List<Integer> = []
+    var next = from
+    while next < below
+        found.add(next)
+        next = next + by.maximum(1)
+    end
+    return found
+end
+
+function rows_multiplied(first: List<Float>, start: Integer, across: Integer, down: Integer, by: List<Float>, rows: Integer, columns: Integer) returns List<Float>
+    var made = zeros([rows, columns]).numbers
+    math.add_matrix_product(change made, first: first, second: by, start: start, across: across, down: down, rows: rows, columns: columns)
+    return made
+end
+
+// Two sides changed for each other: [2, 5, 3] with 0 and 1 swapped is [5, 2, 3].
+public function swap(self: Tensor, side: Integer, with: Integer) returns Tensor fails ShapeError
+    const first = side.minimum(with)
+    const last = side.maximum(with)
+    if first < 0 or last >= self.shape.length()
+        fail ShapeError(message: "{self.shape} has no sides {side} and {with} to swap")
+    end
+    if first == last
+        return self.copy()
+    end
+    const a = self.shape[first]
+    const b = self.shape[last]
+    const middle = size_of(self.shape.slice(first + 1, length: last - first - 1))
+    const run = size_of(self.shape.slice(last + 1, length: self.shape.length() - last - 1))
+    const block = a * middle * b * run
+    var numbers: List<Float> = []
+    for start in range(0, below: self.numbers.length().divided_by(block))
+        for j in range(0, below: b)
+            for m in range(0, below: middle)
+                for i in range(0, below: a)
+                    const from = start * block + ((i * middle + m) * b + j) * run
+                    var place = from
+                    while place < from + run
+                        numbers.add(self.numbers[place])
+                        place = place + 1
+                    end
+                end
+            end
+        end
+    end
+    var shape = self.shape.copy()
+    shape[first] = b
+    shape[last] = a
+    return Tensor(shape: move shape, numbers: move numbers)
+end
+
+// Rows of a table, as many times and in the order that they are asked for.
+public function rows_at(self: Tensor, places: List<Integer>) returns Tensor fails ShapeError
+    if self.shape.length() != 2 or places.is_empty() or places.any(function(place) place < 0 or place >= self.shape[0])
+        fail ShapeError(message: "{self.shape} does not have all the rows that are asked for")
+    end
+    const width = self.shape[1]
+    var numbers: List<Float> = []
+    for place in places
+        for column in range(0, below: width)
+            numbers.add(self.numbers[place * width + column])
+        end
+    end
+    return Tensor(shape: [places.length(), width], numbers: move numbers)
+end
+
+// Adds each row of another table to the row of this one that `places` names.
+public function add_rows(change self: Tensor, rows: Tensor, places: List<Integer>) fails ShapeError
+    if self.shape.length() != 2 or rows.shape != [places.length(), self.shape[1]] or places.any(function(place) place < 0 or place >= self.shape[0])
+        fail ShapeError(message: "{rows.shape} cannot be added on to rows of {self.shape}")
+    end
+    const width = self.shape[1]
+    for index, place in places
+        for column in range(0, below: width)
+            self.numbers[place * width + column] = self.numbers[place * width + column] + rows.numbers[index * width + column]
+        end
+    end
+end
+
+// A table with its rows as columns.
+public function transpose(self: Tensor) returns Tensor fails ShapeError
+    if self.shape.length() != 2
+        fail ShapeError(message: "Only a table of two sides can be transposed, and this is {self.shape}")
+    end
+    const rows = self.shape[0]
+    const columns = self.shape[1]
+    var numbers: List<Float> = []
+    for column in range(0, below: columns)
+        for row in range(0, below: rows)
+            numbers.add(self.numbers[row * columns + column])
+        end
+    end
+    return Tensor(shape: [columns, rows], numbers: move numbers)
+end
+
+// The same numbers in another shape of the same size.
+public function reshape(self: Tensor, shape: List<Integer>) returns Tensor fails ShapeError
+    return try tensor(self.numbers, shape: shape)
+end
+
+// ----- gradients -----
+
+// A calculation, step by step.
+public record Tape
+    steps: List<Step>
+end
+
+// A result on a tape.
+public record Value
+    step: Integer
+end
+
+// A step of a tape: what was done, and what it came to.
+public record Step
+    made_by: Operation
+    result: Tensor
+    is_followed: Boolean  // whether a variable went into it: the others need no gradient
+end
+
+// What a step did, and to which steps before it.
+public variant Operation
+    given
+    sum(left: Integer, right: Integer)
+    difference(left: Integer, right: Integer)
+    product(left: Integer, right: Integer)
+    quotient(left: Integer, right: Integer)
+    matrix_product(left: Integer, right: Integer)
+    scaled(from: Integer, by: Float)
+    exponential(from: Integer)
+    logarithm(from: Integer)
+    hyperbolic_tangent(from: Integer)
+    logistic(from: Integer)
+    rectified(from: Integer)
+    added_up(from: Integer)                       // over all, or along some sides
+    rearranged(from: Integer)                     // the same numbers in another shape
+    transposed(from: Integer)
+    swapped(from: Integer, side: Integer, with: Integer)
+    looked_up(from: Integer, places: List<Integer>)
+    shared_out(from: Integer)                     // made into chances
+    evened(from: Integer)                         // around 0, and as far from it everywhere
+    judged(from: Integer, labels: List<Integer>)  // how wrong scores are about the right answers
+end
+
+// What `backward` found.
+public record Gradients
+    found: List<Tensor?>
+    shapes: List<List<Integer>>
+end
+
+// ----- what goes in -----
+
+// A tape with nothing on it yet.
+public function tape() returns Tape
+    return Tape(steps: [])
+end
+
+// A tensor whose gradient is wanted, such as the weights of a network.
+public function variable(change self: Tape, move numbers: Tensor) returns Value
+    self.steps.add(Step(made_by: Operation.given, result: move numbers, is_followed: true))
+    return Value(step: self.steps.length() - 1)
+end
+
+// A tensor that stays as it is, such as the data.
+public function constant(change self: Tape, move numbers: Tensor) returns Value
+    self.steps.add(Step(made_by: Operation.given, result: move numbers, is_followed: false))
+    return Value(step: self.steps.length() - 1)
+end
+
+// What a step came to.
+public function result(self: Tape, value: Value) returns Tensor
+    return self.steps[value.step].result.copy()
+end
+
+// The shape of what a step came to.
+public function shape_of(self: Tape, value: Value) returns List<Integer>
+    return self.steps[value.step].result.shape.copy()
+end
+
+function from_one(change self: Tape, from: Value, move operation: Operation, move made: Tensor) returns Value
+    self.steps.add(Step(made_by: move operation, result: move made, is_followed: self.steps[from.step].is_followed))
+    return Value(step: self.steps.length() - 1)
+end
+
+function from_two(change self: Tape, left: Value, right: Value, move operation: Operation, move made: Tensor) returns Value
+    const is_followed = self.steps[left.step].is_followed or self.steps[right.step].is_followed
+    self.steps.add(Step(made_by: move operation, result: move made, is_followed: is_followed))
+    return Value(step: self.steps.length() - 1)
+end
+
+// ----- the steps -----
+
+// The sum of two results.
+public function add(change self: Tape, value: Value, with: Value) returns Value fails ShapeError
+    const made = try self.steps[value.step].result.add(self.steps[with.step].result)
+    return self.from_two(value, right: with, operation: Operation.sum(left: value.step, right: with.step), made: move made)
+end
+
+// One result less another.
+public function subtract(change self: Tape, value: Value, less: Value) returns Value fails ShapeError
+    const made = try self.steps[value.step].result.subtract(self.steps[less.step].result)
+    return self.from_two(value, right: less, operation: Operation.difference(left: value.step, right: less.step), made: move made)
+end
+
+// Number by number. `matrix_multiply` is the product of two tables.
+public function multiply(change self: Tape, value: Value, by: Value) returns Value fails ShapeError
+    const made = try self.steps[value.step].result.multiply(self.steps[by.step].result)
+    return self.from_two(value, right: by, operation: Operation.product(left: value.step, right: by.step), made: move made)
+end
+
+// One result divided by another, number by number. A zero in that stops the program, as it does for any Float.
+public function divide(change self: Tape, value: Value, by: Value) returns Value fails ShapeError
+    const made = try self.steps[value.step].result.divide(self.steps[by.step].result)
+    return self.from_two(value, right: by, operation: Operation.quotient(left: value.step, right: by.step), made: move made)
+end
+
+// The product of two tables, or of stacks of them, as `matrix_multiply` of a tensor.
+public function matrix_multiply(change self: Tape, value: Value, by: Value) returns Value fails ShapeError
+    const made = try self.steps[value.step].result.matrix_multiply(self.steps[by.step].result)
+    return self.from_two(value, right: by, operation: Operation.matrix_product(left: value.step, right: by.step), made: move made)
+end
+
+// A result with every number times `by`.
+public function scale(change self: Tape, value: Value, by: Float) returns Value
+    const made = self.steps[value.step].result.scale(by)
+    return self.from_one(value, operation: Operation.scaled(from: value.step, by: by), made: move made)
+end
+
+// e to the power of each number.
+public function exp(change self: Tape, value: Value) returns Value
+    const made = self.steps[value.step].result.each(function(x) x.exp())
+    return self.from_one(value, operation: Operation.exponential(from: value.step), made: move made)
+end
+
+// The natural logarithm. That of a number that is not above 0 stops the program, as it does for any Float.
+public function log(change self: Tape, value: Value) returns Value
+    const made = self.steps[value.step].result.each(function(x) x.log())
+    return self.from_one(value, operation: Operation.logarithm(from: value.step), made: move made)
+end
+
+// The hyperbolic tangent of each number.
+public function tanh(change self: Tape, value: Value) returns Value
+    const made = self.steps[value.step].result.each(function(x) math.tanh(x))
+    return self.from_one(value, operation: Operation.hyperbolic_tangent(from: value.step), made: move made)
+end
+
+// 1 / (1 + e^-x) of each number, which is from 0 to 1.
+public function sigmoid(change self: Tape, value: Value) returns Value
+    const made = self.steps[value.step].result.each(function(x) logistic_of(x))
+    return self.from_one(value, operation: Operation.logistic(from: value.step), made: move made)
+end
+
+// What is below 0 becomes 0.
+public function relu(change self: Tape, value: Value) returns Value
+    const made = self.steps[value.step].result.each(function(x) x.maximum(0.0))
+    return self.from_one(value, operation: Operation.rectified(from: value.step), made: move made)
+end
+
+// All the numbers of a result added up.
+public function total(change self: Tape, value: Value) returns Value
+    const made = self.steps[value.step].result.total()
+    return self.from_one(value, operation: Operation.added_up(from: value.step), made: move made)
+end
+
+// Along one side, which becomes 1.
+public function total_along(change self: Tape, value: Value, axis: Integer) returns Value fails ShapeError
+    const made = try self.steps[value.step].result.total_along(axis)
+    return self.from_one(value, operation: Operation.added_up(from: value.step), made: move made)
+end
+
+// The mean of all the numbers of a result.
+public function mean(change self: Tape, value: Value) returns Value
+    const count = self.steps[value.step].result.numbers.length()
+    const sum = self.total(value)
+    return self.scale(sum, by: 1.0 / count.to_float())
+end
+
+// The same numbers in another shape of the same size.
+public function reshape(change self: Tape, value: Value, shape: List<Integer>) returns Value fails ShapeError
+    const made = try self.steps[value.step].result.reshape(shape)
+    return self.from_one(value, operation: Operation.rearranged(from: value.step), made: move made)
+end
+
+// A table with its rows as columns.
+public function transpose(change self: Tape, value: Value) returns Value fails ShapeError
+    const made = try self.steps[value.step].result.transpose()
+    return self.from_one(value, operation: Operation.transposed(from: value.step), made: move made)
+end
+
+// Two sides changed for each other.
+public function swap(change self: Tape, value: Value, side: Integer, with: Integer) returns Value fails ShapeError
+    const made = try self.steps[value.step].result.swap(side, with: with)
+    return self.from_one(value, operation: Operation.swapped(from: value.step, side: side, with: with), made: move made)
+end
+
+// The rows of a table that `places` names: what is called an embedding, when each letter or word has a row of
+// numbers of its own, which are learned.
+public function rows_at(change self: Tape, value: Value, places: List<Integer>) returns Value fails ShapeError
+    const made = try self.steps[value.step].result.rows_at(places)
+    return self.from_one(value, operation: Operation.looked_up(from: value.step, places: places.copy()), made: move made)
+end
+
+// Each row along the last side made into chances (`chances_of`): softmax.
+public function chances(change self: Tape, value: Value) returns Value fails ShapeError
+    const made = try chances_of(self.steps[value.step].result)
+    return self.from_one(value, operation: Operation.shared_out(from: value.step), made: move made)
+end
+
+// Each row along the last side moved and stretched, so that its mean is 0 and the mean of its squares is 1: layer
+// norm, without the numbers that are learned.
+public function even_out(change self: Tape, value: Value) returns Value fails ShapeError
+    const made = try evened_out(self.steps[value.step].result)
+    return self.from_one(value, operation: Operation.evened(from: value.step), made: move made)
+end
+
+function evened_out(from: Tensor) returns Tensor fails ShapeError
+    if from.shape.is_empty()
+        fail ShapeError(message: "A single number cannot be evened out")
+    end
+    var made = from.copy()
+    const width = from.shape[from.shape.length() - 1]
+    for row in range(0, below: from.numbers.length().divided_by(width))
+        const found = spread_of(from.numbers, start: row * width, width: width)
+        for place in range(row * width, below: (row + 1) * width)
+            made.numbers[place] = (from.numbers[place] - found.middle) / found.spread
+        end
+    end
+    return made
+end
+
+record Spread
+    middle: Float
+    spread: Float
+end
+
+// The mean of some numbers, and how far they are from it. 0.00001 is added to its square, so that numbers that
+// are all the same can be divided by it.
+function spread_of(numbers: List<Float>, start: Integer, width: Integer) returns Spread
+    example spread_of([1.0, 3.0], start: 0, width: 2).middle == 2.0
+    var sum: Float = 0.0
+    var place = start
+    while place < start + width
+        sum = sum + numbers[place]
+        place = place + 1
+    end
+    const middle = sum / width.to_float()
+    var squares: Float = 0.0
+    place = start
+    while place < start + width
+        squares = squares + (numbers[place] - middle) * (numbers[place] - middle)
+        place = place + 1
+    end
+    return Spread(middle: middle, spread: (squares / width.to_float() + 0.00001).square_root())
+end
+
+// How wrong a table of scores is, as one number: a row for each question, a column for each answer it could
+// have, and `labels` has the number of the right one for each row. The scores of a row are made into chances
+// (`chances_of`), and what counts is the logarithm of the chance that the right answer got, averaged over the
+// rows: 0 is certain and right. This is what is called cross-entropy.
+public function cross_entropy(change self: Tape, value: Value, labels: List<Integer>) returns Value fails ShapeError
+    const made = try wrongness(self.steps[value.step].result, labels: labels)
+    return self.from_one(value, operation: Operation.judged(from: value.step, labels: labels.copy()), made: single(made))
+end
+
+function wrongness(table: Tensor, labels: List<Integer>) returns Float fails ShapeError
+    if table.shape.length() != 2 or table.shape[0] != labels.length()
+        fail ShapeError(message: "{labels.length()} right answers go with a table of as many rows, and this is {table.shape}")
+    end
+    const columns = table.shape[1]
+    var sum: Float = 0.0
+    for row, label in labels
+        if label < 0 or label >= columns
+            fail ShapeError(message: "The right answer of row {row} is {label}, and there are {columns} columns, from 0")
+        end
+        const most = most_of(table, row: row)
+        var together: Float = 0.0
+        for column in range(0, below: columns)
+            together = together + (table.numbers[row * columns + column] - most).exp()
+        end
+        sum = sum + together.log() + most - table.numbers[row * columns + label]
+    end
+    return sum / labels.length().to_float()
+end
+
+// The largest score of a row. It is taken from the others before e is raised to them, so that nothing is
+// ever too large to hold.
+function most_of(table: Tensor, row: Integer) returns Float
+    const columns = table.shape[table.shape.length() - 1]
+    var most = table.numbers[row * columns]
+    for column in range(1, below: columns)
+        most = most.maximum(table.numbers[row * columns + column])
+    end
+    return most
+end
+
+// The scores of each row of a table, or of a stack of tables, made into chances, which are all above or at 0 and
+// add up to 1: what is called softmax.
+public function chances_of(table: Tensor) returns Tensor fails ShapeError
+    if table.shape.is_empty()
+        fail ShapeError(message: "Chances are made of rows of scores, and this is a single number")
+    end
+    const columns = table.shape[table.shape.length() - 1]
+    var made = table.copy()
+    for row in range(0, below: table.numbers.length().divided_by(columns))
+        const most = most_of(table, row: row)
+        var together: Float = 0.0
+        for column in range(0, below: columns)
+            const share = (table.numbers[row * columns + column] - most).exp()
+            made.numbers[row * columns + column] = share
+            together = together + share
+        end
+        for column in range(0, below: columns)
+            made.numbers[row * columns + column] = made.numbers[row * columns + column] / together
+        end
+    end
+    return made
+end
+
+// 1 / (1 + e^-x), written so that e is never raised to more than 0, which could be too large to hold.
+function logistic_of(x: Float) returns Float
+    example logistic_of(0.0) == 0.5
+    example logistic_of(-5000.0) == 0.0
+    example logistic_of(5000.0) == 1.0
+    if x >= 0.0
+        return 1.0 / (1.0 + (0.0 - x).exp())
+    end
+    const small = x.exp()
+    return small / (1.0 + small)
+end
+
+// ----- the way back -----
+
+// The gradients of one number, the result of `value`, by everything that went into it.
+public function backward(self: Tape, value: Value) returns Gradients fails ShapeError
+    var slopes = self.room()
+    try self.backward_onto(value, slopes: change slopes)
+    return slopes
+end
+
+// Room for the gradients of what is on the tape, with nothing found yet.
+public function room(self: Tape) returns Gradients
+    return Gradients(found: self.steps.map(function(one) no_tensor()), shapes: self.steps.map(function(one) one.result.shape.copy()))
+end
+
+function no_tensor() returns Tensor?
+    return nothing
+end
+
+// The same as `backward`, for gradients that are added to what is there already: what a value was given by
+// `begin_with`, or found before.
+public function backward_onto(self: Tape, value: Value, change slopes: Gradients) fails ShapeError
+    const last = self.steps[value.step].result.shape
+    if size_of(last) != 1
+        fail ShapeError(message: "Gradients are those of one number, and this is {last}: take its total or its mean first")
+    end
+    if not self.steps[value.step].is_followed
+        return
+    end
+    try self.collect(value.step, part: filled(last, with: 1.0), slopes: change slopes.found)
+    var place = value.step
+    while place >= 0
+        if self.steps[place].is_followed and not is_given(self.steps[place].made_by)
+            const found = slopes.found.take_at(place)  // out of the list and back again, not copied
+            if const slope = found
+                try self.pass_back(place, slope: slope, slopes: change slopes.found)
+            end
+            slopes.found.insert(move found, at: place)
+        end
+        place = place - 1
+    end
+end
+
+function is_given(operation: Operation) returns Boolean
+    match operation
+        case given
+            return true
+        else
+            return false
+    end
+end
+
+// The gradient by a value: zeros if the result does not depend on it, or it is a constant.
+public function for_value(self: Gradients, value: Value) returns Tensor
+    return self.found[value.step].copy() else zeros(self.shapes[value.step])
+end
+
+// The same, given away and not copied. What is asked for the same value after that is zeros.
+public function take(change self: Gradients, value: Value) returns Tensor
+    const found = self.found.take_at(value.step)
+    self.found.insert(nothing, at: value.step)
+    return move found else zeros(self.shapes[value.step])
+end
+
+// What the gradient by a value is added to.
+public function begin_with(change self: Gradients, value: Value, move slope: Tensor) fails ShapeError
+    if slope.shape != self.shapes[value.step]
+        fail ShapeError(message: "The gradient by {self.shapes[value.step]} cannot begin with {slope.shape}")
+    end
+    self.found[value.step] = move slope
+end
+
+// Forgets the steps after the first `count`, to go on from there with something else.
+public function go_back(change self: Tape, count: Integer)
+    while self.steps.length() > count
+        const last = self.steps.take_at(self.steps.length() - 1)
+    end
+end
+
+// What a step came to, given away and not copied, for when the tape is done with. The step is then a single 0.
+public function take_result(change self: Tape, value: Value) returns Tensor
+    var step = self.steps.take_at(value.step)
+    self.steps.insert(Step(made_by: Operation.given, result: single(0.0), is_followed: false), at: value.step)
+    return move step.result
+end
+
+// What one step passes back to each step it read: its own slope, times how much it changes with that one.
+function pass_back(self: Tape, step: Integer, slope: Tensor, change slopes: List<Tensor?>) fails ShapeError
+    const made = self.steps[step].result
+    match self.steps[step].made_by
+        case given
+            return
+        case sum(left, right)
+            try self.collect(left, part: slope, slopes: change slopes)
+            try self.collect(right, part: slope, slopes: change slopes)
+        case difference(left, right)
+            try self.collect(left, part: slope, slopes: change slopes)
+            try self.collect_made(right, part: slope.scale(-1.0), slopes: change slopes)
+        case product(left, right)
+            try self.collect_made(left, part: try slope.multiply(self.steps[right].result), slopes: change slopes)
+            try self.collect_made(right, part: try slope.multiply(self.steps[left].result), slopes: change slopes)
+        case quotient(left, right)
+            const share = try slope.divide(self.steps[right].result)
+            try self.collect_made(right, part: (try share.multiply(made)).scale(-1.0), slopes: change slopes)
+            try self.collect_made(left, part: move share, slopes: change slopes)
+        case matrix_product(left, right)
+            const first = self.steps[left].result
+            const second = self.steps[right].result
+            const sides = first.shape.length()
+            if second.shape.length() > 2  // two stacks
+                if self.steps[left].is_followed
+                    try self.collect_made(left, part: try slope.matrix_multiply(try second.swap(sides - 2, with: sides - 1)), slopes: change slopes)
+                end
+                if self.steps[right].is_followed
+                    try self.collect_made(right, part: try (try first.swap(sides - 2, with: sides - 1)).matrix_multiply(slope), slopes: change slopes)
+                end
+                return
+            end
+            if self.steps[left].is_followed
+                try self.collect_made(left, part: try slope.matrix_multiply(try second.transpose()), slopes: change slopes)
+            end
+            if self.steps[right].is_followed
+                const before = slopes.take_at(right)
+                var sum = move before else zeros(second.shape)
+                if sides == 2
+                    try sum.add_turned_product(first, by: slope)
+                else  // all rows of the stack as those of one table
+                    const inner = second.shape[0]
+                    const rows = first.numbers.length().divided_by(inner)
+                    try sum.add_turned_product(try first.reshape([rows, inner]), by: try slope.reshape([rows, second.shape[1]]))
+                end
+                slopes.insert(move sum, at: right)
+            end
+        case scaled(from, by)
+            try self.collect_made(from, part: slope.scale(by), slopes: change slopes)
+        case exponential(from)
+            try self.collect_made(from, part: try slope.multiply(made), slopes: change slopes)
+        case logarithm(from)
+            try self.collect_made(from, part: try slope.divide(self.steps[from].result), slopes: change slopes)
+        case hyperbolic_tangent(from)
+            try self.collect_made(from, part: try slope.multiply(made.each(function(y) 1.0 - y * y)), slopes: change slopes)
+        case logistic(from)
+            try self.collect_made(from, part: try slope.multiply(made.each(function(y) y * (1.0 - y))), slopes: change slopes)
+        case rectified(from)
+            try self.collect_made(from, part: try slope.where_above_zero(made), slopes: change slopes)
+        case added_up(from)
+            const share = filled(self.steps[from].result.shape, with: 1.0)
+            try self.collect_made(from, part: try share.multiply(slope), slopes: change slopes)
+        case rearranged(from)
+            try self.collect_made(from, part: try slope.reshape(self.steps[from].result.shape), slopes: change slopes)
+        case transposed(from)
+            try self.collect_made(from, part: try slope.transpose(), slopes: change slopes)
+        case swapped(from, side, with)
+            try self.collect_made(from, part: try slope.swap(side, with: with), slopes: change slopes)
+        case looked_up(from, places)
+            if self.steps[from].is_followed
+                const before = slopes.take_at(from)
+                var sum = move before else zeros(self.steps[from].result.shape)
+                try sum.add_rows(slope, places: places)
+                slopes.insert(move sum, at: from)
+            end
+        case shared_out(from)  // a chance grows with its own score, and shrinks with all of its row
+            var part = slope.copy()
+            const width = made.shape[made.shape.length() - 1]
+            for row in range(0, below: made.numbers.length().divided_by(width))
+                var sum: Float = 0.0
+                for place in range(row * width, below: (row + 1) * width)
+                    sum = sum + slope.numbers[place] * made.numbers[place]
+                end
+                for place in range(row * width, below: (row + 1) * width)
+                    part.numbers[place] = (slope.numbers[place] - sum) * made.numbers[place]
+                end
+            end
+            try self.collect_made(from, part: move part, slopes: change slopes)
+        case evened(from)  // each number also moves the mean of its row, and how far the row is spread
+            var part = slope.copy()
+            const numbers = self.steps[from].result.numbers
+            const width = made.shape[made.shape.length() - 1]
+            for row in range(0, below: made.numbers.length().divided_by(width))
+                const spread = spread_of(numbers, start: row * width, width: width).spread
+                var sum: Float = 0.0
+                var along: Float = 0.0
+                for place in range(row * width, below: (row + 1) * width)
+                    sum = sum + slope.numbers[place]
+                    along = along + slope.numbers[place] * made.numbers[place]
+                end
+                const middle = sum / width.to_float()
+                along = along / width.to_float()
+                for place in range(row * width, below: (row + 1) * width)
+                    part.numbers[place] = (slope.numbers[place] - middle - along * made.numbers[place]) / spread
+                end
+            end
+            try self.collect_made(from, part: move part, slopes: change slopes)
+        case judged(from, labels)  // the chances, less 1 for the right answer
+            var off = try chances_of(self.steps[from].result)
+            const columns = off.shape[1]
+            for row, label in labels
+                off.numbers[row * columns + label] = off.numbers[row * columns + label] - 1.0
+            end
+            try self.collect_made(from, part: off.scale(slope.numbers[0] / labels.length().to_float()), slopes: change slopes)
+    end
+end
+
+// Adds a part to the slope of a step. A side that was repeated on the way forward is added up again.
+function collect(self: Tape, step: Integer, part: Tensor, change slopes: List<Tensor?>) fails ShapeError
+    if not self.steps[step].is_followed
+        return
+    end
+    const before = slopes.take_at(step)
+    var sum = move before else zeros(self.steps[step].result.shape)
+    try sum.add_on(part)
+    slopes.insert(move sum, at: step)
+end
+
+// The same for a part that was made for it, which becomes the slope if there is none yet.
+function collect_made(self: Tape, step: Integer, move part: Tensor, change slopes: List<Tensor?>) fails ShapeError
+    if not self.steps[step].is_followed
+        return
+    end
+    if slopes[step] == nothing and part.shape == self.steps[step].result.shape
+        slopes[step] = move part
+        return
+    end
+    try self.collect(step, part: part, slopes: change slopes)
+end
+
+// ----- learners -----
+//
+// Ways to change weights by their gradients, so that a network is less wrong the next time. They are the ones
+// that PyTorch has under the same names, and work out the same.
+
+// It remembers something for each number that it changes, so each network needs a learner of its own.
+public record Learner
+    way: Way
+    keep: Float                  // how much of a pace is still there a step later
+    keep_squares: Float          // and of what the squares came to
+    shrink: Float                // how much is taken off every number in a step, times the rate
+    shapes: List<List<Integer>>  // of the tensors it changes, once it has seen them
+    paces: List<Tensor>          // for each of them, how it has been moving
+    squares: List<Tensor>        // and what the squares of its gradients came to
+    early: Float                 // how much of the paces is still from before the first step, when they were 0
+    early_squares: Float         // and of the squares
+end
+
+// By what a learner takes its steps.
+public variant Way
+    plain
+    by_pace
+    by_squares
+    by_both
+end
+
+function learner_of(way: Way, keep: Float, keep_squares: Float, shrink: Float) returns Learner
+    return Learner(way: way.copy(), keep: keep, keep_squares: keep_squares, shrink: shrink, shapes: [], paces: [], squares: [], early: 1.0, early_squares: 1.0)
+end
+
+// Against the gradient, and nothing else.
+public function plain_steps() returns Learner
+    return learner_of(Way.plain, keep: 0.0, keep_squares: 0.0, shrink: 0.0)
+end
+
+// Each number has a pace: `keep` of what it was, such as 0.9, and the new gradient.
+public function momentum(keep: Float) returns Learner
+    return learner_of(Way.by_pace, keep: keep, keep_squares: 0.0, shrink: 0.0)
+end
+
+// Smaller steps for a number the more its gradients have come to so far.
+public function adagrad() returns Learner
+    return learner_of(Way.by_squares, keep: 0.0, keep_squares: 1.0, shrink: 0.0)
+end
+
+// The same, but what is long ago is forgotten.
+public function rmsprop() returns Learner
+    return learner_of(Way.by_squares, keep: 0.0, keep_squares: 0.99, shrink: 0.0)
+end
+
+// A pace, and steps by the size of the lately found gradients.
+public function adam() returns Learner
+    return adamw(0.0)
+end
+
+// The same, and each step takes a little off every number, so that none grows for nothing: `shrink`, such as 0.01,
+// times the rate.
+public function adamw(shrink: Float) returns Learner
+    return learner_of(Way.by_both, keep: 0.9, keep_squares: 0.999, shrink: shrink)
+end
+
+// A learner by its name: `steps`, `momentum`, `adagrad`, `rmsprop`, `adam` or `adamw`.
+public function learner_named(name: Text) returns Learner?
+    if name == "steps"
+        return plain_steps()
+    else if name == "momentum"
+        return momentum(0.9)
+    else if name == "adagrad"
+        return adagrad()
+    else if name == "rmsprop"
+        return rmsprop()
+    else if name == "adam"
+        return adam()
+    else if name == "adamw"
+        return adamw(0.01)
+    end
+    return nothing
+end
+
+// Makes room for what is remembered about tensors of these shapes. After the first time they have to be the
+// same: a learner that has been changing another network is refused.
+public function get_ready(change self: Learner, shapes: List<List<Integer>>) fails ShapeError
+    example ready_for(adam(), first: [[2, 3], [3]], then: [[2, 3], [3]])
+    example not ready_for(adam(), first: [[2, 3], [3]], then: [[3, 3], [3]])
+    if self.shapes == shapes
+        return
+    end
+    if not self.shapes.is_empty()
+        fail ShapeError(message: "This learner has been changing tensors of {self.shapes}, and these are {shapes}")
+    end
+    self.shapes = shapes.copy()
+    if self.way == Way.by_pace or self.way == Way.by_both
+        self.paces = shapes.map(function(shape) zeros(shape))
+    end
+    if self.way == Way.by_squares or self.way == Way.by_both
+        self.squares = shapes.map(function(shape) zeros(shape))
+    end
+end
+
+// Changes each of `values` so that `wrong`, a single number, becomes less, and gives them back in the same
+// order. They are taken from the tape, which is done with after this.
+public function improve(change self: Learner, change calculation: Tape, values: List<Value>, wrong: Value, rate: Float) returns List<Tensor> fails ShapeError
+    example (improved(plain_steps(), times: 1) else []) == [0.8, -1.6]
+    example (improved(momentum(0.5), times: 2) else []) == [0.54, -1.08]
+    example (improved(adam(), times: 0) else []) == [1.0, -2.0]
+    if size_of(calculation.shape_of(wrong)) != 1  // before anything is given away, so that nothing is lost
+        fail ShapeError(message: "Only a single number can be made less, and this is {calculation.shape_of(wrong)}")
+    end
+    try self.get_ready(values.map(function(value) calculation.shape_of(value)))
+    var slopes = calculation.room()
+    if self.way == Way.by_pace  // the gradients are added to the paces where those are
+        for value in values
+            var pace = self.paces.take_at(0)
+            pace.scale_on(self.keep)
+            try slopes.begin_with(value, slope: move pace)
+        end
+    end
+    try calculation.backward_onto(wrong, slopes: change slopes)
+    self.early = self.early * self.keep
+    self.early_squares = self.early_squares * self.keep_squares
+    var made: List<Tensor> = []
+    for value in values
+        const slope = slopes.take(value)
+        var table = calculation.take_result(value)
+        if self.way == Way.by_squares
+            self.step_by_squares(change table, slope: slope.numbers, rate: rate)
+        else if self.way == Way.by_both
+            self.step_by_both(change table, slope: slope.numbers, rate: rate)
+        else
+            try table.add_scaled(slope, by: 0.0 - rate)
+            if self.way == Way.by_pace
+                self.paces.add(move slope)
+            end
+        end
+        made.add(move table)
+    end
+    return made
+end
+
+// Changes each of `tables` with a gradient worked out elsewhere, such as the sum of those of several tapes.
+public function improve_with(change self: Learner, change tables: List<Tensor>, slopes: List<Tensor>, rate: Float) fails ShapeError
+    example (improved_with(plain_steps(), times: 1) else []) == (improved(plain_steps(), times: 1) else [])
+    example (improved_with(momentum(0.5), times: 3) else []) == (improved(momentum(0.5), times: 3) else [])
+    example (improved_with(adamw(0.1), times: 3) else []) == (improved(adamw(0.1), times: 3) else [])
+    if tables.map(function(table) table.shape.copy()) != slopes.map(function(slope) slope.shape.copy())
+        fail ShapeError(message: "Each table needs a gradient of its own shape")
+    end
+    try self.get_ready(slopes.map(function(slope) slope.shape.copy()))
+    self.early = self.early * self.keep
+    self.early_squares = self.early_squares * self.keep_squares
+    for index in range(0, below: tables.length())
+        if self.way == Way.by_squares
+            self.step_by_squares(change tables[index], slope: slopes[index].numbers, rate: rate)
+        else if self.way == Way.by_both
+            self.step_by_both(change tables[index], slope: slopes[index].numbers, rate: rate)
+        else if self.way == Way.by_pace
+            self.paces[index].scale_on(self.keep)
+            try self.paces[index].add_on(slopes[index])
+            try tables[index].add_scaled(self.paces[index], by: 0.0 - rate)
+        else
+            try tables[index].add_scaled(slopes[index], by: 0.0 - rate)
+        end
+    end
+end
+
+// Each number moves against its gradient, divided by the root of what the squares came to: of all of them
+// added up, or a mean in which the late ones count most. `least` is there so that nothing is divided by 0.
+function step_by_squares(change self: Learner, change table: Tensor, slope: List<Float>, rate: Float)
+    const keep = self.keep_squares
+    var part: Float = 1.0 - keep
+    var least: Float = 0.00000001
+    if keep == 1.0
+        part = 1.0
+        least = 0.0000000001
+    end
+    var squares = self.squares.take_at(0)  // the first is put back last, so it is the first again after all of them
+    for index, by in slope
+        const square = squares.numbers[index] * keep + by * by * part
+        squares.numbers[index] = square
+        if by != 0.0
+            table.numbers[index] = table.numbers[index] - rate * by / (square.square_root() + least)
+        end
+    end
+    self.squares.add(move squares)
+end
+
+// The same, but against its pace. The paces and squares began at 0, and are made larger by how much of that is
+// still in them.
+function step_by_both(change self: Learner, change table: Tensor, slope: List<Float>, rate: Float)
+    const least: Float = 0.00000001
+    const keep = self.keep
+    const keep_squares = self.keep_squares
+    const step = rate / (1.0 - self.early)
+    const larger = 1.0 / (1.0 - self.early_squares).square_root()
+    if self.shrink != 0.0
+        table.scale_on(1.0 - rate * self.shrink)
+    end
+    var paces = self.paces.take_at(0)
+    var squares = self.squares.take_at(0)
+    for index, by in slope
+        const pace = paces.numbers[index] * keep + by * (1.0 - keep)
+        const square = squares.numbers[index] * keep_squares + by * by * (1.0 - keep_squares)
+        paces.numbers[index] = pace
+        squares.numbers[index] = square
+        if pace != 0.0
+            table.numbers[index] = table.numbers[index] - step * pace / (square.square_root() * larger + least)
+        end
+    end
+    self.paces.add(move paces)
+    self.squares.add(move squares)
+end
+
+// For the examples: two numbers after some steps towards where the sum of their squares is least.
+function improved(from: Learner, times: Integer) returns List<Float> fails ShapeError
+    var learner = from.copy()
+    var point = try tensor([1.0, -2.0], shape: [2])
+    for time in range(0, below: times)
+        var calculation = tape()
+        const x = calculation.variable(point.copy())
+        const squared = try calculation.multiply(x, by: x)
+        const sum = calculation.total(squared)
+        var made = try learner.improve(change calculation, values: [x.copy()], wrong: sum, rate: 0.1)
+        point = made.take_at(0)
+    end
+    return point.numbers.copy()
+end
+
+// For the examples: the same steps, with the gradients worked out first.
+function improved_with(from: Learner, times: Integer) returns List<Float> fails ShapeError
+    var learner = from.copy()
+    var tables = [try tensor([1.0, -2.0], shape: [2])]
+    for time in range(0, below: times)
+        try learner.improve_with(change tables, slopes: [tables[0].scale(2.0)], rate: 0.1)
+    end
+    return tables[0].numbers.copy()
+end
+
+// For the examples: whether a learner of tensors of some shapes takes those of others after them.
+function ready_for(from: Learner, first: List<List<Integer>>, then: List<List<Integer>>) returns Boolean
+    var learner = from.copy()
+    learner.get_ready(first) else return false
+    learner.get_ready(then) else return false
+    return true
+end
+
+// ----- networks -----
+
+// Layers of weights. Each multiplies what comes in by its weights and adds its bias; between two layers, what is
+// below 0 becomes 0. The largest of the scores that come out is the network's answer.
+public record Network
+    weights: List<Tensor>
+    biases: List<Tensor>
+end
+
+// A network that knows nothing yet. `sizes` has how many numbers go in, how many each layer in between
+// makes, and how many come out: at least the first and the last of those.
+public function network(sizes: List<Integer>, change generator: rng.Rng) returns Network
+    var weights: List<Tensor> = []
+    var biases: List<Tensor> = []
+    for index in range(1, below: sizes.length())
+        const spread = (2.0 / sizes[index - 1].to_float()).square_root()  // so that no layer makes its numbers larger or smaller
+        weights.add(random([sizes[index - 1], sizes[index]], spread: spread, generator: change generator))
+        biases.add(zeros([sizes[index]]))
+    end
+    return Network(weights: move weights, biases: move biases)
+end
+
+// How many numbers the network is made of.
+public function size(self: Network) returns Integer
+    var sum = 0
+    for index, table in self.weights
+        sum = sum + table.numbers.length() + self.biases[index].numbers.length()
+    end
+    return sum
+end
+
+// The network's scores for a table with a question in each row.
+public function scores(self: Network, questions: Tensor) returns Tensor fails ShapeError
+    var made = questions.copy()
+    for index, table in self.weights
+        made = try (try made.matrix_multiply(table)).add(self.biases[index])
+        if index + 1 < self.weights.length()
+            made = made.each(function(x) x.maximum(0.0))
+        end
+    end
+    return made
+end
+
+// The number of the largest score of each row.
+public function answers(table: Tensor) returns List<Integer>
+    const columns = table.shape[1]
+    var found: List<Integer> = []
+    for row in range(0, below: table.shape[0])
+        var best = 0
+        for column in range(1, below: columns)
+            if table.numbers[row * columns + column] > table.numbers[row * columns + best]
+                best = column
+            end
+        end
+        found.add(best)
+    end
+    return found
+end
+
+// One step of learning from a table of questions and the number of the right answer to each. Gives how wrong the
+// network was before the step.
+public function learn(change self: Network, move questions: Tensor, labels: List<Integer>, change learner: Learner, rate: Float) returns Float fails ShapeError
+    try self.suits(questions, labels: labels)  // before any weight is given away, so that none is lost
+    var shapes = self.weights.map(function(one) one.shape.copy())
+    shapes.add_all(self.biases.map(function(one) one.shape.copy()))
+    try learner.get_ready(shapes)
+
+    const count = self.weights.length()
+    var calculation = tape()
+    var made = calculation.constant(move questions)
+    var values: List<Value> = []  // the weights
+    var biases: List<Value> = []
+    for index in range(0, below: count)
+        const w = calculation.variable(self.weights.take_at(0))
+        const b = calculation.variable(self.biases.take_at(0))
+        made = try calculation.add(try calculation.matrix_multiply(made, by: w), with: b)
+        if index + 1 < count
+            made = calculation.relu(made)
+        end
+        values.add(move w)
+        biases.add(move b)
+    end
+    values.add_all(biases)
+    const wrong = try calculation.cross_entropy(made, labels: labels)
+    self.weights = try learner.improve(change calculation, values: values, wrong: wrong, rate: rate)
+    for index in range(0, below: count)
+        self.biases.add(self.weights.take_at(count))
+    end
+    return calculation.result(wrong).numbers[0]
+end
+
+// Whether questions and their right answers go with the network.
+function suits(self: Network, questions: Tensor, labels: List<Integer>) fails ShapeError
+    const width = self.weights[0].shape[0]
+    const last = self.biases[self.biases.length() - 1].shape[0]
+    if questions.shape != [labels.length(), width]
+        fail ShapeError(message: "{labels.length()} right answers go with a table of as many rows of {width}, and this is {questions.shape}")
+    end
+    if labels.any(function(label) label < 0 or label >= last)
+        fail ShapeError(message: "The right answers of this network are from 0 to {last - 1}, and one of these is not")
+    end
+end

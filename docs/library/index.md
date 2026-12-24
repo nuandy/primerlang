@@ -31,5 +31,7 @@
 - [`time`](time.md): Dates and times of day: a moment as a calendar and a clock show it, and as text.
 - [`tls`](tls.md): TLS 1.3 (RFC 8446) on top of `primer.network`: a connection that nobody between the two sides can read
 - [`toml`](toml.md): TOML 1.0 configuration parser and writer.
+- [`undercoat`](undercoat.md): Undercoat: tensors, gradients, and neural networks that learn.
+- [`undercoat_gpu`](undercoat_gpu.md): Networks of `primer.undercoat` on the GPU of a Mac, its tensor cores included, and their answers from its
 - [`url`](url.md): Addresses: `https://example.com:8443/notes/may?page=2#top` taken apart and put together.
 - [`x509`](x509.md): Certificates (X.509, RFC 5280): reading them, and checking that a chain of them proves that a server

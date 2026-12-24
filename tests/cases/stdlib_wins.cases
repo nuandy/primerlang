@@ -1547,6 +1547,63 @@ end
 --- prints
 C(true,false):sun:5|B(false,true):12
 fb=fallback:0
+=== tuples: one that was taken apart cannot be changed or given away while a name from it is still in use
+--- file main.primer
+module main
+
+import primer.console
+
+function give(move pair: (Text, List<Integer>)) returns Integer
+    return pair.1.length()
+end
+
+function main()
+    uses console
+    var first = ("a", [1])
+    const (_, items) = first
+    first.1 = [2]
+    var second = ("b", [1])
+    const (name, numbers) = second
+    second = ("c", [2])
+    console.print("{name}")
+    second.1.add(3)
+    var third = ("d", [1])
+    const (_, list) = third
+    const same = list
+    const count = give(move third)
+    if count > 0
+        console.print("{items} {numbers} {same}")
+    end
+end
+--- check
+--- problems
+main.primer:13:5 `first` cannot be changed while `items` is still reading it.
+main.primer:16:5 `second` cannot be changed while `name` is still reading it.
+main.primer:18:14 `second` cannot be changed while `numbers` is still reading it.
+main.primer:22:24 `third` cannot be given away while `same` is still reading it.
+=== tuples: one that was taken apart can be changed after the last use of what it holds, and a number from it is a copy
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    var pair = ("a", [1])
+    const (name, items) = pair
+    console.print("{name} {items}")
+    pair.1 = [2]
+    var other = ("b", 7)
+    const (_, number) = other
+    other = ("c", 8)
+    const (taken, list) = move pair
+    pair = ("d", [3])
+    console.print("{number} {other} {taken} {list} {pair}")
+end
+--- run
+--- prints
+a [1]
+7 ("c", 8) a [2] ("d", [3])
 === tuples: literals, types, .0/.1 indexing, nested .0.1, destructuring, generics, display, equality, and map keys
 --- file main.primer
 module main

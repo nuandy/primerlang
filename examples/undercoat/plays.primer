@@ -1,0 +1,68 @@
+// About a million letters of Shakespeare's plays, for the programs beside this file: fetched the first time and kept
+// in `shakespeare/`, where the model that learns from them is kept too.
+module plays
+
+import primer.clock
+import primer.console
+import primer.crypto
+import primer.encoding
+import primer.files
+import primer.https
+import primer.random
+import language_model
+
+public function model_path() returns Text
+    return "shakespeare/model.bin"
+end
+
+// The text, fetched if it is not in `shakespeare/`, and used only if it is what it should be.
+public function text() returns Text fails language_model.Problem
+    uses clock, console, random
+    uses files under "shakespeare/"
+    uses network to "raw.githubusercontent.com"
+    const path = "shakespeare/plays.txt"
+    var data: Bytes = []
+    if files.exists(path)
+        data = files.read_bytes(path) else fail language_model.Problem(message: error.message.copy())
+    else
+        console.print("Fetching the plays")
+        const answer = https.get("https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt") else fail language_model.Problem(message: error.message.copy())
+        if answer.status != 200
+            fail language_model.Problem(message: "The server answered {answer.status} for the plays")
+        end
+        data = answer.body.copy()
+    end
+    if encoding.to_hex(crypto.sha256(data)) != "86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed"
+        fail language_model.Problem(message: "{path} is not the text it should be. Remove it, and it is fetched again")
+    end
+    if not files.exists(path)
+        try keep(path, data: data)
+    end
+    return data.to_text() else fail language_model.Problem(message: error.message.copy())
+end
+
+public function keep(path: Text, data: Bytes) fails language_model.Problem
+    uses files under "shakespeare/"
+    files.make_folder_all("shakespeare/") else fail language_model.Problem(message: error.message.copy())
+    files.write_bytes(path, contents: data) else fail language_model.Problem(message: error.message.copy())
+end
+
+// How large a step is: larger and larger at first, and then smaller and smaller, down to a tenth.
+public function rate_at(step: Integer, of: Integer, most: Float) returns Float
+    const early = 100.minimum(of)
+    if step <= early
+        return most * step.to_float() / early.to_float()
+    end
+    const done = (step - early).to_float() / (of - early).to_float()
+    return most * (0.55 + 0.45 * (done * 3.141592653589793).cos())
+end
+
+// The model that was kept.
+public function model() returns language_model.Model fails language_model.Problem
+    uses files under "shakespeare/"
+    if not files.exists(model_path())
+        fail language_model.Problem(message: "There is no model yet. Let one learn first")
+    end
+    const data = files.read_bytes(model_path()) else fail language_model.Problem(message: error.message.copy())
+    return try language_model.from_bytes(data)
+end
