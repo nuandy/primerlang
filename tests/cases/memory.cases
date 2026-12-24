@@ -269,3 +269,89 @@ Built made
 --- start /bin/sh run.sh
 --- prints
 little
+=== memory: what one task makes and sends to another is used again
+--- needs programs made without the memory checker
+--- file main.primer
+module main
+import primer.console
+function send_all(count: Integer, line: Channel<Text>)
+    const word = "x".repeat(3000)
+    for index in range(1, to: count)
+        line.send(word.copy())
+    end
+    line.close()
+end
+function main()
+    uses console
+    const line = Channel<Text>(capacity: 100)
+    var sum = 0
+    together
+        start send_all(400000, line: line)
+        for one in line
+            sum = sum + one.length()
+        end
+    end
+    console.print("{sum}")
+end
+--- file run.sh
+# 400,000 texts of 3,000 letters, 1.6 GB in all: in a program that may have 512 MB (Linux), or whose most is
+# looked at when it ends (macOS).
+if [ "$(uname -s)" = Darwin ]; then
+    most=$(/usr/bin/time -l ./made 2>&1 > /dev/null | sed -n 's/^ *\([0-9]*\) *maximum resident set size/\1/p')
+    [ "$most" -lt 150000000 ] && echo little
+else
+    (ulimit -v 524288 && ./made > /dev/null) && echo little
+fi
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh run.sh
+--- prints
+little
+=== memory: a signal ends a program that is asking for memory, and its temporary files go with it
+--- file main.primer
+module main
+import primer.console
+import primer.files
+function main() fails FileError
+    uses console, files
+    const folder = try files.temporary_folder()
+    try files.make_folder("{folder}/inner")
+    try files.write("{folder}/inner/one.txt", contents: "one")
+    console.print("ready")
+    var all: List<Text> = []
+    for index in range(1, to: 100000000)
+        all.add("number {index}")
+    end
+    console.print("{all.length()}")
+end
+--- file run.sh
+# The signal comes at any moment, so also while the program has the lock of its memory: what the handler does may
+# not ask for that. One in four waited for itself for ever, so of 24 one would.
+exec 2> /dev/null  # the shell says there which programs were ended
+mkdir temporary; export TMPDIR="$PWD/temporary"
+all=""
+for turn in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24; do
+    ./made > out$turn 2> /dev/null &
+    one=$!
+    tries=0
+    while [ ! -s out$turn ] && [ $tries -lt 500 ]; do sleep 0.01; tries=$((tries + 1)); done
+    sleep 0.0$((turn % 5 + 1))
+    kill -TERM $one
+    all="$all $one"
+done
+tries=0
+while [ $tries -lt 100 ]; do
+    left=0
+    for one in $all; do kill -0 $one 2> /dev/null && left=$((left + 1)); done
+    [ $left = 0 ] && break
+    sleep 0.1; tries=$((tries + 1))
+done
+for one in $all; do kill -9 $one 2> /dev/null; done
+echo "still there: $left, folders: $(ls temporary | wc -l | tr -d ' ')"
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh run.sh
+--- prints
+still there: 0, folders: 0
