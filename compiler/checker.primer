@@ -6182,11 +6182,11 @@ function holds_layout(world: World, current: Text, wanted: Text, depth: Integer)
     return false
 end
 
-// Whether `node` is the type `Bytes` itself, as in `Bytes.zeros(count)`, and not a value of that name.
-function names_bytes(state: State, node: tree.Expr) returns Boolean
+// Whether `node` is a type itself, as `Bytes` in `Bytes.zeros(count)`, and not a value of that name.
+function names_type(state: State, node: tree.Expr, written: Text) returns Boolean
     match node.kind
         case name(identifier, name_types)
-            return identifier == "Bytes" and name_types.is_empty() and not is_variable(state, name: identifier)
+            return identifier == written and name_types.is_empty() and not is_variable(state, name: identifier)
         else
             return false
     end
@@ -6770,7 +6770,7 @@ function check_call(change state: State, world: World, e: tree.Expr, expected: t
                     if not standard.is_empty()
                         return call_module(change state, world: world, e: e, module_name: standard, name: member, arguments: arguments, handled: handled)
                     end
-                    if names_bytes(state, node: target)  // `Bytes.zeros(count)`
+                    if names_type(state, node: target, written: "Bytes")  // `Bytes.zeros(count)`
                         if member != "zeros"
                             report(change state, line: e.line, column: e.column, message: "`Bytes` has `Bytes.zeros(count)`, which makes that many bytes, each 0. `Bytes.{member}` is not one.")
                             check_all(change state, world: world, arguments: arguments)
@@ -6778,6 +6778,15 @@ function check_call(change state: State, world: World, e: tree.Expr, expected: t
                         end
                         const infos = check_args(change state, world: world, line: e.line, column: e.column, arguments: arguments, parameters: [library.Parameter(name: "count", type: types.Type.integer)], what: "`Bytes.zeros`", all_positional: false, modes: [])
                         return finish(change state, e: e, kind: "bytes_zeros", module_name: "", name: "zeros", result: types.Type.bytes, failure: [], what: "`Bytes.zeros`", handled: handled)
+                    end
+                    if names_type(state, node: target, written: "Float")  // `Float.from_bits(bits)`
+                        if member != "from_bits"
+                            report(change state, line: e.line, column: e.column, message: "`Float` has `Float.from_bits(bits)`, which makes one from its 64 bits. `Float.{member}` is not one.")
+                            check_all(change state, world: world, arguments: arguments)
+                            return no_result()
+                        end
+                        const infos = check_args(change state, world: world, line: e.line, column: e.column, arguments: arguments, parameters: [library.Parameter(name: "bits", type: types.Type.sized(name: "UInt64"))], what: "`Float.from_bits`", all_positional: false, modes: [])
+                        return finish(change state, e: e, kind: "float_from_bits", module_name: "", name: "from_bits", result: types.Type.float, failure: [types.plain("ConversionError")], what: "`Float.from_bits`", handled: handled)
                     end
                     const layout_name = layout_ref(state, world: world, node: target)
                     if not layout_name.is_empty()  // `Header.read(data, at: 14)`
