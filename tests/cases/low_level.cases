@@ -372,6 +372,80 @@ end
 --- prints
 14 0 7 1 true
 0
+=== low level: the bits of a Float, and a Float of its bits
+--- file main.primer
+module main
+import primer.console
+import primer.rng
+function show(bits: UInt64)
+    uses console
+    const x = Float.from_bits(bits) else
+        console.print("{bits}: {error.message}")
+        return
+    end
+    console.print("{bits}: {x} {x.to_bits() == bits}")
+end
+function back(bits: UInt64) returns Float fails ConversionError
+    return try Float.from_bits(bits)
+end
+function main()
+    uses console
+    const one: Float = 1.0
+    console.print("{one.to_bits()} {(one / 3.0).to_bits()} {(-one).to_bits()}")
+    show(0)
+    show(1)
+    show(9223372036854775808)
+    show(4607182418800017408)
+    show(9218868437227405311)
+    show(9218868437227405312)
+    show(9221120237041090560)
+    show(18446744073709551615)
+    console.print("{Float.from_bits(4611686018427387904) else 0.0} {Float.from_bits(9218868437227405312) else 7.0} {back(4613937818241073152) else 0.0}")
+    var generator = rng.from_seed(4)
+    var wrong = 0
+    var none = 0
+    for index in range(1, to: 200000)
+        const bits = generator.integer(0, to: 9223372036854775806).to_uint64() else 0
+        const x = Float.from_bits(bits) else
+            none = none + 1
+            continue
+        end
+        if x.to_bits() != bits
+            wrong = wrong + 1
+        end
+    end
+    console.print("wrong {wrong}, no Float {none}")
+end
+--- run
+--- prints
+4607182418800017408 4599676419421066581 13830554455654793216
+0: 0.0 true
+1: 5.0e-324 true
+9223372036854775808: 0.0 true
+4607182418800017408: 1.0 true
+9218868437227405311: 1.7976931348623157e308 true
+9218868437227405312: These bits are no Float: they stand for infinity, or for what is not a number
+9221120237041090560: These bits are no Float: they stand for infinity, or for what is not a number
+18446744073709551615: These bits are no Float: they stand for infinity, or for what is not a number
+2.0 7.0 3.0
+wrong 0, no Float 97
+=== low level checker: a Float of its bits, by another name, of an Integer, and with nothing for bits of no Float
+--- file main.primer
+module test
+function f(x: Float, bits: UInt64) returns Float
+ const a = Float.of_bits(bits) else 0.0
+ const b = Float.from_bits(7) else 0.0
+ const count = 7
+ const c = Float.from_bits(count) else 0.0
+ const d = x.to_bits() + count
+ return Float.from_bits(bits)
+end
+--- check
+--- problems
+main.primer:3:18 `Float` has `Float.from_bits(bits)`, which makes one from its 64 bits. `Float.of_bits` is not one.
+main.primer:6:28 `Float.from_bits` expects UInt64 for `bits`, but this is Integer.
+main.primer:7:24 `+` needs both sides to be the same type, but these are UInt64 and Integer. Convert the UInt64 with `.to_integer()`.
+main.primer:8:15 `Float.from_bits` can fail with ConversionError. Handle it with `else`, or pass it on with `try`.
 === low level: bytes made as zeros, of a count below 0
 --- file main.primer
 module test
