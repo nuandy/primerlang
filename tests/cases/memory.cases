@@ -215,3 +215,57 @@ Built made
 --- start /bin/sh run.sh
 --- prints
 little
+=== memory: what tasks make and hand back is used again, for large lists and for small texts
+--- needs programs made without the memory checker
+--- file main.primer
+module main
+import primer.console
+import primer.environment
+record Item
+    name: Text
+    number: Integer
+end
+function made(count: Integer) returns List<Item>
+    var items: List<Item> = []
+    for index in range(0, below: count)
+        items.add(Item(name: "item number {index} of these", number: index))
+    end
+    return items
+end
+function main()
+    uses console, environment
+    const words = environment.arguments()
+    const times = words[1].to_integer() else 0
+    var sum = 0
+    for index in range(1, to: times)
+        if words[0] == "one"
+            sum = sum + made(20000).length()
+        else
+            var all: List<List<Item>> = []
+            together
+                for task in range(1, to: 8)
+                    start made(20000)
+                end
+            end into all
+            for one in all
+                sum = sum + one.length()
+            end
+        end
+    end
+    console.print("{sum}")
+end
+--- file run.sh
+# 100 times eight tasks that each hand back 20,000 texts, about 1.6 GB in all: in a program that may have 512 MB
+# (Linux), or whose most is looked at when it ends (macOS).
+if [ "$(uname -s)" = Darwin ]; then
+    most=$(/usr/bin/time -l ./made tasks 100 2>&1 > /dev/null | sed -n 's/^ *\([0-9]*\) *maximum resident set size/\1/p')
+    [ "$most" -lt 150000000 ] && echo little
+else
+    (ulimit -v 524288 && ./made tasks 100 > /dev/null) && echo little
+fi
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh run.sh
+--- prints
+little
