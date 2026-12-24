@@ -1,7 +1,7 @@
 === editor: the examples of the modules
 --- primer test $PRIMER/compiler/editor.primer
 --- prints
-100 example(s) passed, 0 failed.
+101 example(s) passed, 0 failed.
 === editor: what the server writes, word for word
 --- copy tests/editor
 --- file main.primer
@@ -2180,3 +2180,201 @@ here=$(pwd)
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"quiet.primer","diagnostics":[{"range":{"start":{"line":3,"character":4},"end":{"line":3,"character":11}},"severity":1,"source":"primer","message":"Unknown function `missing`."}]}}
 {"jsonrpc":"2.0","method":"textDocument/publishDiagnostics","params":{"uri":"quiet.primer","diagnostics":[]}}
 {"jsonrpc":"2.0","id":2,"result":null}
+=== completion: every built-in function of a value is offered after a dot
+--- file main.primer
+module main
+
+import primer.console
+import primer.environment
+import primer.files
+
+// The names in quotes in `line`, after its first `start`.
+function quoted(line: Text, after: Integer) returns List<Text>
+    var names: List<Text> = []
+    for position, part in line.slice(after, length: line.length() - after).split("\"")
+        if position.bit_and(1) == 1
+            names.add(part.copy())
+        end
+    end
+    return names
+end
+
+// What `library.method` answers to is written in its functions, and what an editor offers in a list.
+function main() fails Failure
+    uses console, environment, files
+    const source = try files.read("{environment.arguments()[0]}/compiler/library.primer")
+    var known: Set<Text> = []
+    var answered: Set<Text> = []
+    var part = ""
+    for line in source.lines()
+        if line.starts_with("function ") or line.starts_with("public function ")
+            part = "other"
+            if line.contains("_method(receiver") or line.contains("_method(item") or line.contains("_method(key") or line.contains("_method(name")
+                part = "answers"
+            else if line.contains(" method(")
+                part = "answers"
+            else if line.contains(" method_names(")
+                part = "list"
+            end
+        end
+        if part == "list" and not line.contains("example ")
+            for name in quoted(line, after: 0)
+                known.add(name.copy())
+            end
+        else if part == "answers"
+            for position, piece in line.split(" name == \"")
+                if position > 0
+                    answered.add(piece.split("\"")[0].copy())
+                end
+            end
+            if line.contains("].contains(name)")
+                for name in quoted(line, after: 0)
+                    answered.add(name.copy())
+                end
+            end
+        end
+    end
+    console.print("{answered.length() > 100} {known.length() > 100}")
+    console.print("not offered: {answered.difference(known).sort()}")
+end
+--- primer run main.primer $PRIMER
+--- prints
+true true
+not offered: []
+=== completion: `copy` is offered only for what can be copied
+--- copy tests/editor
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+secret record Key
+    text: Text
+end
+
+record Holder
+    file: files.File
+end
+
+record Item
+    name: Text
+end
+
+function show(file: files.File, key: Key, holder: Holder, item: Item)
+    uses console
+    console.print(item.name)
+end
+--- file file.primer
+module main
+
+import primer.console
+import primer.files
+
+secret record Key
+    text: Text
+end
+
+record Holder
+    file: files.File
+end
+
+record Item
+    name: Text
+end
+
+function show(file: files.File, key: Key, holder: Holder, item: Item)
+    uses console
+    file.c
+end
+--- file key.primer
+module main
+
+import primer.console
+import primer.files
+
+secret record Key
+    text: Text
+end
+
+record Holder
+    file: files.File
+end
+
+record Item
+    name: Text
+end
+
+function show(file: files.File, key: Key, holder: Holder, item: Item)
+    uses console
+    key.
+end
+--- file holder.primer
+module main
+
+import primer.console
+import primer.files
+
+secret record Key
+    text: Text
+end
+
+record Holder
+    file: files.File
+end
+
+record Item
+    name: Text
+end
+
+function show(file: files.File, key: Key, holder: Holder, item: Item)
+    uses console
+    holder.
+end
+--- file item.primer
+module main
+
+import primer.console
+import primer.files
+
+secret record Key
+    text: Text
+end
+
+record Holder
+    file: files.File
+end
+
+record Item
+    name: Text
+end
+
+function show(file: files.File, key: Key, holder: Holder, item: Item)
+    uses console
+    item.
+end
+--- file talk.txt
+open main.primer
+change main.primer file.primer
+offer main.primer 20 10 c
+change main.primer key.primer
+offer main.primer 20 9
+change main.primer holder.primer
+offer main.primer 20 12
+change main.primer item.primer
+offer main.primer 20 10
+--- primer run tests/editor/talk.primer talk.txt $PRIMER
+--- set
+PRIMER_TASKS=no-waiting
+--- prints
+main.primer 20:10-20:11 error: File has no field `c`.
+main.primer 20:5-20:9 error: This line computes a value but does nothing with it.
+main.primer 19:10-19:17 error: Function `show` declares `uses console` but never needs it.
+* close ()
+main.primer 20:9-20:9 error: Expected a field or function name after `.`, but found the end of the line.
+* text Text
+main.primer 20:12-20:12 error: Expected a field or function name after `.`, but found the end of the line.
+* file File
+main.primer 20:10-20:10 error: Expected a field or function name after `.`, but found the end of the line.
+* name Text
+* copy () returns Item
