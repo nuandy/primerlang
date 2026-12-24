@@ -212,7 +212,7 @@ take type parameters of their own: see [Generics](#generics). Map keys and the i
   `price.to_text(places: 2, width: 10)`
 - **Decimal:** `to_integer`, `to_float`, `to_text`, `round(places)`, `absolute`, `power(exponent)`, `minimum(other)`,
   `maximum(other)`
-- **Float:** `to_integer`, `to_decimal`, `to_text`, `round(places)`, `floor`, `ceiling`, `absolute`, `square_root`,
+- **Float:** `Float.from_bits(bits)`, and `to_bits`, `to_integer`, `to_decimal`, `to_text`, `round(places)`, `floor`, `ceiling`, `absolute`, `square_root`,
   `power(exponent)`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `minimum(other)`,
   `maximum(other)`. See [Powers, logarithms and angles](#powers-logarithms-and-angles)
 - **Byte, Int8, Int16, Int32, UInt16, UInt32:** `to_integer`, `to_text`, `divided_by`, `absolute` (on the three that
@@ -288,6 +288,7 @@ console.print("{tenth + 0.2}")          // 0.30000000000000004
 | Comparing | `==`, `<` and `sort` work. Because of the rule above every Float compares with every other. A `Float` cannot be a map key. |
 | As text | The shortest text that reads back as the same number: `0.1`, `1500.0`, `1.5e20`. |
 | Rounding | `round(places)` takes 0 to 15 places and rounds halves away from zero. `floor` and `ceiling` give a whole `Float`. |
+| Its bits | `x.to_bits()` is the 64 bits a `Float` is made of (IEEE 754), as a `UInt64`, for writing it to a file exactly as it is. `Float.from_bits(bits)` makes the same `Float` of them. It fails with a `ConversionError` for bits that stand for infinity or for "not a number", because a `Float` is neither. |
 
 #### Byte and Bytes
 
