@@ -37,7 +37,9 @@ A freestanding program defines hooks in its main module by exact signature:
 | --- | --- |
 | `function allocate(size: Integer) returns Integer` | Heap allocator (required if using `Text`, `List`, records, etc.) |
 | `function free(address: Integer)` | Frees a block returned by `allocate` |
+| `function grow(address: Integer, size: Integer) returns Integer` | Optional: makes the block at `address` one of `size` bytes where it is. Gives 1 if it did and 0 if it cannot, and then a new block is allocated and the old one copied. Without the hook, that is always so |
 | `function print(text: Text)` | Destination for `console.print` |
+| `function hash_secret() returns Integer` | Optional: the secret that maps and sets of more than eight keys hash by. Without it, it is drawn from the timer's counter, which someone could guess |
 | `function stopped(line: Integer, message: Text)` | Runtime stop handler (overflow, out-of-bounds, etc.) |
 | `function faulted(entry: Integer, syndrome: Integer, address: Integer, at: Integer)` | Unhandled exception handler (`ESR_EL1`, `FAR_EL1`, `ELR_EL1`) on a dedicated 8 KB fault stack |
 | `function interrupted(frame: Integer) returns Integer` | IRQ handler (EL1 entry `5` and EL0 entry `9`); returns the 528-byte frame to resume |
@@ -66,7 +68,8 @@ Used by `interrupted`, `trapped`, `kernel.task_frame`, `kernel.user_frame`, and 
 All calls require `uses hardware`.
 
 ### Memory, MMIO, and User Access
-- `hardware.at(LayoutRecord, address:)` → typed volatile MMIO `hardware.Place<T>` (with atomic methods on aligned 32/64-bit little-endian fields)
+- `hardware.at(LayoutRecord, address:)` → typed volatile MMIO `hardware.Place<T>` — its fields are read and written by name, and `place.read()` and `place.write(value)` do the whole record, a field at a time. `place.address()` is where it is
+- Atomic, on a 32- or 64-bit little-endian field at a multiple of its size: `place.flags.load()`, `.store(value)`, `.exchange(value)` (gives what was there), `.swap_if(was, now:) returns Boolean` (writes `now` only if `was` is there), and `.add(amount)`, `.subtract(amount)`, `.set_bits(bits)`, `.clear_bits(bits)` (each gives what was there before; `add` and `subtract` stop the program when the result does not fit the field)
 - `hardware.read_byte(address)` / `read_word32(address)` / `read_word(address)`
 - `hardware.write_byte(address, value:)` / `write_word32(address, value:)` / `write_word(address, value:)`
 - `hardware.copy_from_user(to, from:, length:) returns Integer` — EL0-permission (`ldtrb`) fault-safe copy from user memory; returns bytes copied before any fault

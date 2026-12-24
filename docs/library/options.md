@@ -49,6 +49,8 @@ record OptionsError
 end
 ```
 
+What `read` fails with when the arguments are not what the program takes: `message` is for the user.
+
 ### record `Option`
 
 ```
@@ -77,6 +79,8 @@ record Options
     mistakes: List<Text>  // what is wrong with the declaration, which `read` reports
 end
 ```
+
+What a program takes on its command line: made by `declare`, and added to by `add` and the like.
 
 #### `add`
 

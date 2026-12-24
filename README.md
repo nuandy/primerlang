@@ -76,7 +76,8 @@ curl -fsSL https://raw.githubusercontent.com/nuandy/primerlang/main/install.sh |
 ```
 
 It goes in `~/.primer`, with the command at `~/.primer/bin/primer`, and adds `~/.primer/bin` to your
-`PATH` in your shell's startup files (`PRIMER_NO_MODIFY_PATH=1` leaves them alone). Open a new terminal,
+`PATH` in your shell's startup files (`PRIMER_NO_MODIFY_PATH=1` leaves them alone). `PRIMER_HOME=FOLDER` puts it somewhere else, and
+`PRIMER_VERSION=0.1.3` takes a given version and not the newest: set either for the `sh`. Open a new terminal,
 or run `. ~/.primer/env`, to use it. Primer makes native executables itself and needs nothing else; a
 program that calls C needs a C compiler (`cc`, `gcc` or `clang`) too. `primer version` says which
 version is installed.
@@ -101,7 +102,7 @@ primer build examples/calculator/calculator.primer -o /tmp/calculator  # compile
 
 `examples/` has a program for most of the language and the standard library, from ownership and
 generics to a web server, TLS, a store that survives a crash and
-[a neural network that learns to read handwritten digits](examples/tensors/README.md).
+[neural networks that learn to read handwritten digits and to write like Shakespeare](examples/undercoat/README.md).
 
 `benchmarks/` has seven programs written the same way in Primer, Rust, Go and Python, with how long
 each takes: see [the benchmarks](benchmarks/README.md).
@@ -124,7 +125,8 @@ each takes: see [the benchmarks](benchmarks/README.md).
   values and task order so `primer replay` reproduces a run (including rare failures) exactly, without
   touching disk or network.
 - **A standard library** written mostly in Primer: HTTP and TLS 1.3 with a post-quantum key exchange,
-  JSON, CSV, TOML, dates and times, regular expressions, cryptography, and a crash-safe key-value store.
+  JSON, CSV, TOML, dates and times, regular expressions, cryptography, a crash-safe key-value store, and
+  [Undercoat](docs/reference.md#tensors-and-neural-networks): tensors, gradients and neural networks.
 - **Tools:** a formatter, a docs generator, a language server for editors, packages, calling C,
   built-in `example` tests with a virtual clock, a memory checker (`--check-memory`), and the lines and
   calls of a program for gdb and lldb (`primer build --debug`).
@@ -153,6 +155,7 @@ the reference.
 - [The pages of the standard modules](docs/library/index.md)
 - [Bare-metal ARM64 kernels (`--kernel`, `--target user-arm64`)](docs/kernel.md)
 - [Hardware virtualization (`primer.hypervisor`)](docs/hypervisor.md)
+- [The GPU and the Neural Engine of a Mac (`primer.accelerator`)](docs/accelerator.md)
 - [Why Primer is the way it is](docs/design.md)
 - [Roadmap](docs/roadmap.md)
 - [Editors](docs/reference.md#in-an-editor): the language server, and an extension for VS Code

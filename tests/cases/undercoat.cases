@@ -1,0 +1,353 @@
+=== undercoat: the example with tensors, gradients and layers learns the same to the last digit printed
+--- primer run $PRIMER/examples/undercoat/xor.primer
+--- prints
+round 0: off by 0.25145
+round 400: off by 0.00143
+round 800: off by 0.00062
+round 1200: off by 0.00038
+round 1600: off by 0.00028
+round 2000: off by 0.00022
+0 and 0: 0.009
+0 and 1: 0.985
+1 and 0: 0.984
+1 and 1: 0.017
+=== undercoat: the examples in its files hold
+--- primer test $PRIMER/library/undercoat.primer
+--- prints
+25 example(s) passed, 0 failed.
+--- primer test $PRIMER/library/undercoat_gpu.primer
+--- prints
+5 example(s) passed, 0 failed.
+--- primer test $PRIMER/examples/undercoat/language_model.primer
+--- prints
+7 example(s) passed, 0 failed.
+=== undercoat: what the reference and the first lines of the module show
+--- file main.primer
+module main
+
+import primer.console
+import primer.rng
+import primer.undercoat
+
+// The program of the reference: learns "one or the other, but not both".
+function either() fails undercoat.ShapeError
+    uses console
+    const questions = try undercoat.tensor([0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0], shape: [4, 2])
+    const answers = [0, 1, 1, 0]
+    var generator = rng.from_seed(1)
+    var network = undercoat.network([2, 16, 2], generator: change generator)
+    var learner = undercoat.adam()
+    for step in range(0, below: 200)
+        const wrong = try network.learn(questions.copy(), labels: answers, learner: change learner, rate: 0.02)
+    end
+    console.print("{undercoat.answers(try network.scores(questions))}")  // [0, 1, 1, 0]
+end
+
+function main() fails undercoat.ShapeError
+    uses console
+    const table = try undercoat.tensor([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], shape: [2, 3])
+    const product = try table.matrix_multiply(try table.transpose())
+    console.print("{product}")
+    var tape = undercoat.tape()
+    const x = tape.variable(undercoat.single(3.0))
+    const y = try tape.add(try tape.multiply(x, by: x), with: x)
+    const slopes = try tape.backward(y)
+    console.print("{tape.result(y)} {slopes.for_value(x)}")
+    try either()
+end
+--- primer run main.primer
+--- prints
+[[14.0, 32.0], [32.0, 77.0]]
+12.0 7.0
+[0, 1, 1, 0]
+=== undercoat: shapes that do not go together, and what else is refused
+--- file main.primer
+module main
+
+import primer.console
+import primer.rng
+import primer.undercoat
+
+// Prints why there is no tensor, and gives an empty one.
+function none(message: Text) returns undercoat.Tensor
+    uses console
+    console.print(message)
+    return undercoat.single(0.0)
+end
+
+function no_number(message: Text) returns Float
+    uses console
+    console.print(message)
+    return 0.0
+end
+
+function no_slopes(tape: undercoat.Tape, message: Text) returns undercoat.Gradients
+    uses console
+    console.print(message)
+    return tape.room()
+end
+
+function main() fails undercoat.ShapeError
+    uses console
+    const table = undercoat.zeros([2, 3])
+    const refused1 = undercoat.tensor([1.0, 2.0], shape: [3]) else none(error.message)
+    const refused2 = undercoat.tensor([], shape: [0]) else none(error.message)
+    const refused3 = table.add(undercoat.zeros([2])) else none(error.message)
+    const refused4 = table.matrix_multiply(table) else none(error.message)
+    var tape = undercoat.tape()
+    const x = tape.variable(table.copy())
+    const refused5 = tape.backward(x) else no_slopes(tape, message: error.message)
+
+    var generator = rng.from_seed(1)
+    var network = undercoat.network([3, 2], generator: change generator)
+    var other = undercoat.network([4, 2], generator: change generator)
+    var learner = undercoat.adam()
+    const refused6 = network.learn(table.copy(), labels: [0, 2], learner: change learner, rate: 0.1) else no_number(error.message)
+    const wrong = try network.learn(table.copy(), labels: [0, 1], learner: change learner, rate: 0.1)
+    const refused7 = other.learn(undercoat.zeros([1, 4]), labels: [0], learner: change learner, rate: 0.1) else no_number(error.message)
+    console.print("{network.size()} and {other.size()} numbers are still there, off by {wrong.round(4)}")
+end
+--- primer run main.primer
+--- prints
+[3] holds 3 numbers, and 2 were given
+A side of a tensor is 1 or more, and [0] has one that is not
+[2, 3] and [2] do not go together: 3 against 2
+[2, 3] cannot be matrix multiplied by [2, 3]: it takes [a, b] by [b, c], or stacks of those
+Gradients are those of one number, and this is [2, 3]: take its total or its mean first
+The right answers of this network are from 0 to 1, and one of these is not
+This learner has been changing tensors of [[3, 2], [2]], and these are [[4, 2], [2]]
+8 and 10 numbers are still there, off by 0.6931
+=== undercoat: a program that uses the GPU is checked and built for every system
+--- file main.primer
+module main
+
+import primer.console
+import primer.rng
+import primer.undercoat
+import primer.undercoat_gpu
+
+function learned() returns undercoat.Network fails AcceleratorError
+    uses accelerator, console
+    console.print(try undercoat_gpu.ready())
+    var generator = rng.from_seed(1)
+    const network = undercoat.network([2, 16, 2], generator: change generator)
+    const fast = try undercoat_gpu.network(network, learner: undercoat.adam(), brief: false)
+    return try fast.to_network()
+end
+
+function main()
+    uses accelerator, console
+    const network = learned() else
+        console.print(error.message)
+        return
+    end
+    console.print("{network.size()}")
+end
+--- check
+--- prints
+main.primer: no errors.
+--- primer build main.primer --target macos-arm64 -o made
+--- prints
+Built made, a program for macOS on ARM64.
+--- primer build main.primer --target macos-x86_64 -o made
+--- prints
+Built made, a program for macOS on x86-64.
+--- primer build main.primer --target linux-arm64 -o made
+--- prints
+Built made, a program for Linux on ARM64.
+--- primer build main.primer --target linux-x86_64 -o made
+--- prints
+Built made, a program for Linux on x86-64.
+=== undercoat: the programs beside it have no errors, and say what they touch
+--- primer check $PRIMER/examples/undercoat/digits.primer
+--- prints
+$PRIMER/examples/undercoat/digits.primer: no errors.
+--- primer check --effects $PRIMER/examples/undercoat/digits.primer
+--- prints
+clock
+console
+environment
+files under mnist/
+network to ossci-datasets.s3.amazonaws.com
+random
+--- primer check $PRIMER/examples/undercoat/check_graph.primer
+--- prints
+$PRIMER/examples/undercoat/check_graph.primer: no errors.
+--- primer check --effects $PRIMER/examples/undercoat/check_graph.primer
+--- prints
+console
+environment
+files
+--- primer check $PRIMER/examples/undercoat/check_layers.primer
+--- prints
+$PRIMER/examples/undercoat/check_layers.primer: no errors.
+--- primer check --effects $PRIMER/examples/undercoat/check_layers.primer
+--- prints
+console
+environment
+--- primer check $PRIMER/examples/undercoat/shakespeare.primer
+--- prints
+$PRIMER/examples/undercoat/shakespeare.primer: no errors.
+--- primer check --effects $PRIMER/examples/undercoat/shakespeare.primer
+--- prints
+clock
+console
+environment
+files under shakespeare/
+network to raw.githubusercontent.com
+random
+--- primer check $PRIMER/examples/undercoat/check_language_model.primer
+--- prints
+$PRIMER/examples/undercoat/check_language_model.primer: no errors.
+=== undercoat: a small language model learns a sentence, is saved and read back, and writes the sentence
+--- copy examples/undercoat/language_model.primer
+--- file examples/undercoat/main.primer
+module main
+import primer.console
+import primer.rng
+import primer.undercoat
+import language_model
+function show(sentence: Text) fails language_model.Problem
+    uses console
+    var generator = rng.from_seed(3)
+    var model = try language_model.model(language_model.alphabet_of(sentence), sizes: language_model.Sizes(span: 12, width: 24, heads: 3, layers: 2), generator: change generator)
+    const text = try model.numbers_of(sentence)
+    const starts = range(0, below: text.length() - 12)
+    var learner = undercoat.adam()
+    var wrong: Float = 0.0
+    for step in range(0, below: 150)
+        wrong = model.learn(text, starts: starts, learner: change learner, rate: 0.005) else fail language_model.Problem(message: error.message.copy())
+    end
+    const saved = model.to_bytes()
+    const same = try language_model.from_bytes(saved)
+    console.print("{model.size()} numbers, {saved.length()} bytes, off by {wrong.to_text(places: 6)}")
+    console.print("the{try same.write("the", count: 60, warmth: 0.1, generator: change generator)}")
+    const short = language_model.from_bytes(saved.slice(0, length: saved.length() - 1)) else
+        console.print(error.message)
+        return
+    end
+    console.print("read {short.size()} numbers of a file that is cut off")
+end
+function main()
+    uses console
+    show("the quick brown fox jumps over a lazy dog while it rains again.") else console.print(error.message)
+end
+--- primer run examples/undercoat/main.primer
+--- prints
+15936 numbers, 127691 bytes, off by 0.089452
+the quick brown fox jumps over a lazy dog while it rains again.
+The model has 15936 numbers, and this file does not have as many
+=== undercoat: the programs for the GPU have no errors, and call no C
+--- primer check $PRIMER/examples/undercoat/digits_fast.primer
+--- prints
+$PRIMER/examples/undercoat/digits_fast.primer: no errors.
+--- primer check --effects $PRIMER/examples/undercoat/digits_fast.primer
+--- prints
+accelerator
+clock
+console
+environment
+files under mnist/
+network to ossci-datasets.s3.amazonaws.com
+random
+--- primer check $PRIMER/examples/undercoat/check_accelerated.primer
+--- prints
+$PRIMER/examples/undercoat/check_accelerated.primer: no errors.
+--- primer check --effects $PRIMER/examples/undercoat/check_accelerated.primer
+--- prints
+accelerator
+console
+environment
+=== undercoat: networks learn on the GPU as they do on the processor
+--- needs an accelerator
+--- file close.primer
+module close
+
+import primer.console
+import primer.environment
+
+// Each line of the program says "weights at most X apart": are all of them small?
+function main()
+    uses console, environment
+    for line in environment.arguments()[0].lines()
+        const words = line.split(" ")
+        const apart = words[6].to_float() else 1.0
+        console.print("{words[0]} {apart < 0.01}")
+    end
+end
+--- file run.sh
+exec ./close "$(./check 5 1)"
+--- primer build $PRIMER/examples/undercoat/check_accelerated.primer -o check
+--- prints
+Built check
+--- primer build close.primer -o close
+--- prints
+Built close
+--- start /bin/sh run.sh
+--- prints
+steps: true
+momentum: true
+adagrad: true
+rmsprop: true
+adam: true
+adamw: true
+=== undercoat: the programs for a language model on the GPU have no errors, and say what they touch
+--- primer check $PRIMER/examples/undercoat/shakespeare_fast.primer
+--- prints
+$PRIMER/examples/undercoat/shakespeare_fast.primer: no errors.
+--- primer check --effects $PRIMER/examples/undercoat/shakespeare_fast.primer
+--- prints
+accelerator
+clock
+console
+environment
+files under shakespeare/
+network to raw.githubusercontent.com
+random
+--- primer check $PRIMER/examples/undercoat/check_accelerated_model.primer
+--- prints
+$PRIMER/examples/undercoat/check_accelerated_model.primer: no errors.
+--- primer check --effects $PRIMER/examples/undercoat/check_accelerated_model.primer
+--- prints
+accelerator
+console
+environment
+=== undercoat: language models learn on the GPU as they do on the processor
+--- needs an accelerator
+--- file close.primer
+module close
+
+import primer.console
+import primer.environment
+
+// Two lines say "weights at most X apart", and the third "less wrong by X to Y of what their slopes say".
+function main()
+    uses console, environment
+    for line in environment.arguments()[0].lines()
+        const words = line.split(" ")
+        if words[0] == "numbers"
+            const least = words[9].to_float() else 0.0
+            const most = words[11].to_float() else 0.0
+            console.print("left out {least > 0.95 and most < 1.05}")
+        else if words[0] == "writing:"
+            console.print("{line}")
+        else
+            const apart = words[6].to_float() else 1.0
+            console.print("{words[0]} {apart < 0.01}")
+        end
+    end
+end
+--- file run.sh
+exec ./close "$(./check 5 1)"
+--- primer build $PRIMER/examples/undercoat/check_accelerated_model.primer -o check
+--- prints
+Built check
+--- primer build close.primer -o close
+--- prints
+Built close
+--- start /bin/sh run.sh
+--- prints
+steps: true
+adamw: true
+left out true
+writing: 5 of 5 models write the same letters

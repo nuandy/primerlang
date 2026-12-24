@@ -80,6 +80,8 @@ True if there is no value here: a field that an object does not have, or JSON's 
 function as_text(self: Value?) returns Text?
 ```
 
+The text that a value is, or `nothing` if it is absent or something else.
+
 Examples:
 
 ```
@@ -92,6 +94,8 @@ Examples:
 ```
 function as_integer(self: Value?) returns Integer?
 ```
+
+The whole number that a value is, or `nothing`: 7.5 is not one.
 
 Examples:
 
@@ -120,6 +124,8 @@ Examples:
 ```
 function as_boolean(self: Value?) returns Boolean?
 ```
+
+The `true` or `false` that a value is, or `nothing`.
 
 Examples:
 
@@ -198,6 +204,8 @@ record JsonError
 end
 ```
 
+What reading a text that is not the JSON it should be fails with.
+
 ## Functions
 
 ### `merge`
@@ -229,11 +237,15 @@ Convenience constructors for building JSON values concisely.
 function of_integer(value: Integer) returns Value
 ```
 
+A whole number as a JSON value.
+
 ### `of_float`
 
 ```
 function of_float(value: Float) returns Value
 ```
+
+A Float as a JSON value.
 
 ### `of_boolean`
 
@@ -241,17 +253,23 @@ function of_float(value: Float) returns Value
 function of_boolean(value: Boolean) returns Value
 ```
 
+`true` or `false` as a JSON value.
+
 ### `of_list`
 
 ```
 function of_list(move values: List<Value>) returns Value
 ```
 
+A JSON list of these values.
+
 ### `of_object`
 
 ```
 function of_object(move entries: Map<Text, Value>) returns Value
 ```
+
+A JSON object with these names and values.
 
 ### `write`
 

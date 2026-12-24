@@ -18,6 +18,7 @@ public variant Value
     object(fields: Map<Text, Value>)
 end
 
+// What reading a text that is not the JSON it should be fails with.
 public record JsonError
     message: Text  // says where in the text the trouble is
 end
@@ -78,6 +79,7 @@ public function is_absent(self: Value?) returns Boolean
     return true
 end
 
+// The text that a value is, or `nothing` if it is absent or something else.
 public function as_text(self: Value?) returns Text?
     example (parse("\"tea\"") else Value.null).as_text() == "tea"
     example (parse("7") else Value.null).as_text() == nothing
@@ -93,6 +95,7 @@ public function as_text(self: Value?) returns Text?
     return nothing
 end
 
+// The whole number that a value is, or `nothing`: 7.5 is not one.
 public function as_integer(self: Value?) returns Integer?
     example (parse("7") else Value.null).as_integer() == 7
     example (parse("7.5") else Value.null).as_integer() == nothing
@@ -126,6 +129,7 @@ public function as_float(self: Value?) returns Float?
     return nothing
 end
 
+// The `true` or `false` that a value is, or `nothing`.
 public function as_boolean(self: Value?) returns Boolean?
     example (parse("true") else Value.null).as_boolean() == true
     example (parse("1") else Value.null).as_boolean() == nothing
@@ -259,22 +263,27 @@ public function of_text(value: Text) returns Value
     return Value.text(value: value.copy())
 end
 
+// A whole number as a JSON value.
 public function of_integer(value: Integer) returns Value
     return Value.integer(value: value)
 end
 
+// A Float as a JSON value.
 public function of_float(value: Float) returns Value
     return Value.float(value: value)
 end
 
+// `true` or `false` as a JSON value.
 public function of_boolean(value: Boolean) returns Value
     return Value.boolean(value: value)
 end
 
+// A JSON list of these values.
 public function of_list(move values: List<Value>) returns Value
     return Value.list(items: move values)
 end
 
+// A JSON object with these names and values.
 public function of_object(move entries: Map<Text, Value>) returns Value
     return Value.object(fields: move entries)
 end

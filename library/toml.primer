@@ -10,6 +10,7 @@
 // Nothing here touches the outside world.
 module toml
 
+// What a TOML document can hold.
 public variant Value
     boolean(value: Boolean)
     integer(value: Integer)
@@ -19,12 +20,14 @@ public variant Value
     table(fields: Map<Text, Value>)
 end
 
+// What `parse` fails with when a text is not TOML: `message` says where and why.
 public record TomlError
     message: Text
 end
 
 // ----- accessors -----
 
+// What a table has under this name, or `nothing` if it has no such name or this is not a table.
 public function get(self: Value?, name: Text) returns Value?
     if const value = self
         match value
@@ -40,6 +43,7 @@ public function get(self: Value?, name: Text) returns Value?
     return nothing
 end
 
+// The item at this place of a list, from 0, or `nothing` if there is none or this is not a list.
 public function item(self: Value?, index: Integer) returns Value?
     if const value = self
         match value
@@ -89,6 +93,7 @@ public function at_path(self: Value?, path: Text) returns Value?
     return current
 end
 
+// The text that a value is, or `nothing` if it is absent or something else.
 public function as_text(self: Value?) returns Text?
     if const value = self
         match value
@@ -101,6 +106,7 @@ public function as_text(self: Value?) returns Text?
     return nothing
 end
 
+// The whole number that a value is, or `nothing`.
 public function as_integer(self: Value?) returns Integer?
     if const value = self
         match value
@@ -113,6 +119,7 @@ public function as_integer(self: Value?) returns Integer?
     return nothing
 end
 
+// The number that a value is, a whole one too, or `nothing`.
 public function as_float(self: Value?) returns Float?
     if const value = self
         match value
@@ -127,6 +134,7 @@ public function as_float(self: Value?) returns Float?
     return nothing
 end
 
+// The `true` or `false` that a value is, or `nothing`.
 public function as_boolean(self: Value?) returns Boolean?
     if const value = self
         match value
@@ -139,6 +147,7 @@ public function as_boolean(self: Value?) returns Boolean?
     return nothing
 end
 
+// The items of a list, or an empty list if this is not one.
 public function items(self: Value?) returns List<Value>
     if const value = self
         match value
@@ -151,6 +160,7 @@ public function items(self: Value?) returns List<Value>
     return []
 end
 
+// The names and values of a table, or an empty map if this is not one.
 public function fields(self: Value?) returns Map<Text, Value>
     if const value = self
         match value

@@ -49,6 +49,8 @@ record StoreError
 end
 ```
 
+What the functions of this module fail with: `message` says why.
+
 ### record `Place`
 
 ```
@@ -77,6 +79,8 @@ record Store
 end
 ```
 
+A store that is open: made by `open`.
+
 #### `cut_off`
 
 ```
@@ -101,6 +105,8 @@ Gives the file back, so that another program can open it. A program that ends gi
 ```
 function has(self: Store, key: Text) returns Boolean
 ```
+
+Whether the store has the key.
 
 #### `count`
 
@@ -200,12 +206,16 @@ function put(change self: Store, key: Text, value: Text) fails StoreError
     uses files
 ```
 
+Has `key` hold this text, in place of what it held. It is on the disk when this returns.
+
 #### `put_bytes`
 
 ```
 function put_bytes(change self: Store, key: Text, value: Bytes) fails StoreError
     uses files
 ```
+
+The same for bytes.
 
 #### `remove`
 
@@ -246,17 +256,23 @@ Changes that are made together: see `apply`.
 function put(change self: Changes, key: Text, value: Text)
 ```
 
+Adds to the changes that `key` holds this text.
+
 #### `put_bytes`
 
 ```
 function put_bytes(change self: Changes, key: Text, value: Bytes)
 ```
 
+The same for bytes.
+
 #### `remove`
 
 ```
 function remove(change self: Changes, key: Text)
 ```
+
+Adds to the changes that `key` is taken out.
 
 ### variant `Reply`
 
@@ -316,11 +332,15 @@ Closes the request channel, causing the `serve` task to finish and close the und
 function get(self: SharedStore, key: Text) returns Text? fails StoreError
 ```
 
+As `get` of a `Store`, from any task.
+
 #### `get_verified`
 
 ```
 function get_verified(self: SharedStore, key: Text) returns Text? fails StoreError
 ```
+
+As `get_verified` of a `Store`, from any task.
 
 #### `put`
 
@@ -328,11 +348,15 @@ function get_verified(self: SharedStore, key: Text) returns Text? fails StoreErr
 function put(self: SharedStore, key: Text, value: Text) fails StoreError
 ```
 
+As `put` of a `Store`, from any task.
+
 #### `remove`
 
 ```
 function remove(self: SharedStore, key: Text) fails StoreError
 ```
+
+As `remove` of a `Store`, from any task.
 
 #### `has`
 
@@ -340,17 +364,23 @@ function remove(self: SharedStore, key: Text) fails StoreError
 function has(self: SharedStore, key: Text) returns Boolean fails StoreError
 ```
 
+As `has` of a `Store`, from any task.
+
 #### `keys`
 
 ```
 function keys(self: SharedStore) returns List<Text> fails StoreError
 ```
 
+As `keys` of a `Store`, from any task.
+
 #### `compact`
 
 ```
 function compact(self: SharedStore) fails StoreError
 ```
+
+As `compact` of a `Store`, from any task.
 
 ## Functions
 

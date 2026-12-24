@@ -15,6 +15,7 @@ with Primer. New to Primer? Start with the [tutorial](tutorial.md).
 - [Decimal](#decimal)
 - [Low-level types](#low-level-types)
 - [Variants and match](#variants-and-match)
+- [Tuples](#tuples)
 - [Sets and queues](#sets-and-queues)
 - [Failures](#failures)
 - [Ownership](#ownership)
@@ -39,6 +40,7 @@ with Primer. New to Primer? Start with the [tutorial](tutorial.md).
 - [A store that survives a crash](#a-store-that-survives-a-crash)
 - [Dates and times](#dates-and-times)
 - [Powers, logarithms and angles](#powers-logarithms-and-angles)
+- [Tensors and neural networks](#tensors-and-neural-networks)
 - [Patterns](#patterns)
 - [JSON](#json)
 - [CSV](#csv)
@@ -73,10 +75,12 @@ with Primer. New to Primer? Start with the [tutorial](tutorial.md).
 | Effects | A function that touches the outside world lists how: `uses console, files`. Callers list the effects of what they call. A function with no `uses` line only computes from its arguments. See [Effects](#effects) and [Scoped effects](#scoped-effects). |
 | Failures | `fails ErrorRecord` on the signature, `fail ErrorRecord(...)` to produce one. Every call that can fail is marked: `try` passes the failure on, `else` deals with it. See [Failures](#failures). |
 | Loops | `for item in items` and `while condition`. `for position, item in items` also names the position of each item, from 0. `break` leaves the loop, and `continue` starts the next pass. |
-| Text | In `"..."`, `{expression}` puts a value into the text, and `\n`, `\t`, `\r`, `\"`, `\\`, `\{` and `\}` stand for a line end, a tab and the characters that would otherwise mean something. In `'...'` every character stands for itself, which suits patterns and JSON: `'\d{3}'`, `'{"id": 7}'`. Two single quotes there stand for one: `'it''s'`. A text in `"..."` ends on the line it begins on; one in `'...'` may run over several lines, whose ends are part of it, as every space is, and `primer format` leaves those lines as they are. |
+| Text | In `"..."`, `{expression}` puts a value into the text, and `\n`, `\t`, `\r`, `\"`, `\\`, `\{` and `\}` stand for a line end, a tab and the characters that would otherwise mean something. In `'...'` every character stands for itself, which suits patterns and JSON: `'\d{3}'`, `'{"id": 7}'`. Two single quotes there stand for one: `'it''s'`. A text in `"..."` ends on the line it begins on; one in `'...'` may run over several lines, whose ends are part of it, as every space is, and `primer format` leaves those lines as they are. `+` joins two texts: `"tea" + "pot"`. |
+| Comments | `//` begins one, and it goes on to the end of the line. There is no other kind. The comment lines just above a declaration are its description, which [`primer doc`](#documentation) and [editors](#in-an-editor) show. |
 | Absent values | `Text?` may be `nothing`. It must be dealt with before use: `else` supplies a fallback or leaves, and `if const name = value` runs its branch, with `name` holding the value, only when there is one. |
 | Constants | `const` never changes, including its contents. `var` can change. |
-| Ownership | Every list, map, set, queue, text, record and variant value has one owner. Giving a named value away is written `move`, copying it is written `.copy()`, and letting a function change it is written `change`. See the section below. |
+| Changing an item | `items[i] = value` puts another value in the place of an item of a `var` list or `Bytes`, and `entries[key] = value` does so for a key that the map has. Where there is no such item or key the program stops: `add` and `set` are what add one. A field is changed the same way: `item.count = 3`, `items[i].count = 3`. |
+| Ownership | Every list, map, set, queue, tuple, text, record and variant value has one owner. Giving a named value away is written `move`, copying it is written `.copy()`, and letting a function change it is written `change`. See the section below. |
 | Arguments | The first argument is written without a name, the rest are named: `copy(source, to: backup)`. Record creation names every field. |
 | Variants | A value that is one of several named shapes: `variant Shape` with cases such as `circle(radius: Decimal)` or `empty`. Other languages call this an enum or a tagged union. The word is `variant` because a case can carry values and has no number behind it, which is not what `enum` means in most languages. Create one with `Shape.circle(radius: 2.0)` or `Shape.empty`. Its fields are read with `match`, which must handle every case or have an `else`. |
 | Calling style | A function whose first parameter is `self` is called with a dot: `item.total()`. All other functions are called plainly: `parse_item(line)`. |
@@ -186,14 +190,14 @@ name of the package before it: `import colors.palette`. In the file it is `palet
 
 ### Types
 
-`Integer`, `Decimal`, `Boolean`, `Text`, `List<T>`, `Map<K, V>`, [`Set<T>`, `Queue<T>`](#sets-and-queues), records, [secret records](#secrets), variants, `T?`,
+`Integer`, `Decimal`, `Boolean`, `Text`, `List<T>`, `Map<K, V>`, [`Set<T>`, `Queue<T>`](#sets-and-queues), [tuples](#tuples) such as `(Text, Integer)`, records, [secret records](#secrets), variants, `T?`,
 the [low-level types](#low-level-types) `Float`, `Byte`, `Bytes` and the whole numbers of a fixed size
 (`Int8`, `Int16`, `Int32`, `UInt16`, `UInt32`, `UInt64`, `Int128`, `UInt128`), [`Channel<T>`](#channels),
 and function types such as `function(Item) returns Boolean`, whose values are named functions or
 [anonymous functions](#anonymous-functions). A function type can say what its functions may use:
 `function(Request) returns Response uses clock, files under "public/"`. Records, variants and functions can
 take type parameters of their own: see [Generics](#generics). Map keys and the items of a set can be `Integer`, `Text`,
-`Boolean`, `Byte`, a whole number of a fixed size, or a record or variant that is `Hashable`: see [Interfaces](#interfaces).
+`Boolean`, `Byte`, a whole number of a fixed size, a record or variant that is `Hashable` (see [Interfaces](#interfaces)), or a tuple of these.
 
 ### Built-in functions
 
@@ -201,7 +205,8 @@ take type parameters of their own: see [Generics](#generics). Map keys and the i
   `is_letter`, `is_whitespace`, `split`, `lines`, `trim`, `trim_start`, `trim_end`, `trim_prefix`, `trim_suffix`,
   `repeat`, `contains`, `starts_with`, `ends_with`,
   `replace(target, with:)`, `to_upper`, `to_lower`, `to_integer`, `to_decimal`, `to_float`, `to_int128`, `to_uint128`,
-  `to_bytes`
+  `to_bytes`, and `bytes`, its UTF-8 bytes as a `List<Integer>`, for a loop: see **Loops** below
+- **Boolean:** `to_text`, which gives `"true"` or `"false"`
 - **Integer:** `to_decimal`, `to_float`, `to_byte`, `to_int8`, `to_int16`, `to_int32`, `to_uint16`, `to_uint32`, `to_uint64`,
   `to_int128`, `to_uint128`, `to_text`,
   `divided_by`, `absolute`, `power(exponent)`, `gcd(other)`, `lcm(other)`, `minimum(other)`, `maximum(other)`, `bit_and`,
@@ -210,33 +215,40 @@ take type parameters of their own: see [Generics](#generics). Map keys and the i
   digits after the point (a Decimal or a Float), `count.to_text(width: 5)` is at least five characters wide,
   with spaces in front, and `day.to_text(width: 2, fill: "0")` puts zeros there. They go together:
   `price.to_text(places: 2, width: 10)`
-- **Decimal:** `to_integer`, `to_float`, `to_text`, `round(places)`, `absolute`, `power(exponent)`, `minimum(other)`,
+- **Decimal:** `to_integer`, `to_float`, `to_text`, `round(places)`, `round_with(places, mode:)`,
+  `divided_by(divisor, places:)`, `absolute`, `power(exponent)`, `minimum(other)`,
   `maximum(other)`
-- **Float:** `to_integer`, `to_decimal`, `to_text`, `round(places)`, `floor`, `ceiling`, `absolute`, `square_root`,
+- **Float:** `Float.from_bits(bits)`, and `to_bits`, `to_integer`, `to_decimal`, `to_text`, `round(places)`, `floor`, `ceiling`, `absolute`, `square_root`,
   `power(exponent)`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `minimum(other)`,
   `maximum(other)`. See [Powers, logarithms and angles](#powers-logarithms-and-angles)
 - **Byte, Int8, Int16, Int32, UInt16, UInt32:** `to_integer`, `to_text`, `divided_by`, `absolute` (on the three that
   can be negative), `bit_and`, `bit_or`, `bit_xor`, `bit_not`, `shifted_left`, `shifted_right`, `wrapping_add`,
   `wrapping_subtract`, `wrapping_multiply`, `wrapping_shifted_left`, and on the unsigned ones the conversions to a
-  larger unsigned type (`to_uint32`, `to_uint64`, `to_uint128`) and `wrapping_to_` a smaller one
+  larger unsigned type (`to_uint32`, `to_uint64`, `to_uint128`) and `wrapping_to_` a smaller one. `to_byte`, `to_int8`,
+  `to_uint16` and the like go from any of them to any other, and fail with a `ConversionError` where a value may not fit
+  and does not
 - **UInt64, Int128, UInt128:** the same, with `to_integer`, `to_uint64`, `to_int128` and `to_uint128` where a value
   may not fit, which fail with a `ConversionError`
 - **Bytes:** `Bytes.zeros(count)`, and `length`, `is_empty`, `add`, `add_all`, `add_text`, `clear`, `slice(start, length:)`, `first`, `last`, `at(index)`, `contains`,
   `index_of`, `starts_with`, `ends_with`, `to_text`, and `data[index]`
 - **List:** `length`, `is_empty`, `add`, `add_all`, `pop`, `clear`, `insert(item, at:)`, `remove_at`, `take_at`, `slice(start, length:)`, `first`, `last`, `at(index)`,
-  `contains`, `index_of`, `filter`, `map`, `any`, `all`, `find`, `sort`, `sort_by`, `reverse`, `sum`, `minimum`, `maximum`, `join`,
+  `contains`, `index_of`, `filter`, `map`, `any`, `all`, `find`, `sort`, `sort_by`, `reverse`,
+  `sort_in_place`, `reverse_in_place`, `sum`, `minimum`, `maximum`, `join`,
   `to_set`, `to_queue`, and `items[index]`. `any`, `all` and `find` take a function, as `filter` does: `scores.any(function(score) score > 90)`.
   `find` gives the first item the function accepts, and `minimum` and `maximum` the smallest and the largest: each
   may be absent. `sum` adds up a list of Integer, Decimal or Float. `remove_at(index)` drops an item, and
-  `take_at(index)` gives it to whoever asked, without a copy
-- **Map:** `length`, `is_empty`, `get`, `has`, `set(key, value:)`, `get_or_set(key, default:)`, `add_to(key, amount:)`, `remove`, `clear`, `keys`, `values`,
+  `take_at(index)` gives it to whoever asked, without a copy. `sort` and `reverse` give a new list and leave this one as it
+  is, and `sort_in_place` and `reverse_in_place` change the list itself, which must be a `var`. `sort_by` sorts by what a
+  function gives for each item, `people.sort_by(function(person) person.age)`, and leaves equal ones in the order they had
+- **Map:** `length`, `is_empty`, `get`, `has`, `set(key, value:)`, `get_or_set(key, default:)`, `add_to(key, amount:)`, `remove`, `take(key)`, `clear`, `keys`, `values`,
   `for key, value in map`, `for key in map`, and `entries[key]`
   for an entry that exists (the program stops if it does not). `counts.add_to(word, amount: 1)`, on a map of
   Integers, adds to the value of a key, or makes the entry when there is none: one lookup, and the key is
-  copied only for a new entry
+  copied only for a new entry. `take(key)` removes an entry and gives its value to whoever asked, without a copy, or
+  `nothing` if there is no such key
 - **Set:** `length`, `is_empty`, `add`, `remove`, `clear`, `contains`, `union`, `intersection`, `difference`, `is_subset_of`,
-  `to_list`, and `for item in set`. See [Sets and queues](#sets-and-queues)
-- **Queue:** `length`, `is_empty`, `add`, `take`, `first`, `clear`, `to_list`, and `for item in queue`
+  `to_list`, `filter`, `map`, `sort`, `any`, `all`, `find`, and `for item in set`. See [Sets and queues](#sets-and-queues)
+- **Queue:** `length`, `is_empty`, `add`, `take`, `first`, `clear`, `to_list`, `filter`, `map`, `sort`, `any`, `all`, `find`, and `for item in queue`
 - **Channel:** `send`, `receive`, `close`, and `for value in channel`
 - **Loops:** `for position, item in items` goes through a list, a set, a queue, `Bytes` or a channel and counts from 0.
   `for word in text.split(" ")` makes no list: each piece is lent to the body in turn, as an item of a list is,
@@ -254,16 +266,18 @@ and for anything a person counts in tenths and hundredths, where `0.1 + 0.2` has
 | Zeros are kept | `1.50 * 2.0` is `3.000`: a result has the places of what went into it. `1.5 == 1.50` is true. |
 | No digit is lost silently | `+`, `-` and `*` give the exact result. If 34 digits cannot hold it, the program stops, as it does for an `Integer` that does not fit: a number for money must never quietly round. Zeros at the end are dropped to make a result fit. |
 | Dividing | `/` gives the exact result when the division comes out: `1.0 / 4.0` is `0.25`. A division that never ends is rounded to 34 digits, a half going to the even digit: `1.0 / 3.0` is `0.3333333333333333333333333333333333`, and `2.0 / 3.0` ends in a 7. |
+| `divided_by(divisor, places:)` | Divides and rounds in one step, a half away from zero: `(10.0).divided_by(3.0, places: 4)` is `3.3333`, and `(1.0).divided_by(8.0, places: 2)` is `0.13`. |
 | Too large, too small | The largest Decimal is 34 nines followed by 6111 zeros, and the smallest has 6176 digits after the point. A result outside that stops the program. |
 | Written in a program | A number that a Decimal cannot hold exactly is an error when the program is checked. Zeros at the end do not count: they are dropped to make it fit. |
 | From text | `"12.50".to_decimal()` fails with a `ConversionError` if the text is not a number (`"1e5"`, `"1."`), and with another if a Decimal cannot hold it exactly (a number of 35 digits). It never rounds what it reads. |
 | From other numbers | `count.to_decimal()` for an `Integer` always fits. For a `Float`, `x.to_decimal()` is the shortest number that reads back as the same Float. |
 | To other numbers | `price.to_integer()` is what is before the point, and stops the program if an `Integer` cannot hold it. `price.to_float()` is the nearest `Float`. |
 | `round(places)` | The number with exactly that many digits after the point. A half is rounded away from zero: `(2.5).round(0)` is `3.0`, and `(1.5).round(3)` is `1.500`. It stops the program if the result would need more than 34 digits. |
+| `round_with(places, mode:)` | The same with a rule that is named: `"half_up"` (as `round`), `"half_even"` (a half goes to the even digit, as banks do), `"ceiling"` (up, towards the larger number), `"floor"` (down, towards the smaller) or `"truncate"` (towards zero: the digits after are dropped). `(2.5).round_with(0, mode: "half_even")` is `2.0`, and `(-2.5).round_with(0, mode: "floor")` is `-3.0`. Any other name stops the program. |
 | In memory | 16 bytes. A Decimal is copied when it is used, like an `Integer`, and the programmer never frees one. A compiled program keeps each Decimal in memory of its own, and copies and frees it where the language says so. |
 
-For scale: the whole world's yearly output, counted in cents, has 17 digits. Rounding rules to choose
-from (`half_up`, `half_even` and others) and whole numbers of 256 bits are not built yet.
+For scale: the whole world's yearly output, counted in cents, has 17 digits. Whole numbers of
+256 bits are not built yet.
 
 ### Low-level types
 
@@ -288,6 +302,7 @@ console.print("{tenth + 0.2}")          // 0.30000000000000004
 | Comparing | `==`, `<` and `sort` work. Because of the rule above every Float compares with every other. A `Float` cannot be a map key. |
 | As text | The shortest text that reads back as the same number: `0.1`, `1500.0`, `1.5e20`. |
 | Rounding | `round(places)` takes 0 to 15 places and rounds halves away from zero. `floor` and `ceiling` give a whole `Float`. |
+| Its bits | `x.to_bits()` is the 64 bits a `Float` is made of (IEEE 754), as a `UInt64`, for writing it to a file exactly as it is. `Float.from_bits(bits)` makes the same `Float` of them. It fails with a `ConversionError` for bits that stand for infinity or for "not a number", because a `Float` is neither. |
 
 #### Byte and Bytes
 
@@ -471,6 +486,31 @@ function area(self: Shape) returns Decimal
 end
 ```
 
+### Tuples
+
+A tuple holds from two to eight values side by side, each of a type of its own, without a record to name them. It is
+what a function gives back when it has two things to say:
+
+```
+function low_and_high(numbers: List<Integer>) returns (Integer, Integer)
+    return (numbers.minimum() else 0, numbers.maximum() else 0)
+end
+
+const (low, high) = low_and_high([3, 9, 4])    // low is 3, high is 9
+const pair = ("tea", 3)                        // a (Text, Integer)
+console.print("{pair.0}: {pair.1}")            // tea: 3
+```
+
+| Rule | Detail |
+|---|---|
+| Written | The type is `(Text, Integer)` and a value is `("tea", 3)`. A tuple has at least two values and at most eight; what needs more is a record. |
+| One value of it | By its place, from 0: `pair.0`, and `nested.0.1` for a tuple in a tuple. In a `var` it can be changed: `pair.1 = 5`. |
+| Taken apart | `const (name, count) = pair` gives each value a name, and `var (x, y) = place` names that can change. There is a name for each value, and `_` for one that is not wanted. The names are of values in place, as with `const x = pair.0`; `const (name, count) = move pair` takes the values out, and `pair` is gone. |
+| What it can do | It can be compared with `==`, placed in text (`("tea", 3)`), copied, kept in a list, a map or a record, be absent, and be a map key or in a set when each of its values can be. It cannot be compared with `<` or sorted, and is not `Json`. |
+| Generics | A type parameter can stand in one: `function swap<A, B>(move pair: (A, B)) returns (B, A)`. |
+
+When it is not plain what the values are, a record is better: `order.price` says more than `order.1`.
+
 ### Sets and queues
 
 Two more collections are part of the language, beside `List` and `Map`.
@@ -507,14 +547,15 @@ end
 | Rule | Detail |
 |---|---|
 | Written as a list | `[...]` is a set or a queue where one is expected: a declared type, a parameter, a field, a returned value. Elsewhere it is a list, and `.to_set()` or `.to_queue()` makes the other of it. An empty one needs its type: `var seen: Set<Text> = []`. |
-| Set items | What a map key can be: `Integer`, `Text`, `Boolean`, `Byte`, a whole number of a fixed size, or a record or variant that is `Hashable` (see [Interfaces](#interfaces)). An item that is added twice is held once. |
+| Set items | What a map key can be: `Integer`, `Text`, `Boolean`, `Byte`, a whole number of a fixed size, a record or variant that is `Hashable` (see [Interfaces](#interfaces)), or a [tuple](#tuples) of these. An item that is added twice is held once. |
 | Order | A set keeps its items in the order they were added, as a map keeps its keys, so a program prints the same thing every time. `union` gives the items of the first set, then what only the second has. |
 | Keys from outside | A map and a set find a key through a hash that has a secret in it, drawn anew by every run. So whoever sends a program its keys cannot choose ones that make it slow. The order of the keys does not depend on the hash. |
 | Set functions | `add(item)`, `remove(item)`, `contains(item)`, `length()`, `is_empty()`, `to_list()`. `union(other)`, `intersection(other)` and `difference(other)` give a new set and leave both alone. `a.is_subset_of(b)` is true if `b` has every item of `a`. |
 | Queue functions | `add(item)` at the back. `take()` gives the item at the front and removes it, and `first()` gives a copy of it and leaves it. Both may be absent, because the queue may be empty. `length()`, `is_empty()`, `to_list()`. |
 | `for` | `for item in seen` and `for item in waiting` go through all the items, a queue from the front, and take nothing. As with a list, the collection cannot be changed while the loop runs: a loop that adds to the queue it works through uses `take()`. |
 | `==` | Two sets are equal when they hold the same items, in any order. Two queues are equal when they hold the same items in the same order. |
-| No positions | `seen[0]` and `waiting[0]` are mistakes, and the message says what to write. For `sort`, `filter`, `map` and the other functions of a list, make a list with `to_list()`. |
+| No positions | `seen[0]` and `waiting[0]` are mistakes, and the message says what to write. |
+| As on a list | Both have `filter`, `map`, `sort`, `any`, `all` and `find`. `filter` and `map` give a set for a set and a queue for a queue, and `sort` gives a list. For the other functions of a list, make one with `to_list()`. |
 | Ownership | A set and a queue have one owner, as a list has: `.copy()`, `move` and `change` work the same way. |
 
 `examples/collections.primer` uses both to find the fewest stops from one station to every other:
@@ -568,9 +609,13 @@ of these names.
 | `ConversionError` | `message` | `to_integer`, `to_decimal` and `to_float` on a `Text`, `to_text` on `Bytes` that are not UTF-8, and conversions between whole numbers of fixed sizes |
 | `NetError` | `message` | `primer.network` |
 | `ProcessError` | `message` | `primer.process`, when a program cannot be run, or writes more than it may |
+| `AcceleratorError` | `message` | `primer.accelerator`: see [its page](accelerator.md) |
+| `HypervisorError` | `message` | `primer.hypervisor`: see [its page](hypervisor.md) |
 | `Failure` | `message` | Any failure, in a function that says `fails Failure`: see the rule for failures [above](#rules-the-checker-enforces) |
 | `Stopped` | `message`, `line` | Nothing fails with it: it is `error` in the [`stopped` clause](#when-a-task-stops-the-program) of a `together` block |
 | `ProcessResult` | `exit_code`, `output`, `errors` | Not a failure: what `primer.process` gives back when a program has run |
+| `Datagram` | `data`, `host`, `port` | Not a failure: what `receive_from` of a [UDP socket](#the-network) gives, a message and who sent it |
+| `VmExit` | `kind`, `address`, `size`, `reg`, `value`, `pc` | Not a failure: why a virtual machine stopped running: see [`primer.hypervisor`](hypervisor.md) |
 
 ### Ownership
 
@@ -730,6 +775,7 @@ function describe(shape: Shape) returns Text    // takes a Square, a Circle, or 
 | `change` and `move` | An interface function with `change self` changes the value in place; one with `move self` takes it. |
 | A list stays what it is | A `List<Square>` is not a `List<Shape>`. A list that should hold several types is declared as `List<Shape>` where it is made. |
 | Two ways to use an interface | `function f<T>(x: T)` with `where T is Shape` is compiled once per type and calls directly. `function f(x: Shape)` is compiled once, and each call looks up the function for the value it is given. Generic code also accepts the interface itself: `total(shapes)` works for a `List<Shape>`. |
+| Which type it is | `shape is Square` is true if the value is a `Square`. `shape as Square` gives it as a `Square?`, which is `nothing` if it is of another type: `if const square = shape as Square`, and `square.side` can be read. Both are only for a value of an interface, and a type that lists that interface. A function added to the interface is the better way when every type has an answer. |
 | Built-in interfaces | `Equatable`, `Comparable`, `Hashable`, `Showable` and `Json` can only be asked for with `where`. They are not types. |
 
 Five interfaces are built in:
@@ -810,7 +856,7 @@ var stores: List<Container<Book>> = [Shelf(books: []), Bag<Book>(items: [])]
 | `where` | `where C is Container<T>`: a call works `T` out from what `C` implements, and says so when a `T` that is written out does not fit. |
 | As a type | `Container<Book>` holds any value whose type implements `Container<Book>`. A `Shelf` is not a `Container<Magazine>`, and `Container` without its type arguments is not a type. |
 
-The words `interface`, `implements`, `where` and `is` only have a meaning in these positions. They are
+The words `interface`, `implements`, `where`, `is` and `as` only have a meaning in these positions. They are
 not reserved, so they can still be used as names.
 
 ### Anonymous functions
@@ -913,6 +959,7 @@ everything it calls. The checker holds every function to its lines.
 
 | Effect | What it covers |
 |---|---|
+| `accelerator` | The GPU of a Mac, and its Neural Engine: `primer.accelerator`. What a program for the GPU does is not checked. |
 | `clock` | The time and sleeping: `primer.clock`. A secure connection needs it too, to check the dates of certificates. |
 | `console` | Printing, and reading what is typed: `primer.console`. |
 | `environment` | Environment variables and the program's arguments: `primer.environment`. |
@@ -1281,8 +1328,8 @@ end
 | Recording | A recording says where the program was interrupted, and a replay is interrupted at the same place. |
 
 SIGHUP, which a terminal sends when it is closed, ends the program and removes its temporary files.
-SIGKILL (`kill -9`) cannot be seen by any program. Not built: a way for a program to ask which signal
-it was.
+SIGKILL (`kill -9`) cannot be seen by any program. A program that has to know which signal it was asks for
+them by [`process.watch_signals`](#signals).
 
 #### When a task stops the program
 
@@ -1575,6 +1622,7 @@ the program now goes another way.
 | Detail | |
 |---|---|
 | Commands | `primer run --record TRACE FILE [ARGUMENTS...]` and `primer replay TRACE [FILE]`. Name `FILE` if the program is no longer where it was when it was recorded. |
+| `primer replay --step TRACE [FILE]` | Goes through the recording one event at a time, with the lines of the program that made it. `n` or Enter goes on, `b` goes back, `g 12` goes to event 12, `l` lists the events around, `c` goes to the end, and `q` ends. |
 | What `primer replay` returns | The same as the recorded run: 0, 1 if the program failed, 2 if it stopped. 3 if the program left the recording. |
 | A run that was cut short | A recording is written as the program runs, so a program that is killed leaves a recording up to that point. Its replay runs that far and says that the recording ends there. |
 | The file | Text, with one line of JSON for each call. A text of more than 200 characters is stored once and referred to by its hash after that. |
@@ -1665,13 +1713,15 @@ arguments or eight Floats.
 | Module | Functions |
 |---|---|
 | `primer.console` | `print(text)`, `read_line()`, `print_error(text)`, `is_terminal()`, and for a program that talks to another program `read_bytes(count)`, `write(text)`, `write_bytes(data)`. See [The console](#the-console) |
-| `primer.files` | `read(path)`, `write(path, contents:)`, `exists(path)`, `read_bytes(path)`, `write_bytes(path, contents:)`, open streaming handles `open(path)`, `create(path)`, `open_append(path)`, `open_read_write(path)` returning `files.File` (with `read(count)`, `write(data)`, `write_text(text)`, `flush()`, `seek(to)`, `position()`, `size()`, `close()`, auto-closed on drop), `copy(from, to:)`, `modified_time(path)`, and for a part of a file `size(path)`, `read_part(path, from:, length:)`, `write_part(path, at:, contents:)`, `append(path, contents:)`, `append_bytes(path, contents:)`, `shorten(path, to:)`, `sync(path)`, `remove(path)`, `remove_all(path)`, `rename(path, to:)`, `replace(path, contents:)`, `lock(path)`, `lock_shared(path)`, `unlock(path)`. See [Parts of a file](#parts-of-a-file). For folders `list(path)`, `make_folder(path)`, `make_folder_all(path)`, `remove_folder(path)`, `is_file(path)`, `is_folder(path)`, `is_link(path)`, `absolute(path)`. See [Folders and paths](#folders-and-paths) |
+| `primer.files` | `read(path)`, `write(path, contents:)`, `exists(path)`, `read_bytes(path)`, `write_bytes(path, contents:)`, open streaming handles `open(path)`, `create(path)`, `open_append(path)`, `open_read_write(path)` returning `files.File` (with `read(count)`, `write(data)`, `write_text(text)`, `flush()`, `seek(to)`, `position()`, `size()`, `close()`, auto-closed on drop), `copy(from, to:)`, `modified_time(path)`, and for a part of a file `size(path)`, `read_part(path, from:, length:)`, `write_part(path, at:, contents:)`, `append(path, contents:)`, `append_bytes(path, contents:)`, `shorten(path, to:)`, `sync(path)`, `remove(path)`, `remove_all(path)`, `rename(path, to:)`, `replace(path, contents:)`, `lock(path)`, `lock_shared(path)`, `unlock(path)`. See [Parts of a file](#parts-of-a-file). For folders `list(path)`, `make_folder(path)`, `make_folder_all(path)`, `remove_folder(path)`, `is_file(path)`, `is_folder(path)`, `is_link(path)`, `absolute(path)`, `permissions(path)`, `set_permissions(path, to:)`, `temporary_folder()`, `temporary_file()`. See [Folders and paths](#folders-and-paths) |
 | `primer.clock` | `now()` (seconds since the start of 1970, a `Float`), `monotonic()` (monotonic seconds that never jump backwards), `sleep(seconds)` |
 | `primer.random` | `integer(from, to:)` and `float()` (`[0.0, 1.0)`) for games, simulations and shuffling: whoever sees enough of its numbers can work out the next. `secure_bytes(count)` for keys, tokens and passwords: every byte comes from the system. |
 | `primer.environment` | `arguments()`, `variable(name)`, `all()`, `current_directory()` |
-| `primer.network` | `connect(host, port:)`, `listen(host, port:)`: connections over TCP. See [The network](#the-network) |
-| `primer.process` | `run(program, arguments:)`, `run_with_input(program, arguments:, input:)`, `run_in(program, arguments:, folder:, environment:)`, `exit(code)`, `watch_signals(names)`, `take_signal()`, `wait_signal()`: runs another program (optionally in a chosen folder with custom environment overrides), exits with a status code, and handles OS signals (`INT`, `TERM`, `HUP`, `USR1`, `USR2`). See [Running other programs](#running-other-programs) |
+| `primer.network` | `connect(host, port:)`, `listen(host, port:)`: connections over TCP. `bind_udp(host, port:)`: messages over UDP. `trusted_certificates()`. See [The network](#the-network) |
+| `primer.process` | `run(program, arguments:)`, `run_with_input(program, arguments:, input:)`, `run_in(program, arguments:, folder:, environment:)`, `start(program, arguments:)`, `exit(code)`, `watch_signals(names)`, `take_signal()`, `wait_signal()`: runs another program (optionally in a chosen folder with custom environment overrides), exits with a status code, and handles OS signals (`INT`, `TERM`, `HUP`, `USR1`, `USR2`). See [Running other programs](#running-other-programs) |
+| `primer.accelerator` | Tables that a Mac's GPU works on, known by their numbers (`table(size)`, `write`, `write_floats`, `read`, `read_floats`, `free`), programs for it in Metal's language (`build(source)`, `run`, `run_groups`, `finish`), and `answer`, which puts questions to a Core ML model on the Neural Engine: with no C. See [the GPU and the Neural Engine](accelerator.md) |
 | `primer.hypervisor` | `create(memory_mb)` returning an auto-closed `hypervisor.Vm` handle (`write_memory(address, data:)`, `read_memory(address, length:)`, `set_reg(reg, value:)`, `get_reg(reg)`, `set_irq(pending)`, `unmask_vtimer()`, `run()` returning `VmExit`, `mmio_reply(value)`, `close()`): native zero-C ARM64 hardware virtualization via Apple `Hypervisor.framework` on macOS (requires `com.apple.security.hypervisor` entitlement) and `/dev/kvm` on Linux ARM64 |
+| `primer.hardware` | `at(Record, address:)`, `read_word(address)`, `write_word(address, value:)`, `barrier()` and the rest: the memory, the devices and the registers of the machine, for a kernel. See [Kernels](kernel.md#primerhardware-reference) |
 | `primer.log` | `debug(message)`, `info(message)`, `warning(message)`, `error(message)`, each also with `fields:` (either an inline map literal `["name": value, ...]` or any `Map<Text, Showable>` variable): a line of the log, on the error output. See [Logging](#logging) |
 | `primer.encoding` | `to_hex(data)`, `from_hex(text)`, `to_base64(data)`, `from_base64(text)`, `to_base64url(data)`, `from_base64url(text)`: `Bytes` as text in base 16, base 64, and RFC 4648 URL-safe base 64. The `from_` functions fail with a `ConversionError` |
 | `primer.crypto` | `sha256(data)`: the SHA-256 hash of some `Bytes`, as 32 bytes, and `sha384`, `sha512`, `sha3_256`, `sha3_512`, `shake128(data, length:)` and `shake256(data, length:)`. `hmac_sha256(key, data:)`, `hmac_sha384` and `hmac_sha512`, and `hmac(name, key:, data:)` and `hash_of(name, data:)` for a hash that is named (`sha256`, `sha384` or `sha512`: any other name fails). `hkdf_extract(salt, material:)` and `hkdf_expand(key, info:, length:)`. `same(a, b:)` compares secrets in constant time. `new_secret_key()`, `seal(message, key:)` and `open(sealed, key:)`: encryption with XChaCha20-Poly1305 and a random nonce of 24 bytes made inside, so one key can seal any number of messages. `new_exchange_keys()`, `exchange_with(public)` and `keys.receive(reply)`: a key exchange with X25519MLKEM768, post-quantum, that gives a `SecretKey` for `seal`. `new_signing_key()`, `signer.sign(message)` and `verify(message, signature:, key:)`: signatures with ML-DSA-65, post-quantum. `hash_password(password)` and `check_password(password, hash:)`: a password hashed with Argon2id, as text to store. A stored text that asks for more than 1 GiB or 4 GiB times passes is refused, and not believed. `new_token()`: 43 characters that cannot be guessed, for sessions and links that reset a password. `new_uuid()`: a random UUID. A `SecretKey`, the keys of an exchange and a signing key are [secret records](#secrets): they cannot be placed in text, compared or copied, and their memory is wiped when they are given back. |
@@ -1705,10 +1755,12 @@ arguments or eight Floats.
 | `primer.store` | `open(path)`, `get`, `get_verified`, `get_bytes_verified`, `verify`, `put`, `remove`, `apply`, `keys`, `compact`, and multi-task `SharedStore` (`shared()`, `serve(move db, handle:)`, `stop`) on `primer.store`: keys and values in a crash-safe file. See [A store that survives a crash](#a-store-that-survives-a-crash) |
 | `primer.secrets` | `from_variable(name)`, `from_file(path)`, `from_first_line(path)`, `from_env_file(path, name:)`, and `reveal()` on a `secrets.Secret`: a key, a token or a password read from outside the program straight into a secret record. See [Secrets from outside the program](#secrets-from-outside-the-program) |
 | `primer.math` | `sum_of_products`, `add_matrix_product`, `pi()`, `tau()`, `e()`, `angle(y, x:)` (atan2), `distance(x, y:)` (hypot), `clamp`, `clamp_integer`, `lerp`, `to_radians`, `to_degrees`, `sign`, `sign_integer`, `sinh`, `cosh`, `tanh`, `is_nan`, `is_infinite`, `is_finite`. See [Powers, logarithms and angles](#powers-logarithms-and-angles) |
+| `primer.undercoat` | `tensor(numbers, shape:)`, `zeros`, `filled`, `random` and arithmetic on an `undercoat.Tensor`; `tape()`, whose steps have gradients (`backward`); `network(sizes, generator:)` with `learn` and `scores`; and the learners `plain_steps`, `momentum`, `adagrad`, `rmsprop`, `adam` and `adamw`: tensors and neural networks. See [Tensors and neural networks](#tensors-and-neural-networks) |
+| `primer.undercoat_gpu` | `ready()`, `network(from, learner:, brief:)` with `learn`, `to_network`, `to_core_ml` and `free`, and tables of numbers with what the GPU does to them: networks of `primer.undercoat` on the GPU and the Neural Engine of a Mac |
 | `primer.time` | `from_seconds(seconds)`, `parse(text)`, and `to_text`, `format(pattern)`, `weekday`, `plus_seconds`, `at_offset` and the like on a `time.Moment`. See [Dates and times](#dates-and-times) |
 
-The first eight are built into Primer, because they ask the operating system for something.
-`primer.collections`, `primer.encoding`, `primer.crypto`, `primer.aead`, `primer.argon2`, `primer.curve25519`, `primer.mldsa`, `primer.mlkem`, `primer.x509`, `primer.der`, `primer.rsa`, `primer.ecdsa`, `primer.modular`, `primer.http`, `primer.https`, `primer.tls`, `primer.url`, `primer.gzip`, `primer.tar`, `primer.math`, `primer.io`, `primer.rng`, `primer.csv`, `primer.json`, `primer.toml`, `primer.semver`, `primer.options`, `primer.paths`, `primer.pattern`, `primer.secrets`, `primer.store` and `primer.time` are written in Primer: `import primer.encoding` reads
+The first eleven, `primer.console` to `primer.log`, are built into Primer, because they ask the operating system or the machine for something.
+`primer.collections`, `primer.encoding`, `primer.crypto`, `primer.aead`, `primer.argon2`, `primer.curve25519`, `primer.mldsa`, `primer.mlkem`, `primer.x509`, `primer.der`, `primer.rsa`, `primer.ecdsa`, `primer.modular`, `primer.http`, `primer.https`, `primer.tls`, `primer.url`, `primer.gzip`, `primer.tar`, `primer.math`, `primer.io`, `primer.rng`, `primer.csv`, `primer.json`, `primer.toml`, `primer.semver`, `primer.options`, `primer.paths`, `primer.pattern`, `primer.postgres`, `primer.secrets`, `primer.store`, `primer.time`, `primer.undercoat` and `primer.undercoat_gpu` are written in Primer: `import primer.encoding` reads
 `library/encoding.primer`, which is checked and compiled with the program's own modules. The rest of the standard library will
 be written the same way, on top of a small built-in core. A program may have a module of its own
 with the name of a library module (`encoding.primer`), but one file cannot import both.
@@ -1726,8 +1778,9 @@ program started it, what that program sends and gets back.
 | `console.write(text)` | The text with no line end after it, and at once. |
 | `console.write_bytes(data)` | The same for bytes that are not text. |
 | `console.print_error(text)` | The text and a line end on the error output, at once. |
+| `console.is_terminal()` | Whether what the program prints goes to a screen, and not to a file or another program: colours are for a screen. |
 
-The last three are for a program that another program talks to through its input and output, as an
+`read_bytes`, `write` and `write_bytes` are for a program that another program talks to through its input and output, as an
 editor talks to a language server: each message says how many bytes it is, and then comes as exactly
 that many, with no line end to look for.
 
@@ -1820,7 +1873,11 @@ end
 |---|---|
 | `list(path)` | The names of what is in the folder: files and folders, also the ones whose name begins with `.`, without the folder's own `.` and `..`. They come in the order of their bytes (capital letters before small ones), the same on every run and every machine. |
 | `make_folder(path)` | Makes the folder, and the folders above it that are missing. A folder that is already there is left as it is. |
+| `make_folder_all(path)` | The same as `make_folder`. |
 | `remove_folder(path)` | Removes a folder that has nothing in it. |
+| `remove_all(path)` | Removes a file, or a folder with everything in it. A link is removed, and not what it leads to. If nothing is there, nothing happens. |
+| `copy(from, to:)` | Copies the contents of a file, in place of what `to` held. |
+| `modified_time(path)` | When the file was last changed, in seconds since the start of 1970, a `Float`, as `clock.now()` gives. |
 | `is_file(path)`, `is_folder(path)` | `true` or `false`. A link counts as what it leads to. A few things are neither a file nor a folder, such as a device or a named pipe: `exists` is true for them and these two are not. |
 | `is_link(path)` | `true` if the name itself is a link, wherever it leads and whether or not anything is there. |
 | `absolute(path)` | The path from the top folder: the folder the program runs in is put before a path that does not begin with `/`, and the result is cleaned as `paths.clean` does. |
@@ -1899,6 +1956,7 @@ try files.sync("visits.log")                                  // from here on it
 | `rename(path, to:)` | Gives the file another name, in one step. A file that already has that name is replaced. |
 | `replace(path, contents:)` | Puts these bytes in the place of the file, in one step: whoever reads the file finds the old contents whole or the new ones whole, also after a loss of power. The bytes are written beside the file under a name nobody can guess, put on the disk, and renamed. The new file has the permissions of the old one, and is for its owner alone if there was none. |
 | `lock(path)` | Takes the file for this program, and makes it if it is not there. It fails when another program has it. Taking it again is no failure. The file is given back by `unlock`, and when the program ends, however it ends. |
+| `lock_shared(path)` | The same for a file that is only read: any number of programs can have it at once by `lock_shared`, and none while another has it by `lock`. A program that already has the file keeps it as it has it: give it back by `unlock` before asking for the other kind. |
 | `unlock(path)` | Gives the file back. Nothing happens if the program did not have it. |
 
 All of them fail with a `FileError`, so each call says what happens then. A place or a length below
@@ -1911,6 +1969,39 @@ recorded and replayed like every other call.
 A lock keeps apart the programs that ask for it. It is the lock of the operating system that programs
 agree on, so a program that writes to the file without asking is not stopped. A path with a zero byte
 in it names no file, and every call with one fails.
+
+#### Open files
+
+A file that is read or written piece by piece, because it is long or because it comes bit by bit, is opened. It is
+closed when its owner goes away, as a [connection](#the-network) is.
+
+```
+const from = try files.open("photos.tar")
+var to = try files.create("copy.tar")
+while true
+    if const piece = try from.read(65536)
+        try to.write(piece)
+    else
+        break                   // the end of the file
+    end
+end
+```
+
+| | |
+|---|---|
+| `files.open(path)` | Opens a file to read. |
+| `files.create(path)` | Opens a file to write, and makes it. What it held is gone. |
+| `files.open_append(path)` | Opens a file to write at its end, and makes it if it is not there. |
+| `files.open_read_write(path)` | Opens a file for both, with what it holds, and makes it if it is not there. |
+| `file.read(count)` | The next bytes, at most `count` of them, as `Bytes?`: `nothing` at the end of the file. |
+| `file.write(data)`, `file.write_text(text)` | Writes `Bytes` or a `Text` at the position. |
+| `file.position()`, `file.seek(to)` | Where the next byte is read or written, counted from 0, and going to another place. |
+| `file.size()` | How many bytes the file has. |
+| `file.flush()` | Returns once what was written is on the disk. |
+| `file.close()` | Closes it at once, before its owner goes away. |
+
+Each gives a `files.File`, and all but `close` can fail with a `FileError`: reading a file that was opened to write is
+one such failure. [`primer.io`](library/io.md) reads lines and copies from one to another on top of these.
 
 ### A store that survives a crash
 
@@ -2084,6 +2175,51 @@ const far = math.distance(dx, y: dy)              // √(dx² + dy²) (hypot)
   machine, and give the nearest Float, but in very rare cases of a result almost exactly halfway between
   two. `square_root`, `floor`, `ceiling`, `absolute` and `round` are exact or correctly rounded everywhere. A test compares such results with
   `round(places)`, or within a margin.
+
+### Tensors and neural networks
+
+`primer.undercoat` has tensors, which are blocks of Floats with any number of dimensions; gradients, which say
+how much each number that went into a calculation changes what came out; and networks that learn by them:
+
+```
+import primer.rng
+import primer.undercoat
+
+// Learns "one or the other, but not both".
+function main() fails undercoat.ShapeError
+    uses console
+    const questions = try undercoat.tensor([0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0], shape: [4, 2])
+    const answers = [0, 1, 1, 0]
+    var generator = rng.from_seed(1)
+    var network = undercoat.network([2, 16, 2], generator: change generator)
+    var learner = undercoat.adam()
+    for step in range(0, below: 200)
+        const wrong = try network.learn(questions.copy(), labels: answers, learner: change learner, rate: 0.02)
+    end
+    console.print("{undercoat.answers(try network.scores(questions))}")  // [0, 1, 1, 0]
+end
+```
+
+A calculation of any other kind is written on a tape, which remembers its steps:
+
+```
+var tape = undercoat.tape()
+const x = tape.variable(undercoat.single(3.0))
+const y = try tape.add(try tape.multiply(x, by: x), with: x)  // x * x + x
+const slopes = try tape.backward(y)
+console.print("{tape.result(y)} {slopes.for_value(x)}")       // 12.0 7.0
+```
+
+| Detail | |
+|---|---|
+| Shapes | Those that do not go together are a `ShapeError`, which the caller has to deal with. A side of 1, or one that is missing in front, is repeated, as NumPy and PyTorch do it. |
+| On every machine | The same program gives the same numbers, to the last bit, on any number of cores. |
+| Learners | A learner remembers something for each number that it changes, so each network needs its own. `learner.improve` changes the variables of any tape, for a network that is not made of layers. |
+| On the GPU | `primer.undercoat_gpu` takes a network over: a Mac with Apple's processors and macOS 26 or later. The GPU has numbers of 32 bits and rounds in its own way, so its results are not the same to the last digit. It uses the effect `accelerator`. |
+| What is missing | There is one way to say how wrong a network is, for choosing among answers (`cross_entropy`). Only a network of layers can be given to the GPU as it is; one of another kind is put together from its tables. |
+
+[examples/undercoat](../examples/undercoat/README.md) has networks that read handwritten digits, and a language
+model that learns from Shakespeare's plays.
 
 ### Patterns
 
@@ -2430,6 +2566,8 @@ end
 | `child.write_input(data)` / `child.close_input()` | Writes `Bytes` to the child's stdin pipe, or closes stdin to signal EOF. |
 | `child.read_output(count)` / `child.read_errors(count)` | Reads up to `count` bytes as `Bytes?` from stdout or stderr (`nothing` at EOF). |
 | `child.wait()` / `child.kill()` | Waits for the child to exit and returns its exit code (failing with `ProcessError` if killed by a signal), or sends `SIGKILL`. |
+| `process.exit(code)` | Ends the program at once with that status, from any function. What was printed is written out and its [temporary files](#temporary-files-and-folders) are removed. A `main` that returns an `Integer` is the plainer way. |
+| `process.watch_signals(names)`, `process.take_signal()`, `process.wait_signal()` | Being told of a signal and going on: see [below](#signals). |
 | `ProcessResult` | What `run`, `run_with_input`, and `run_in` give: a record with `exit_code` (an `Integer`), `output` and `errors` (both `Bytes`). |
 | `ProcessError` | What all of them fail with. It has a `message`: ``Cannot run gti: No such file or directory``. |
 
@@ -2447,6 +2585,29 @@ end
 | Recording | A run that started programs can be [recorded and replayed](#record-and-replay) on a machine that does not have them. |
 
 `examples/process.primer` runs a few programs, and is refused one.
+
+#### Signals
+
+A signal ends a program, unless the program asked to be told of it. A server that reads its settings again on `HUP`:
+
+```
+try process.watch_signals(["HUP", "TERM"])
+while true
+    const signal = process.wait_signal()        // waits, and other tasks go on
+    if signal == "TERM"
+        return
+    end
+    read_settings()
+end
+```
+
+| | |
+|---|---|
+| `process.watch_signals(names)` | From here on these signals do not end the program. The names are `INT` (Ctrl-C), `TERM`, `HUP`, `USR1` and `USR2`, also written `SIGINT` and so on. Any other fails with a `ProcessError`. |
+| `process.take_signal()` | The name of a signal that has come and was not taken yet, as `Text?`, without waiting. |
+| `process.wait_signal()` | Waits for the next one and gives its name. |
+
+To stop tidily on Ctrl-C or `TERM`, the [`interrupted` clause](#ctrl-c-and-signals-to-end) of a `together` block is simpler.
 
 ### The network
 
@@ -3022,7 +3183,7 @@ primer key                 # make the key that publish signs with, once
 **What a package can touch is shown before it is in the program.** `primer add` fetches the package
 and every package it needs, checks their code, and prints for each the report that
 [`primer check --effects`](#scoped-effects) makes: its files, its hosts, the C libraries it calls.
-Nothing is in the program until `yes` is written.
+Nothing is in the program until `yes` is written, or was given with the command, as a script does: `primer add colors --yes`.
 
 ```
 $ primer add colors

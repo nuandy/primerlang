@@ -416,7 +416,7 @@ end
 
 // `count` bytes, to where none of them is now. Words, wherever they are, and the last ones once more over
 // some that are copied already, so that no byte is copied alone and few jumps depend on the count.
-function copy_bytes(from: memory.Address, into: memory.Address, count: Integer)
+public function copy_bytes(from: memory.Address, into: memory.Address, count: Integer)
     if not memory.words_anywhere()
         copy_bytes_in_place(from, into: into, count: count)
         return
@@ -4342,6 +4342,17 @@ function nearest_float(number: List<Integer>, power: Integer) returns Integer
         return -1
     end
     return field.shifted_left(52) + mantissa - 4503599627370496
+end
+
+// Whether 64 bits are those of a Float: its power is never all ones, which stands for infinity and for what is
+// not a number.
+public function are_bits_of_float(bits: Integer) returns Boolean
+    return bits.shifted_right(52).bit_and(2047) != 2047
+end
+
+public function no_float_message() returns memory.Address
+    uses hardware
+    return text_copy(memory.address_of("These bits are no Float: they stand for infinity, or for what is not a number"))
 end
 
 // The message of the failure of `text.to_float()`.

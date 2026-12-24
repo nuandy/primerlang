@@ -41,6 +41,8 @@ record TlsError
 end
 ```
 
+What the functions of this module fail with: `message` says why.
+
 ### secret record `Keys`
 
 ```

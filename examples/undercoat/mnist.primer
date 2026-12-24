@@ -1,0 +1,142 @@
+// The 70,000 handwritten digits of the MNIST collection, for the programs beside this file: fetched the first
+// time and kept in `mnist/`, and drawn as text.
+module mnist
+
+import primer.clock
+import primer.console
+import primer.crypto
+import primer.encoding
+import primer.files
+import primer.gzip
+import primer.https
+
+public record Problem
+    message: Text
+end
+
+public record Digits
+    images: Bytes  // 28 rows of 28 dots for each, from 0 (paper) to 255 (ink)
+    labels: Bytes
+end
+
+public function dots() returns Integer
+    return 28 * 28
+end
+
+// The 60,000 to learn from.
+public function training() returns Digits fails Problem
+    uses clock, console, random
+    uses files under "mnist/"
+    uses network to "ossci-datasets.s3.amazonaws.com"
+    return Digits(images: try part_of("train-images-idx3-ubyte", digest: "440fcabf73cc546fa21475e81ea370265605f56be210a4024d2ca8f203523609", head: 16, count: 60000 * dots()), labels: try part_of("train-labels-idx1-ubyte", digest: "3552534a0a558bbed6aed32b30c495cca23d567ec52cac8be1a0730e8010255c", head: 8, count: 60000))
+end
+
+// The 10,000 others.
+public function unseen() returns Digits fails Problem
+    uses clock, console, random
+    uses files under "mnist/"
+    uses network to "ossci-datasets.s3.amazonaws.com"
+    return Digits(images: try part_of("t10k-images-idx3-ubyte", digest: "8d422c7b0a1c1c79245a5bcf07fe86e33eeafee792b84584aec276f5a2dbc4e6", head: 16, count: 10000 * dots()), labels: try part_of("t10k-labels-idx1-ubyte", digest: "f7ae60f92e00ec6debd23a6088c31dbd2371eca3ffa0defaefb259924204aec6", head: 8, count: 10000))
+end
+
+// One of its files, unpacked. It is fetched if it is not in `mnist/`, and used only if it is what it should be.
+function part_of(name: Text, digest: Text, head: Integer, count: Integer) returns Bytes fails Problem
+    uses clock, console, random
+    uses files under "mnist/"
+    uses network to "ossci-datasets.s3.amazonaws.com"
+    const path = "mnist/{name}.gz"
+    var packed: Bytes = []
+    if files.exists(path)
+        packed = files.read_bytes(path) else fail Problem(message: error.message.copy())
+    else
+        console.print("Fetching {name}")
+        const answer = https.get("https://ossci-datasets.s3.amazonaws.com/mnist/{name}.gz") else fail Problem(message: error.message.copy())
+        if answer.status != 200
+            fail Problem(message: "The server answered {answer.status} for {name}")
+        end
+        packed = answer.body.copy()
+    end
+    if encoding.to_hex(crypto.sha256(packed)) != digest
+        fail Problem(message: "{path} is not the file it should be. Remove it, and it is fetched again")
+    end
+    if not files.exists(path)
+        files.make_folder_all("mnist/") else fail Problem(message: error.message.copy())
+        files.write_bytes(path, contents: packed) else fail Problem(message: error.message.copy())
+    end
+    const whole = gzip.unpack(packed, limit: head + count) else fail Problem(message: error.message.copy())
+    if whole.length() != head + count
+        fail Problem(message: "{path} has {whole.length()} bytes, and {head + count} were expected")
+    end
+    return whole.slice(head, length: count)
+end
+
+// Images side by side, two rows of dots in each line of text.
+function drawn(digits: Digits, places: List<Integer>) returns Text
+    var lines: List<Text> = []
+    for row in range(1, below: 13).map(function(half) half * 2)
+        var line = ""
+        for place in places
+            for column in range(2, below: 26)
+                const above = digits.images[place * dots() + row * 28 + column].to_integer() > 100
+                const below = digits.images[place * dots() + (row + 1) * 28 + column].to_integer() > 100
+                if above and below
+                    line = "{line}█"
+                else if above
+                    line = "{line}▀"
+                else if below
+                    line = "{line}▄"
+                else
+                    line = "{line} "
+                end
+            end
+        end
+        lines.add(move line)
+    end
+    return lines.join("\n")
+end
+
+public function right(found: List<Integer>, digits: Digits) returns Integer
+    var count = 0
+    for place, one in found
+        if one == digits.labels[place].to_integer()
+            count = count + 1
+        end
+    end
+    return count
+end
+
+public function percent(part: Integer, of: Integer) returns Text
+    return "{(100.0 * part.to_float() / of.to_float()).to_text(places: 2)}%"
+end
+
+// The first few that it read, and the first few that it read wrong.
+public function show_some(digits: Digits, found: List<Integer>)
+    uses console
+    const first = [0, 1, 2, 3]
+    console.print("\nSome of those it had never seen, read as {first.map(function(place) "{found[place]}").join(", ")}:\n")
+    console.print(drawn(digits, places: first))
+    var missed: List<Integer> = []
+    for place, one in found
+        if one != digits.labels[place].to_integer() and missed.length() < 4
+            missed.add(place)
+        end
+    end
+    if missed.length() > 0
+        console.print("\nSome it read wrong, as {missed.map(function(place) "{found[place]} (it is {digits.labels[place]})").join(", ")}:\n")
+        console.print(drawn(digits, places: missed))
+    end
+end
+
+// How large the first steps are that the digits are learned with, for each way to learn.
+public function first_rate(name: Text) returns Float
+    if name == "steps"
+        return 0.5
+    else if name == "momentum"
+        return 0.1
+    else if name == "adagrad"
+        return 0.02
+    else if name == "rmsprop"
+        return 0.001
+    end
+    return 0.002
+end
