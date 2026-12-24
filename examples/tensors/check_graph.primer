@@ -40,6 +40,10 @@ function worked_out(lines: List<Line>) returns Answer fails tensors.ShapeError
             values.add(try tape.total_along(a, axis: line.right))
             continue
         end
+        if line.name == "swap"  // two sides, in `shape`
+            values.add(try tape.swap(a, side: line.shape[0], with: line.shape[1]))
+            continue
+        end
         const b = values[line.right].copy()
         if line.name == "add"
             values.add(try tape.add(a, with: b))
@@ -71,6 +75,12 @@ function worked_out(lines: List<Line>) returns Answer fails tensors.ShapeError
             values.add(try tape.reshape(a, shape: line.shape))
         else if line.name == "transpose"
             values.add(try tape.transpose(a))
+        else if line.name == "rows_at"  // the rows are in `shape`
+            values.add(try tape.rows_at(a, places: line.shape))
+        else if line.name == "chances"
+            values.add(try tape.chances(a))
+        else if line.name == "even_out"
+            values.add(try tape.even_out(a))
         else
             fail tensors.ShapeError(message: "No step is called {line.name}")
         end
