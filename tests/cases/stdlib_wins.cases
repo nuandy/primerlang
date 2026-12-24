@@ -223,6 +223,58 @@ r2=405 allow=GET, POST
 r3=200 body=file=js/app.min.js
 r4=404 body=Not Found: /missing
 redir=302 loc=/login
+=== wins: a request compared with patterns, answered by functions that have effects
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.http
+
+function note(id: Text) returns http.Response
+    uses files
+    const words = files.read("note{id}.txt") else return http.reply(404, text: "no note {id}")
+    return http.reply(200, text: words.trim())
+end
+
+function answer(request: http.Request) returns http.Response
+    uses files
+    if const found = request.matches("GET", pattern: "/notes/:id")
+        return note(found.get("id") else "")
+    else if const found = request.matches("put", pattern: "/users/:user/notes/:id/")
+        return http.reply(200, text: "{found.get("user") else ""} {found.get("id") else ""}")
+    else if const found = request.matches("*", pattern: "/static/*file")
+        return http.reply(200, text: "file {found.get("file") else ""}")
+    else if request.matches("GET", pattern: "/") != nothing
+        return http.reply(200, text: "home")
+    end
+    return http.reply(404, text: "no page")
+end
+
+function main()
+    uses console, files
+    for asked in ["GET /notes/1", "GET /notes/1/?x=/2", "GET /notes/9", "GET /notes", "GET /notes/1/2", "POST /notes/1", "PUT /users/a%20b/notes/3", "HEAD /static/js/app.js", "GET /static", "GET /", "GET /?a=1", "GET /Notes/1"]
+        const parts = asked.split(" ")
+        const made = answer(http.Request(method: parts[0].copy(), target: parts[1].copy(), headers: [:], body: []))
+        console.print("{asked}: {made.status} {made.body.to_text() else ""}")
+    end
+end
+--- file note1.txt
+first
+--- run
+--- prints
+GET /notes/1: 200 first
+GET /notes/1/?x=/2: 200 first
+GET /notes/9: 404 no note 9
+GET /notes: 404 no page
+GET /notes/1/2: 404 no page
+POST /notes/1: 404 no page
+PUT /users/a%20b/notes/3: 200 a b 3
+HEAD /static/js/app.js: 200 file js/app.js
+GET /static: 200 file 
+GET /: 200 home
+GET /?a=1: 200 home
+GET /Notes/1: 404 no page
 === wins2: primer.collections Deque and Heap
 --- file main.primer
 module main
