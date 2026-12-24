@@ -62,6 +62,27 @@ function cookies(self: Request) returns Map<Text, Text>
 
 Parses the `cookie` header of a request into a map of cookie names to values.
 
+#### `matches`
+
+```
+function matches(self: Request, method: Text, pattern: Text) returns Map<Text, Text>?
+```
+
+The parts of the path that `pattern` names, if this request asks for it with `method`, and `nothing` if not.
+Patterns are those of a `Router`: `:id` stands for one part, `*rest` at the end for all that follow, and a
+method of "*" for any. For a server that chooses with `if` what answers, where a function may use anything:
+those that a `Router` holds may not, since its type does not say what they use.
+
+Examples:
+
+```
+Request(method: "GET", target: "/notes/7?full=yes", headers: [:], body: []).matches("GET", pattern: "/notes/:id") == ["id": "7"]
+Request(method: "GET", target: "/files/a/b.txt", headers: [:], body: []).matches("*", pattern: "/files/*path") == ["path": "a/b.txt"]
+Request(method: "GET", target: "/", headers: [:], body: []).matches("GET", pattern: "/") == [:]
+Request(method: "POST", target: "/notes/7", headers: [:], body: []).matches("GET", pattern: "/notes/:id") == nothing
+Request(method: "GET", target: "/notes/7/more", headers: [:], body: []).matches("GET", pattern: "/notes/:id") == nothing
+```
+
 #### `path`
 
 ```
