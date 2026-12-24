@@ -5826,9 +5826,9 @@ function real_path(path: Text) returns Text
     return made
 end
 
-// The temporary files and folders, and all that is in them, when the program ends: the list is taken
-// first, so that a stop while they are removed does not remove them again. Nothing here needs memory of
-// its own but what a list of names takes, and the program's place for messages, which is free by then.
+// The temporary files and folders, and all that is in them, when the program ends. Nothing here may allocate:
+// a signal can end the program while this very thread is in `allocate` and has its lock, and would then wait for
+// itself. The names of a folder go in memory that is asked of the system (`remove_tree`).
 function remove_temporaries()
     const place = memory.as_address(memory.as_integer(memory.state()) + 1760)
     const list = memory.read_address(place, at: 0)
@@ -5837,7 +5837,7 @@ function remove_temporaries()
     end
     var at = memory.read_integer(list, at: 0) - 1
     while at >= 0
-        remove_tree(memory.text_view(memory.read_address(memory.read_address(list, at: 16), at: at * 8)))
+        const gone = remove_tree(path_bytes(memory.text_view(memory.read_address(memory.read_address(list, at: 16), at: at * 8))))
         at = at - 1
     end
     memory.write_integer(place, at: 0, value: 0)
@@ -5846,44 +5846,76 @@ function remove_temporaries()
     end
 end
 
-// A file, a link, or a folder with all that is in it; what cannot be removed stays.
-function remove_tree(path: Text)
-    const where = path_bytes(path)
-    if where < 0 or call(472, first: -2, second: where, third: 0) == 0  // unlinkat: a file or a link
-        return
+// A file, a link, or a folder with all that is in it, and whether it is gone; what cannot be removed stays.
+// `path` is where the path's bytes are, which end with a zero byte. The names in a folder are all read before
+// the first is removed, to 256 KB from the system: 4 KB for the path of each in turn, and then the entries. A
+// folder with more is gone through again, for as long as that removes something.
+function remove_tree(path: Integer) returns Boolean
+    if call(472, first: -2, second: path, third: 0) == 0  // unlinkat: a file or a link
+        return true
     end
-    const descriptor = open_at(where, flags: 16777216 + 1048576 + 256, mode: 0)  // a folder, not a link
+    const size = 262144
+    var descriptor = open_at(path, flags: 16777216 + 1048576 + 256, mode: 0)  // a folder, not a link
     if descriptor < 0
-        return
+        return false
     end
-    const room = buffer()
-    var names: List<Text> = []
-    while true
-        const got = memory.system_call(344, first: descriptor, second: room, third: 2040, fourth: room + 2040, fifth: 0, sixth: 0)  // getdirentries64: where it is, after its entries
-        if got <= 0
-            break
-        end
-        var next = 0
-        while next < got
-            const entry = room + next
-            var raw = "".to_bytes()
-            var position = entry + 21
-            while memory.read_byte(memory.as_address(position), at: 0).to_integer() != 0
-                raw.add(memory.read_byte(memory.as_address(position), at: 0))
-                position = position + 1
+    const room = memory.system_call(197, first: 0, second: size, third: 3, fourth: 4098, fifth: -1, sixth: 0)  // mmap: readable and writable, private, of no file (MAP_PRIVATE, MAP_ANON)
+    if room < 0 and room >= -4095
+        const closed = close(descriptor)
+        return false
+    end
+    var length = 0
+    while length < 4095 and memory.read_byte(memory.as_address(path), at: length).to_integer() != 0
+        memory.write_byte(memory.as_address(room), at: length, value: memory.read_byte(memory.as_address(path), at: length))
+        length = length + 1
+    end
+    memory.write_byte(memory.as_address(room), at: length, value: 47)  // `/`
+    length = length + 1
+    while descriptor >= 0
+        var end_at = room + 4096
+        var got = 1
+        while got > 0 and end_at + 4096 <= room + size
+            got = memory.system_call(344, first: descriptor, second: end_at, third: room + size - end_at, fourth: buffer(), fifth: 0, sixth: 0)  // getdirentries64: where it is goes to the fourth
+            if got > 0
+                end_at = end_at + got
             end
-            const name = raw.to_text() else "."  // a name that is not UTF-8 stays, and its folder with it
-            if name != "." and name != ".."
-                names.add("{path}/{name}")
+        end
+        const closed = close(descriptor)
+        descriptor = -1
+        var removed = false
+        var entry = room + 4096
+        while entry < end_at
+            if remove_entry(room, length: length, name: entry + 21)
+                removed = true
             end
-            next = next + memory.read_integer(memory.as_address(entry), at: 16).bit_and(65535)
+            entry = entry + memory.read_integer(memory.as_address(entry), at: 16).bit_and(65535)
+        end
+        if got > 0 and removed  // there may be more
+            descriptor = open_at(path, flags: 16777216 + 1048576 + 256, mode: 0)
         end
     end
-    const closed = close(descriptor)
-    for one in names
-        remove_tree(one)
+    const given_back = call(73, first: room, second: size, third: 0)  // munmap
+    return call(472, first: -2, second: path, third: 128) == 0        // unlinkat, AT_REMOVEDIR
+end
+
+// Removes what has the name at `name`, which ends with a zero byte, in the folder whose path is the first
+// `length` bytes at `room`, and says whether it is gone.
+function remove_entry(room: Integer, length: Integer, name: Integer) returns Boolean
+    const first = memory.read_byte(memory.as_address(name), at: 0).to_integer()
+    const second = memory.read_byte(memory.as_address(name), at: 1).to_integer()
+    if first == 46 and (second == 0 or second == 46 and memory.read_byte(memory.as_address(name), at: 2).to_integer() == 0)  // `.` and `..`
+        return false
     end
-    const removed = call(472, first: -2, second: where, third: 128)  // unlinkat, AT_REMOVEDIR
+    var at = 0
+    while memory.read_byte(memory.as_address(name), at: at).to_integer() != 0
+        if length + at >= 4095  // longer than any path the system takes
+            return false
+        end
+        memory.write_byte(memory.as_address(room), at: length + at, value: memory.read_byte(memory.as_address(name), at: at))
+        at = at + 1
+    end
+    memory.write_byte(memory.as_address(room), at: length + at, value: 0)
+    return remove_tree(room)
 end
 
 // Before `main` (the native backend calls this). A program that is the first process of a system, as
