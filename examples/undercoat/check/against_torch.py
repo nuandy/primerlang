@@ -42,6 +42,7 @@ def graph(seed):
         elif op=='scale': k=r.gauss(0,1); put(op,i,number=k,val=a*k)
         elif op=='exp': t=put('tanh',i,val=torch.tanh(a)); put(op,t,val=torch.exp(vals[t]))
         elif op=='log': t=put('sigmoid',i,val=torch.sigmoid(a)); put(op,t,val=torch.log(vals[t]))
+        elif op=='relu' and lines[i]['name']!='relu' and (a.abs()<1e-9).any(): continue   # 0 but for rounding: which side of it is chance
         elif op in('tanh','sigmoid','relu'): put(op,i,val=getattr(torch,op)(a))
         elif op=='total': put(op,i,val=a.sum())
         elif op=='mean': put(op,i,val=a.mean())

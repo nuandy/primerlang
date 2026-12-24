@@ -25,7 +25,7 @@ function main() fails AcceleratorError
 end
 ```
 
-[examples/tensors](../examples/tensors/README.md) has neural networks learn with it.
+`primer.undercoat_gpu` has neural networks learn with it: see [examples/undercoat](../examples/undercoat/README.md).
 
 ## Functions
 

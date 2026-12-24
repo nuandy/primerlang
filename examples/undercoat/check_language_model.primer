@@ -6,8 +6,8 @@ import primer.console
 import primer.environment
 import primer.files
 import primer.rng
+import primer.undercoat
 import language_model
-import learners
 
 function check(folder: Text, seed: Integer) fails language_model.Problem
     uses console, files
@@ -22,7 +22,7 @@ function check(folder: Text, seed: Integer) fails language_model.Problem
         starts.add(generator.integer(0, to: text.length() - sizes.span - 1))
     end
     files.write_bytes("{folder}/before.bin", contents: model.to_bytes()) else fail language_model.Problem(message: error.message.copy())
-    var learner = learners.adamw(0.01)
+    var learner = undercoat.adamw(0.01)
     var said = ["{starts}"]
     for step in range(0, below: 5)
         const wrong = model.learn(text, starts: starts, learner: change learner, rate: 0.01) else fail language_model.Problem(message: error.message.copy())
