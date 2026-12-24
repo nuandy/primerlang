@@ -653,11 +653,6 @@ public function macos_program_with(unit: ir.Unit, linked: Boolean, prebuilt: Pre
     pthread_start(change ops, ended: unit.hooks.get("task_ended") else "halt", began: unit.hooks.get("task_began") else "halt", linux: false)
     import_stubs(change ops)
     foreign_stubs(change ops, unit: unit, prefix: "_")
-    for routine in unit.functions
-        if routine.name == sha256_function()
-            sha256_blocks(change ops)
-        end
-    end
     // SIGINT, SIGTERM and SIGHUP (compiler/macos.primer), by way of libSystem's `sigaction`, whose
     // trampoline goes back to where the program was.
     signal_handler(change ops, signalled: unit.hooks.get("signalled") else "halt")
@@ -679,6 +674,9 @@ public function macos_program_with(unit: ir.Unit, linked: Boolean, prebuilt: Pre
         end
         if routine.name == tables_function()
             tables_multiplied(change ops)
+        end
+        if routine.name == sha256_function()  // beside it, as its branches to it reach only 1 MiB
+            sha256_blocks(change ops)
         end
         function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: true)
     end
