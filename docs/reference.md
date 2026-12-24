@@ -1704,7 +1704,7 @@ arguments or eight Floats.
 | `primer.url` | `parse(text)`, `encode(text)`, `decode(text)`, `query(values)`, `from_path(path)`, `to_path(address)`, and `write`, `join`, `segments`, `value`, `values`, `pairs` and `port_asked` on a `url.Url`: addresses taken apart and put together. See [Addresses](#addresses) |
 | `primer.store` | `open(path)`, `get`, `get_verified`, `get_bytes_verified`, `verify`, `put`, `remove`, `apply`, `keys`, `compact`, and multi-task `SharedStore` (`shared()`, `serve(move db, handle:)`, `stop`) on `primer.store`: keys and values in a crash-safe file. See [A store that survives a crash](#a-store-that-survives-a-crash) |
 | `primer.secrets` | `from_variable(name)`, `from_file(path)`, `from_first_line(path)`, `from_env_file(path, name:)`, and `reveal()` on a `secrets.Secret`: a key, a token or a password read from outside the program straight into a secret record. See [Secrets from outside the program](#secrets-from-outside-the-program) |
-| `primer.math` | `sum_of_products`, `pi()`, `tau()`, `e()`, `angle(y, x:)` (atan2), `distance(x, y:)` (hypot), `clamp`, `clamp_integer`, `lerp`, `to_radians`, `to_degrees`, `sign`, `sign_integer`, `sinh`, `cosh`, `tanh`, `is_nan`, `is_infinite`, `is_finite`. See [Powers, logarithms and angles](#powers-logarithms-and-angles) |
+| `primer.math` | `sum_of_products`, `add_matrix_product`, `pi()`, `tau()`, `e()`, `angle(y, x:)` (atan2), `distance(x, y:)` (hypot), `clamp`, `clamp_integer`, `lerp`, `to_radians`, `to_degrees`, `sign`, `sign_integer`, `sinh`, `cosh`, `tanh`, `is_nan`, `is_infinite`, `is_finite`. See [Powers, logarithms and angles](#powers-logarithms-and-angles) |
 | `primer.time` | `from_seconds(seconds)`, `parse(text)`, and `to_text`, `format(pattern)`, `weekday`, `plus_seconds`, `at_offset` and the like on a `time.Moment`. See [Dates and times](#dates-and-times) |
 
 The first eight are built into Primer, because they ask the operating system for something.
@@ -2072,7 +2072,7 @@ const far = math.distance(dx, y: dy)              // √(dx² + dy²) (hypot)
 | Integer | `power(exponent)` with an exponent of 0 or more; `gcd(other)` and `lcm(other)`, never negative; `minimum(other)`, `maximum(other)` |
 | Decimal | `power(exponent)` with a whole exponent, negative too (`2.0.power(-2)` is `0.25`); `minimum(other)`, `maximum(other)` |
 | Float | `power(exponent)`; `exp`, `log` (base e), `log2`, `log10`; `sin`, `cos`, `tan` and `asin`, `acos`, `atan`, in radians; `minimum(other)`, `maximum(other)` |
-| `primer.math` | `pi()`, `e()`, `angle(y, x:)`, `distance(x, y:)`; `sum_of_products(first, start:, other:, other_start:, count:)`, for tables of Floats, faster than a loop and the same to the last bit on every machine |
+| `primer.math` | `pi()`, `e()`, `angle(y, x:)`, `distance(x, y:)`; `sum_of_products(first, start:, other:, other_start:, count:)` and `add_matrix_product(change into, first:, second:, start:, across:, down:, rows:, columns:)`, for tables of Floats, faster than a loop and the same to the last bit on every machine |
 
 - **What stops the program**, as division by zero does: an Integer or Decimal power that does not fit,
   `power` of an Integer with a negative exponent, `power` of a negative Float with an exponent that is

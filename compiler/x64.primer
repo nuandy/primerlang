@@ -800,16 +800,23 @@ public function float_operation(name: Text, into: Integer, from: Integer) return
     return with_registers([0xF2], wide: false, opcode: [0x0F, opcode], field: into, other: from, bytes: false, text: "{name} xmm{into}, xmm{from}")
 end
 
-// The operations of two pairs of Floats at once, into the first: addpd, mulpd, xorpd; and unpckhpd, which
-// makes both halves the upper one when the two are the same register.
+// The operations of two pairs of Floats at once, into the first: addpd, subpd, mulpd, orpd, xorpd; and
+// unpckhpd and unpcklpd, which make both halves the upper one or the lower one when the two are the same
+// register.
 function pair_operation(name: Text, into: Integer, from: Integer) returns Op
     var opcode = 0x58
     if name == "mulpd"
         opcode = 0x59
     else if name == "xorpd"
         opcode = 0x57
+    else if name == "subpd"
+        opcode = 0x5C
+    else if name == "orpd"
+        opcode = 0x56
     else if name == "unpckhpd"
         opcode = 0x15
+    else if name == "unpcklpd"
+        opcode = 0x14
     end
     return with_registers([0x66], wide: false, opcode: [0x0F, opcode], field: into, other: from, bytes: false, text: "{name} xmm{into}, xmm{from}")
 end
@@ -818,6 +825,12 @@ end
 function pair_load(into: Integer, base: Integer, displacement: Integer) returns Op
     const place = at_place(base, displacement: displacement)
     return with_place([0x66], wide: false, opcode: [0x0F, 0x10], field: into, place: place, bytes: false, text: "movupd xmm{into}, xmmword ptr {place_text(place, bits: 0)}")
+end
+
+// movupd xmmword ptr [base + displacement], xmm
+function pair_store(from: Integer, base: Integer, displacement: Integer) returns Op
+    const place = at_place(base, displacement: displacement)
+    return with_place([0x66], wide: false, opcode: [0x0F, 0x11], field: from, place: place, bytes: false, text: "movupd xmmword ptr {place_text(place, bits: 0)}, xmm{from}")
 end
 
 // movsd xmm, qword ptr [place]
@@ -2069,6 +2082,8 @@ function step_ops(change ops: List<Op>, one: ir.Step, homes: Homes, owner: Integ
             arguments_in(change ops, homes: homes, arguments: arguments)
             if name == products_function()  // two numbers with each instruction (`products_summed`)
                 ops.add(call("primer_products_summed"))
+            else if name == tables_function()  // and here (`tables_multiplied`)
+                ops.add(call("primer_tables_multiplied"))
             else
                 ops.add(call(name))
             end
@@ -2749,6 +2764,9 @@ public function macos_program_with(unit: ir.Unit, prebuilt: Prebuilt, linked: Bo
         if routine.name == products_function()
             products_summed(change ops)
         end
+        if routine.name == tables_function()
+            tables_multiplied(change ops)
+        end
         function_ops(change ops, routine: routine, owner: label_owner(routine.name), endless: unit.endless, macos: true, linked: linked)
     end
     prebuilt_ops(change ops, prebuilt: prebuilt)
@@ -2884,6 +2902,211 @@ function products_summed(change ops: List<Op>)
     float_checked(change ops, register: 0, target: written)
     ops.add(bits_of_float(0, from: 0))
     ops.add(returned())
+end
+
+// ----- the product of two tables, two numbers with each instruction -----
+//
+// `primer.math`'s `add_matrix_product`, which a call of it comes to in its place, as arm64.primer has it
+// (`tables_multiplied`): the rows of the second table are taken 32 at a time, the numbers of the first that are
+// not 0 are written down, each with where the row is that it multiplies, and then the result is worked out some
+// columns at a time, each number of it in the function's own order.
+//
+// It is given what the function is: in rdi where the list that it adds to is, in rsi and rdx the two tables, in
+// rcx where the first begins, in r8 and r9 how far it is from one of its numbers to the next and from one row
+// to the next, and above the return address how many rows and columns. If something is not within its list, or
+// became too large for a Float, it goes on to the function written in Primer with all of that as it was.
+//
+// The frame, from rsp: what it was given in registers (0 to 48); where the result begins (48); where the first
+// table's numbers for these rows of the second begin (56); from one row's to the next's (72); how many rows of
+// the second are left (88); what is written down (96 to 608); then the caller's rbx and r12 to r15, the return
+// address, and the rows (656) and the columns (664).
+function tables_function() returns Text
+    return "f_primer_math_add_matrix_product"
+end
+
+function tables_multiplied(change ops: List<Op>)
+    const given = "primer_tables_as_given"
+    ops.add(Op.label(name: "primer_tables_multiplied"))
+    for register in [3, 12, 13, 14, 15]
+        ops.add(pushed(register))
+    end
+    ops.add(operation_number("sub", into: 4, number: 608))
+    for position, register in [7, 6, 2, 1, 8, 9]
+        ops.add(store(64, from: register, place: at_place(4, displacement: position * 8)))
+    end
+    ops.add(load(64, into: 10, place: at_place(4, displacement: 656)))  // the rows
+    ops.add(load(64, into: 11, place: at_place(4, displacement: 664)))  // the columns
+    ops.add(moved(0, from: 1))
+    for register in [8, 9, 10, 11]                                      // each from 0 to 2^30, so that no place worked out from them is too large
+        ops.add(operation("or", into: 0, from: register))
+    end
+    ops.add(shifted("shr", register: 0, by: 30))
+    ops.add(jump_if("ne", target: given))
+    for register in [10, 11]
+        ops.add(operation("test", into: register, from: register))
+        ops.add(jump_if("e", target: given))
+    end
+    ops.add(moved(3, from: 2))
+    ops.add(load(64, into: 0, place: at_place(3, displacement: 0)))
+    ops.add(sign_extended())
+    ops.add(one_register("idiv", register: 11))
+    ops.add(moved(12, from: 0))                                        // r12: how many rows the second table has
+    ops.add(operation("test", into: 0, from: 0))
+    ops.add(jump_if("e", target: given))
+    ops.add(shifted("shr", register: 0, by: 30))
+    ops.add(jump_if("ne", target: given))
+    ops.add(load(64, into: 2, place: at_place(7, displacement: 0)))    // the list that is added to
+    ops.add(load(64, into: 13, place: at_place(2, displacement: 0)))
+    ops.add(moved(0, from: 10))
+    ops.add(multiplied(0, from: 11))
+    ops.add(operation("cmp", into: 0, from: 13))
+    ops.add(jump_if("g", target: given))
+    ops.add(moved(0, from: 10))
+    ops.add(operation_number("sub", into: 0, number: 1))
+    ops.add(multiplied(0, from: 9))
+    ops.add(moved(14, from: 12))
+    ops.add(operation_number("sub", into: 14, number: 1))
+    ops.add(multiplied(14, from: 8))
+    ops.add(operation("add", into: 0, from: 14))
+    ops.add(operation("add", into: 0, from: 1))                        // the last place of the first table
+    ops.add(load(64, into: 13, place: at_place(6, displacement: 0)))
+    ops.add(operation("cmp", into: 0, from: 13))
+    ops.add(jump_if("ge", target: given))
+    ops.add(load(64, into: 7, place: at_place(2, displacement: 16)))
+    ops.add(store(64, from: 7, place: at_place(4, displacement: 48)))
+    ops.add(load(64, into: 6, place: at_place(6, displacement: 16)))   // rsi: where a row's numbers of the first table begin
+    ops.add(address_of(6, place: at_index(6, index: 1, scale: 8, displacement: 0)))
+    ops.add(load(64, into: 2, place: at_place(3, displacement: 16)))   // rdx: the rows of the second table
+    ops.add(shifted("shl", register: 9, by: 3))
+    ops.add(store(64, from: 9, place: at_place(4, displacement: 72)))
+    ops.add(moved(13, from: 8))                                        // r13: from one number of the first to the next
+    ops.add(shifted("shl", register: 13, by: 3))
+    ops.add(moved(9, from: 11))                                        // r9: from one row of the second to the next
+    ops.add(shifted("shl", register: 9, by: 3))
+    ops.add(store(64, from: 12, place: at_place(4, displacement: 88)))
+    ops.add(pair_operation("xorpd", into: 10, from: 10))               // xmm10: 0 as long as every result is a number
+    ops.add(Op.label(name: "primer_tables_block"))
+    ops.add(store(64, from: 6, place: at_place(4, displacement: 56)))
+    ops.add(load(64, into: 7, place: at_place(4, displacement: 48)))   // rdi: the row that is added to
+    ops.add(load(64, into: 1, place: at_place(4, displacement: 656)))  // rcx: how many rows are left to add to
+    ops.add(load(64, into: 0, place: at_place(4, displacement: 88)))
+    ops.add(number_into(8, number: 32))                                // r8: how many rows of the second these are
+    ops.add(operation("cmp", into: 0, from: 8))
+    ops.add(moved_if("l", into: 8, from: 0))
+    ops.add(Op.label(name: "primer_tables_row"))
+    ops.add(moved(10, from: 6))
+    ops.add(moved(11, from: 2))
+    ops.add(moved(3, from: 8))
+    ops.add(address_of(12, place: at_place(4, displacement: 96)))      // r12: the end of what is written down
+    ops.add(Op.label(name: "primer_tables_next"))
+    ops.add(load(64, into: 0, place: at_place(10, displacement: 0)))
+    ops.add(operation("add", into: 10, from: 13))
+    ops.add(store(64, from: 0, place: at_place(12, displacement: 0)))
+    ops.add(store(64, from: 11, place: at_place(12, displacement: 8)))
+    ops.add(operation("add", into: 11, from: 9))
+    ops.add(address_of(15, place: at_place(12, displacement: 16)))
+    ops.add(operation("add", into: 0, from: 0))                        // without its sign: 0 for a 0
+    ops.add(moved_if("ne", into: 12, from: 15))                        // a 0 is written over by the next
+    ops.add(operation_number("sub", into: 3, number: 1))
+    ops.add(jump_if("ne", target: "primer_tables_next"))
+    ops.add(address_of(0, place: at_place(4, displacement: 96)))
+    ops.add(operation("cmp", into: 12, from: 0))
+    ops.add(jump_if("e", target: "primer_tables_row_done"))
+    ops.add(number_into(14, number: 0))                                // r14: how far into the row
+    for wide in [16, 8, 4, 2, 1]
+        ops.add(Op.label(name: "primer_tables_wide_{wide}"))
+        ops.add(moved(0, from: 9))
+        ops.add(operation("sub", into: 0, from: 14))
+        ops.add(operation_number("cmp", into: 0, number: wide * 8))
+        ops.add(jump_if("l", target: "primer_tables_past_{wide}"))
+        columns_added(change ops, wide: wide)
+        if wide == 16
+            ops.add(jump("primer_tables_wide_16"))
+        end
+        ops.add(Op.label(name: "primer_tables_past_{wide}"))
+    end
+    ops.add(operation("sub", into: 7, from: 14))
+    ops.add(Op.label(name: "primer_tables_row_done"))
+    ops.add(operation("add", into: 7, from: 9))
+    ops.add(load(64, into: 0, place: at_place(4, displacement: 72)))
+    ops.add(operation("add", into: 6, from: 0))
+    ops.add(operation_number("sub", into: 1, number: 1))
+    ops.add(jump_if("ne", target: "primer_tables_row"))
+    ops.add(load(64, into: 6, place: at_place(4, displacement: 56)))
+    ops.add(moved(0, from: 8))
+    ops.add(multiplied(0, from: 13))
+    ops.add(operation("add", into: 6, from: 0))
+    ops.add(moved(0, from: 8))
+    ops.add(multiplied(0, from: 9))
+    ops.add(operation("add", into: 2, from: 0))
+    ops.add(load(64, into: 0, place: at_place(4, displacement: 88)))
+    ops.add(operation("sub", into: 0, from: 8))
+    ops.add(store(64, from: 0, place: at_place(4, displacement: 88)))
+    ops.add(jump_if("ne", target: "primer_tables_block"))
+    ops.add(bits_of_float(0, from: 10))
+    ops.add(pair_operation("unpckhpd", into: 10, from: 10))
+    ops.add(bits_of_float(10, from: 10))
+    ops.add(operation("or", into: 0, from: 10))
+    ops.add(jump_if("ne", target: given))  // too large somewhere
+    frame_left(change ops)
+    ops.add(returned())
+    ops.add(Op.label(name: "primer_tables_as_given"))
+    for position, register in [7, 6, 2, 1, 8, 9]
+        ops.add(load(64, into: register, place: at_place(4, displacement: position * 8)))
+    end
+    frame_left(change ops)
+    ops.add(jump(tables_function()))
+end
+
+function frame_left(change ops: List<Op>)
+    ops.add(operation_number("add", into: 4, number: 608))
+    for register in [15, 14, 13, 12, 3]
+        ops.add(popped(register))
+    end
+end
+
+// All that is written down, added to `wide` columns of the row, in xmm0 and on, two in each, or one.
+function columns_added(change ops: List<Op>, wide: Integer)
+    const pairs = wide.divided_by(2)
+    for pair_number in range(0, below: pairs)
+        ops.add(pair_load(pair_number, base: 7, displacement: pair_number * 16))
+    end
+    if wide == 1
+        ops.add(float_load(0, place: at_place(7, displacement: 0)))
+    end
+    ops.add(address_of(15, place: at_place(4, displacement: 96)))
+    ops.add(Op.label(name: "primer_tables_each_{wide}"))
+    ops.add(float_load(9, place: at_place(15, displacement: 0)))
+    ops.add(load(64, into: 0, place: at_place(15, displacement: 8)))
+    ops.add(operation("add", into: 0, from: 14))
+    if wide > 1
+        ops.add(pair_operation("unpcklpd", into: 9, from: 9))
+    end
+    for pair_number in range(0, below: pairs)
+        ops.add(pair_load(8, base: 0, displacement: pair_number * 16))
+        ops.add(pair_operation("mulpd", into: 8, from: 9))
+        ops.add(pair_operation("addpd", into: pair_number, from: 8))
+    end
+    if wide == 1
+        ops.add(float_load(8, place: at_place(0, displacement: 0)))
+        ops.add(float_operation("mulsd", into: 8, from: 9))
+        ops.add(float_operation("addsd", into: 0, from: 8))
+    end
+    ops.add(operation_number("add", into: 15, number: 16))
+    ops.add(operation("cmp", into: 15, from: 12))
+    ops.add(jump_if("ne", target: "primer_tables_each_{wide}"))
+    for pair_number in range(0, below: pairs)  // a number less itself is 0, and nothing else is
+        ops.add(pair_store(pair_number, base: 7, displacement: pair_number * 16))
+        ops.add(pair_operation("subpd", into: pair_number, from: pair_number))
+        ops.add(pair_operation("orpd", into: 10, from: pair_number))
+    end
+    if wide == 1
+        ops.add(float_store(0, place: at_place(7, displacement: 0)))
+        ops.add(float_operation("subsd", into: 0, from: 0))  // the other half of xmm0 has been 0 since the read
+        ops.add(pair_operation("orpd", into: 10, from: 0))
+    end
+    ops.add(operation_number("add", into: 7, number: wide * 8))
+    ops.add(operation_number("add", into: 14, number: wide * 8))
 end
 
 // `primer_thread`: a thread of libSystem's (`pthread_create`), detached, with a stack of 8 MB that it gives
@@ -3273,6 +3496,9 @@ public function linux_program_with(unit: ir.Unit, prebuilt: Prebuilt, linked: Bo
     for position, routine in unit.functions
         if routine.name == products_function()
             products_summed(change ops)
+        end
+        if routine.name == tables_function()
+            tables_multiplied(change ops)
         end
         function_ops(change ops, routine: routine, owner: label_owner(routine.name), endless: unit.endless, macos: false, linked: linked)
     end

@@ -1210,7 +1210,7 @@ function step(change state: Lowering, move made: ir.Step)
     if state.module_name != "primer.kernel"  // what the kernel's own code needs of it
         match made
             case call(into, name, arguments)
-                const memory_users = ["text_of", "text_joined", "number_text", "text_copy", "list_new", "list_add", "blist_new", "blist_add", "blist_copy", "allocate", "text_free", "list_free", "block_free", "free"]
+                const memory_users = ["text_of", "text_joined", "number_text", "text_copy", "list_new", "list_add", "blist_new", "blist_add", "blist_copy", "word_list_copy", "allocate", "text_free", "list_free", "block_free", "free"]
                 for one in memory_users
                     if name == kernel_function(one) and state.memory_line == 0
                         state.memory_line = state.line
@@ -2367,6 +2367,9 @@ function copier(change state: Lowering, t: types.Type, number: Integer) returns 
         case list(item)
             if is_byte_item(item)
                 const list = called(change state, name: kernel_function("blist_copy"), arguments: [value])
+                step(change state, made: ir.Step.copy(into: made, from: list))
+            else if not needs_freeing(state, t: item)
+                const list = called(change state, name: kernel_function("word_list_copy"), arguments: [value])
                 step(change state, made: ir.Step.copy(into: made, from: list))
             else
                 const count = word_at(change state, base: value, offset: 0, line: 0)
@@ -10211,6 +10214,8 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
             const length = borrow(change state, e: arguments[1].value)
             if packed
                 return new_value(called(change state, name: kernel_function("blist_slice"), arguments: [list, start, length, whole(change state, number: e.line)]))
+            else if not needs_freeing(state, t: item)
+                return new_value(called(change state, name: kernel_function("word_list_slice"), arguments: [list, start, length, whole(change state, number: e.line)]))
             end
             const copying = code_of(change state, name: copier_name(change state, t: item))
             return new_value(called(change state, name: kernel_function("list_slice"), arguments: [list, start, length, whole(change state, number: e.line), copying]))
@@ -10256,6 +10261,8 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
             const other = borrow(change state, e: arguments[0].value)
             if packed
                 step(change state, made: ir.Step.call(into: -1, name: kernel_function("blist_add_all"), arguments: [list, other]))
+            else if not needs_freeing(state, t: item)
+                step(change state, made: ir.Step.call(into: -1, name: kernel_function("word_list_add_all"), arguments: [list, other]))
             else
                 const copying = code_of(change state, name: copier_name(change state, t: item))
                 step(change state, made: ir.Step.call(into: -1, name: kernel_function("list_add_all"), arguments: [list, other, copying]))
