@@ -2637,11 +2637,14 @@ public function grow(address: Integer, size: Integer) returns Integer
     if want <= power
         return 1
     end
+    if memory.read_integer(memory.offset_words(own_heads(), count: want), at: 0) != 0  // a free block of that size is waiting: were it left, a loop that makes a list and drops it would take new memory each time
+        return 0
+    end
     const old_size = 1.shifted_left(power)
     const new_size = 1.shifted_left(want)
     lock(1032)
     var grew = 0
-    if block + old_size == state_word(8) and block + new_size <= state_word(16)
+    if state_word(24 + 8 * want) == 0 and block + old_size == state_word(8) and block + new_size <= state_word(16)
         set_state_word(8, value: block + new_size)
         memory.write_integer(memory.as_address(block), at: 0, value: want)
         grew = 1
