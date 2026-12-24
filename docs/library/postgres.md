@@ -46,6 +46,8 @@ record PgError
 end
 ```
 
+What the functions of this module fail with, and what the server says of a statement it refuses.
+
 ### secret record `Config`
 
 ```
@@ -72,6 +74,8 @@ record Notification
 end
 ```
 
+What another session sent with NOTIFY, to a channel that this one listens on.
+
 ### record `QueryResult`
 
 ```
@@ -82,6 +86,9 @@ record QueryResult
     affected_rows: Integer
 end
 ```
+
+What a statement gave: the names of the columns, the rows, with `nothing` for a NULL, and what the server says it did,
+such as "INSERT 0 1".
 
 #### `column_index`
 
@@ -163,17 +170,23 @@ Runs a simple SQL query, and gives the result of each of its statements, in orde
 function begin(change self: Session, connection: network.Connection) fails PgError
 ```
 
+Begins a transaction: what follows is kept by `commit`, or undone by `rollback`.
+
 #### `commit`
 
 ```
 function commit(change self: Session, connection: network.Connection) fails PgError
 ```
 
+Ends the transaction and keeps what it did.
+
 #### `rollback`
 
 ```
 function rollback(change self: Session, connection: network.Connection) fails PgError
 ```
+
+Ends the transaction and undoes what it did.
 
 #### `listen`
 
@@ -271,11 +284,15 @@ Examples:
 function param_text(value: Text) returns Text?
 ```
 
+A text as a parameter of `query` or `execute`, where `$1` stands in the statement.
+
 ### `param_integer`
 
 ```
 function param_integer(value: Integer) returns Text?
 ```
+
+A whole number as a parameter.
 
 ### `param_float`
 
@@ -283,11 +300,15 @@ function param_integer(value: Integer) returns Text?
 function param_float(value: Float) returns Text?
 ```
 
+A Float as a parameter.
+
 ### `param_decimal`
 
 ```
 function param_decimal(value: Decimal) returns Text?
 ```
+
+A Decimal as a parameter, with every digit it has.
 
 Examples:
 
@@ -301,11 +322,15 @@ param_decimal(12.50) == "12.50"
 function param_boolean(value: Boolean) returns Text?
 ```
 
+`true` or `false` as a parameter.
+
 ### `param_null`
 
 ```
 function param_null() returns Text?
 ```
+
+NULL as a parameter.
 
 ### `start`
 

@@ -22,22 +22,27 @@ public record ByteReader implements Reader
     offset: Integer
 end
 
+// A `ByteReader` of these bytes, from the first on.
 public function byte_reader(move data: Bytes) returns ByteReader
     return ByteReader(data: move data, offset: 0)
 end
 
+// A `ByteReader` of the bytes of a text.
 public function text_reader(text: Text) returns ByteReader
     return ByteReader(data: text.to_bytes(), offset: 0)
 end
 
+// How many bytes are still to be read.
 public function remaining(self: ByteReader) returns Integer
     return self.data.length() - self.offset
 end
 
+// Whether all of them have been read.
 public function is_at_end(self: ByteReader) returns Boolean
     return self.offset >= self.data.length()
 end
 
+// The next bytes, at most `count` of them, or `nothing` once all have been read. Fails if `count` is not above 0.
 public function read(change self: ByteReader, count: Integer) returns Bytes? fails Failure
     if count <= 0
         fail Failure(message: "`read` needs a positive count, and this is {count}.")
@@ -60,30 +65,37 @@ public record ByteWriter implements Writer
     data: Bytes
 end
 
+// A `ByteWriter` that holds nothing yet.
 public function byte_writer() returns ByteWriter
     return ByteWriter(data: "".to_bytes())
 end
 
+// Adds the bytes to what is held.
 public function write(change self: ByteWriter, data: Bytes) fails Failure
     self.data.add_all(data)
 end
 
+// Adds the bytes of a text to what is held.
 public function write_text(change self: ByteWriter, text: Text)
     self.data.add_text(text)
 end
 
+// A copy of what is held.
 public function to_bytes(self: ByteWriter) returns Bytes
     return self.data.copy()
 end
 
+// What is held as a text. Fails if it is not UTF-8.
 public function to_text(self: ByteWriter) returns Text fails ConversionError
     return try self.data.to_text()
 end
 
+// How many bytes are held.
 public function length(self: ByteWriter) returns Integer
     return self.data.length()
 end
 
+// Forgets what is held.
 public function clear(change self: ByteWriter)
     self.data.clear()
 end
@@ -267,6 +279,7 @@ public record BufferedWriter
     capacity: Integer
 end
 
+// A `BufferedWriter` that keeps up to `capacity` bytes before it writes them, or 8192 if `capacity` is not above 0.
 public function buffered_writer(capacity: Integer) returns BufferedWriter
     var size = capacity
     if size <= 0
@@ -275,6 +288,7 @@ public function buffered_writer(capacity: Integer) returns BufferedWriter
     return BufferedWriter(buffer: "".to_bytes(), capacity: size)
 end
 
+// Writes bytes to a file by way of the buffer. They are all in the file only after `flush_file`.
 public function write_to_file(change self: BufferedWriter, data: Bytes, to: files.File) fails FileError
     if data.length() >= self.capacity
         if not self.buffer.is_empty()
@@ -291,10 +305,12 @@ public function write_to_file(change self: BufferedWriter, data: Bytes, to: file
     self.buffer.add_all(data)
 end
 
+// The same for a text.
 public function write_text_to_file(change self: BufferedWriter, text: Text, to: files.File) fails FileError
     try self.write_to_file(text.to_bytes(), to: to)
 end
 
+// Writes to the file what is still in the buffer.
 public function flush_file(change self: BufferedWriter, to: files.File) fails FileError
     if not self.buffer.is_empty()
         try to.write(self.buffer)
@@ -302,6 +318,7 @@ public function flush_file(change self: BufferedWriter, to: files.File) fails Fi
     end
 end
 
+// Writes bytes to a connection by way of the buffer. They are all sent only after `flush_connection`.
 public function write_to_connection(change self: BufferedWriter, data: Bytes, to: network.Connection) fails NetError
     if data.length() >= self.capacity
         if not self.buffer.is_empty()
@@ -318,6 +335,7 @@ public function write_to_connection(change self: BufferedWriter, data: Bytes, to
     self.buffer.add_all(data)
 end
 
+// Sends what is still in the buffer.
 public function flush_connection(change self: BufferedWriter, to: network.Connection) fails NetError
     if not self.buffer.is_empty()
         try to.write(self.buffer)
@@ -333,10 +351,12 @@ public record LineReader
     chunk_size: Integer
 end
 
+// A `LineReader` that has read nothing yet. It reads 8192 bytes at a time.
 public function line_reader() returns LineReader
     return LineReader(buffer: "".to_bytes(), offset: 0, eof: false, chunk_size: 8192)
 end
 
+// The same, reading `chunk_size` bytes at a time, or 8192 if that is not above 0.
 public function line_reader_chunked(chunk_size: Integer) returns LineReader
     var size = chunk_size
     if size <= 0

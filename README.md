@@ -76,7 +76,8 @@ curl -fsSL https://raw.githubusercontent.com/nuandy/primerlang/main/install.sh |
 ```
 
 It goes in `~/.primer`, with the command at `~/.primer/bin/primer`, and adds `~/.primer/bin` to your
-`PATH` in your shell's startup files (`PRIMER_NO_MODIFY_PATH=1` leaves them alone). Open a new terminal,
+`PATH` in your shell's startup files (`PRIMER_NO_MODIFY_PATH=1` leaves them alone). `PRIMER_HOME=FOLDER` puts it somewhere else, and
+`PRIMER_VERSION=0.1.3` takes a given version and not the newest: set either for the `sh`. Open a new terminal,
 or run `. ~/.primer/env`, to use it. Primer makes native executables itself and needs nothing else; a
 program that calls C needs a C compiler (`cc`, `gcc` or `clang`) too. `primer version` says which
 version is installed.
