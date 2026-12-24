@@ -3035,6 +3035,40 @@ public function list_clear(list: memory.Address, drop: function(Integer))
     memory.write_integer(list, at: 0, value: 0)
 end
 
+// `items.copy()`, `items.slice(…)` and `items.add_all(other)` for items that are a word each and own nothing,
+// such as Integers and Floats: their words as they are, in one go.
+public function word_list_copy(list: memory.Address) returns memory.Address
+    uses hardware
+    const count = memory.read_integer(list, at: 0)
+    const made = list_new(count)
+    copy_bytes(memory.read_address(list, at: 16), into: memory.read_address(made, at: 16), count: count * 8)
+    memory.write_integer(made, at: 0, value: count)
+    return made
+end
+
+public function word_list_slice(list: memory.Address, start: Integer, length: Integer, line: Integer) returns memory.Address
+    uses hardware
+    const count = memory.read_integer(list, at: 0)
+    if start < 0 or length < 0 or start > count or length > count - start
+        stop_slice(line, start: start, length: length, count: count)
+    end
+    const made = list_new(length)
+    copy_bytes(memory.offset_words(memory.read_address(list, at: 16), count: start), into: memory.read_address(made, at: 16), count: length * 8)
+    memory.write_integer(made, at: 0, value: length)
+    return made
+end
+
+public function word_list_add_all(list: memory.Address, other: memory.Address)
+    uses hardware
+    const count = memory.read_integer(list, at: 0)
+    const more = memory.read_integer(other, at: 0)
+    while memory.read_integer(list, at: 8) < count + more
+        list_grow(list)
+    end
+    copy_bytes(memory.read_address(other, at: 16), into: memory.offset_words(memory.read_address(list, at: 16), count: count), count: more * 8)
+    memory.write_integer(list, at: 0, value: count + more)
+end
+
 public function list_add_all(list: memory.Address, other: memory.Address, copied: function(Integer) returns Integer)
     uses hardware
     const count = memory.read_integer(other, at: 0)

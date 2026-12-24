@@ -81,6 +81,9 @@ public function kernel(unit: ir.Unit) returns List<Op>
         if routine.name == products_function()
             products_summed(change ops)
         end
+        if routine.name == tables_function()
+            tables_multiplied(change ops)
+        end
         function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: false)
     end
     ops.add(Op.align(to: 4096))
@@ -145,6 +148,9 @@ public function user(unit: ir.Unit) returns List<Op>
     for position, routine in unit.functions
         if routine.name == products_function()
             products_summed(change ops)
+        end
+        if routine.name == tables_function()
+            tables_multiplied(change ops)
         end
         function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: false)
     end
@@ -534,6 +540,9 @@ public function linux_program_with(unit: ir.Unit, linked: Boolean, prebuilt: Pre
         if routine.name == products_function()
             products_summed(change ops)
         end
+        if routine.name == tables_function()
+            tables_multiplied(change ops)
+        end
         function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: false)
     end
     for one in prebuilt.compiled  // the runtime's, with its texts and tables after the program's
@@ -667,6 +676,9 @@ public function macos_program_with(unit: ir.Unit, linked: Boolean, prebuilt: Pre
     for position, routine in unit.functions
         if routine.name == products_function()
             products_summed(change ops)
+        end
+        if routine.name == tables_function()
+            tables_multiplied(change ops)
         end
         function_ops(change ops, routine: routine, number: label_owner(routine.name), endless: unit.endless, macos: true)
     end
@@ -884,6 +896,183 @@ function products_summed(change ops: List<Op>)
     ops.add(branch_if(condition_of("eq"), target: written))
     ops.add(moved(0, from: 9))
     ops.add(plain(3596551104, text: "ret"))
+end
+
+// ----- the product of two tables, two numbers with each instruction -----
+//
+// `primer.math`'s `add_matrix_product`, which a call of it comes to in its place. The rows of the second table
+// are taken 32 at a time, so that they stay in the processor's nearest memory while every row of the result
+// has them added to it. For each, the numbers of the first table that are not 0 are written down first, with
+// where the row is that each multiplies; then the result is worked out some columns at a time, which stay in
+// registers while all that was written down is added to them. Each number of the result is added up in the
+// function's own order, and a product is rounded before it is added, so it is the same to the last bit.
+//
+// It is given what the function is: in x0 where the list that it adds to is (a `change` parameter), in x1 and
+// x2 the two tables, in x3 where the first begins, in x4 and x5 how far it is from one of its numbers to the
+// next and from one row to the next, and in x6 and x7 how many rows and columns. If something is not within its
+// list, it goes on to the function written in Primer. So it does if something became too large for a Float: that
+// stays infinite, or not a number, whatever is added to it, here as there, so the function stops the program as
+// Primer does. No register that a call keeps is used.
+//
+// The frame, from sp: what it was given (0 to 64); where the result begins (64); where the first table's numbers
+// for these rows of the second begin (72); how many rows these are (80); and what is written down (96 to 608).
+public function tables_function() returns Text
+    return "f_primer_math_add_matrix_product"
+end
+
+function tables_multiplied(change ops: List<Op>)
+    const less = 3405774848
+    const times = 2600500224
+    const given = "primer_tables_as_given"
+    ops.add(Op.label(name: "primer_tables_multiplied"))
+    ops.add(plain(3506438144 + 608 * 1024 + 31 * 32 + 31, text: "sub sp, sp, #608"))
+    for two in [0, 2, 4, 6]
+        ops.add(plain(2835349504 + two * 32768 + (two + 1) * 1024 + 31 * 32 + two, text: "stp x{two}, x{two + 1}, [sp, #{two * 8}]"))
+    end
+    ops.add(moved(9, from: 3))
+    for register in [4, 5, 6, 7]  // each from 0 to 2^30, so that no place worked out from them is too large
+        ops.add(plain(2852126720 + register * 65536 + 9 * 32 + 9, text: "orr x9, x9, x{register}"))
+    end
+    ops.add(shifted_by(false, arithmetic: false, into: 9, from: 9, by: 30))
+    ops.add(to_label("cbnz", register: 9, target: given))
+    ops.add(to_label("cbz", register: 6, target: given))
+    ops.add(to_label("cbz", register: 7, target: given))
+    ops.add(load(8, register: 11, base: 2, offset: 0))
+    ops.add(three(2596276224, into: 8, first: 11, second: 7, name: "udiv"))                 // x8: how many rows the second table has
+    ops.add(to_label("cbz", register: 8, target: given))
+    ops.add(shifted_by(false, arithmetic: false, into: 9, from: 8, by: 30))
+    ops.add(to_label("cbnz", register: 9, target: given))
+    ops.add(load(8, register: 10, base: 0, offset: 0))                                      // the list that is added to
+    ops.add(load(8, register: 11, base: 10, offset: 0))
+    ops.add(three(times, into: 12, first: 6, second: 7, name: "mul"))
+    ops.add(three(3942645760, into: 31, first: 12, second: 11, name: "cmp"))
+    ops.add(branch_if(condition_of("gt"), target: given))
+    ops.add(plain(3506438144 + 1 * 1024 + 6 * 32 + 12, text: "sub x12, x6, #1"))
+    ops.add(three(times, into: 12, first: 12, second: 5, name: "mul"))
+    ops.add(plain(3506438144 + 1 * 1024 + 8 * 32 + 13, text: "sub x13, x8, #1"))
+    ops.add(three(times, into: 13, first: 13, second: 4, name: "mul"))
+    ops.add(three(2332033024, into: 12, first: 12, second: 13, name: "add"))
+    ops.add(three(2332033024, into: 12, first: 12, second: 3, name: "add"))                 // the last place of the first table
+    ops.add(load(8, register: 11, base: 1, offset: 0))
+    ops.add(three(3942645760, into: 31, first: 12, second: 11, name: "cmp"))
+    ops.add(branch_if(condition_of("ge"), target: given))
+    ops.add(load(8, register: 9, base: 10, offset: 16))
+    ops.add(store(8, register: 9, base: 31, offset: 64))
+    ops.add(load(8, register: 1, base: 1, offset: 16))                                      // x1: where a row's numbers of the first table begin
+    ops.add(plain(2332036096 + 3 * 65536 + 1 * 32 + 1, text: "add x1, x1, x3, lsl #3"))
+    ops.add(load(8, register: 2, base: 2, offset: 16))                                      // x2: the rows of the second table
+    ops.add(shifted_by(true, arithmetic: false, into: 15, from: 7, by: 3))                  // x15: from one of them to the next
+    ops.add(shifted_by(true, arithmetic: false, into: 7, from: 4, by: 3))                   // x7: from one number of the first to the next
+    ops.add(shifted_by(true, arithmetic: false, into: 6, from: 5, by: 3))                   // x6: and to those of the next row
+    ops.add(moved(4, from: 8))                                                              // x4: how many rows of the second are left
+    ops.add(plain(1862329344 + 20, text: "movi v20.2d, #0"))                                // v20: 0 as long as every result is a number
+    ops.add(Op.label(name: "primer_tables_block"))
+    ops.add(load(8, register: 0, base: 31, offset: 64))                                     // x0: the row that is added to
+    ops.add(store(8, register: 1, base: 31, offset: 72))
+    ops.add(load(8, register: 3, base: 31, offset: 48))                                     // x3: how many rows are left to add to
+    ops.add(constant_op(9, number: 32))
+    ops.add(three(3942645760, into: 31, first: 4, second: 9, name: "cmp"))
+    ops.add(plain(2592124928 + 9 * 65536 + 4 * 32 + 9, text: "csel x9, x4, x9, lt"))
+    ops.add(store(8, register: 9, base: 31, offset: 80))
+    ops.add(Op.label(name: "primer_tables_row"))
+    ops.add(moved(8, from: 1))
+    ops.add(moved(9, from: 2))
+    ops.add(load(8, register: 10, base: 31, offset: 80))
+    ops.add(add_immediate(11, from: 31, number: 96))                                        // x11: the end of what is written down
+    ops.add(Op.label(name: "primer_tables_next"))
+    ops.add(load(8, register: 13, base: 8, offset: 0))
+    ops.add(three(2332033024, into: 8, first: 8, second: 7, name: "add"))
+    ops.add(plain(2835349504 + 9 * 1024 + 11 * 32 + 13, text: "stp x13, x9, [x11]"))
+    ops.add(three(2332033024, into: 9, first: 9, second: 15, name: "add"))
+    ops.add(add_immediate(14, from: 11, number: 16))
+    ops.add(plain(4064344064 + 13 * 32 + 31, text: "tst x13, #0x7fffffffffffffff"))
+    ops.add(plain(2592083968 + 11 * 65536 + 14 * 32 + 11, text: "csel x11, x14, x11, ne"))  // a 0 is written over by the next
+    ops.add(plain(3506438144 + 1 * 1024 + 10 * 32 + 10, text: "sub x10, x10, #1"))
+    ops.add(to_label("cbnz", register: 10, target: "primer_tables_next"))
+    ops.add(add_immediate(13, from: 31, number: 96))
+    ops.add(three(3942645760, into: 31, first: 11, second: 13, name: "cmp"))
+    ops.add(branch_if(condition_of("eq"), target: "primer_tables_row_done"))
+    ops.add(constant_op(14, number: 0))                                                     // x14: how far into the row
+    for wide in [16, 8, 4, 2, 1]
+        ops.add(Op.label(name: "primer_tables_wide_{wide}"))
+        ops.add(three(less, into: 5, first: 15, second: 14, name: "sub"))
+        ops.add(plain(4043309056 + wide * 8 * 1024 + 5 * 32 + 31, text: "cmp x5, #{wide * 8}"))
+        ops.add(branch_if(condition_of("lt"), target: "primer_tables_past_{wide}"))
+        columns_added(change ops, wide: wide)
+        if wide == 16
+            ops.add(to_label("b", register: 0, target: "primer_tables_wide_16"))
+        end
+        ops.add(Op.label(name: "primer_tables_past_{wide}"))
+    end
+    ops.add(three(less, into: 0, first: 0, second: 14, name: "sub"))
+    ops.add(Op.label(name: "primer_tables_row_done"))
+    ops.add(three(2332033024, into: 0, first: 0, second: 15, name: "add"))
+    ops.add(three(2332033024, into: 1, first: 1, second: 6, name: "add"))
+    ops.add(plain(3506438144 + 1 * 1024 + 3 * 32 + 3, text: "sub x3, x3, #1"))
+    ops.add(to_label("cbnz", register: 3, target: "primer_tables_row"))
+    ops.add(load(8, register: 10, base: 31, offset: 80))
+    ops.add(load(8, register: 1, base: 31, offset: 72))
+    ops.add(three(times, into: 9, first: 10, second: 7, name: "mul"))
+    ops.add(three(2332033024, into: 1, first: 1, second: 9, name: "add"))
+    ops.add(three(times, into: 9, first: 10, second: 15, name: "mul"))
+    ops.add(three(2332033024, into: 2, first: 2, second: 9, name: "add"))
+    ops.add(three(less, into: 4, first: 4, second: 10, name: "sub"))
+    ops.add(to_label("cbnz", register: 4, target: "primer_tables_block"))
+    ops.add(plain(2657484800 + 20 * 32 + 9, text: "fmov x9, d20"))
+    ops.add(plain(1310211072 + 20 * 32 + 10, text: "umov x10, v20.d[1]"))
+    ops.add(plain(2852126720 + 10 * 65536 + 9 * 32 + 9, text: "orr x9, x9, x10"))
+    ops.add(to_label("cbnz", register: 9, target: given))  // too large somewhere
+    ops.add(add_immediate(31, from: 31, number: 608))
+    ops.add(constant_op(0, number: 0))
+    ops.add(plain(3596551104, text: "ret"))
+    ops.add(Op.label(name: "primer_tables_as_given"))
+    for two in [0, 2, 4, 6]
+        ops.add(plain(2839543808 + two * 32768 + (two + 1) * 1024 + 31 * 32 + two, text: "ldp x{two}, x{two + 1}, [sp, #{two * 8}]"))
+    end
+    ops.add(add_immediate(31, from: 31, number: 608))
+    ops.add(to_label("b", register: 0, target: tables_function()))
+end
+
+// All that is written down, added to `wide` columns of the row, in v0 and on, two in each, or in d0.
+function columns_added(change ops: List<Op>, wide: Integer)
+    const pairs = wide.divided_by(2)
+    for pair_number in range(0, below: pairs)
+        ops.add(plain(1035993088 + pair_number * 1024 + pair_number, text: "ldr q{pair_number}, [x0, #{pair_number * 16}]"))
+    end
+    if wide == 1
+        ops.add(plain(4248829952, text: "ldr d0, [x0]"))
+    end
+    ops.add(add_immediate(13, from: 31, number: 96))
+    ops.add(Op.label(name: "primer_tables_each_{wide}"))
+    ops.add(plain(4248829952 + 13 * 32 + 16, text: "ldr d16, [x13]"))
+    ops.add(load(8, register: 12, base: 13, offset: 8))
+    ops.add(add_immediate(13, from: 13, number: 16))
+    ops.add(three(2332033024, into: 12, first: 12, second: 14, name: "add"))
+    for pair_number in range(0, below: pairs)
+        const taken = 21 + pair_number
+        ops.add(plain(1035993088 + pair_number * 1024 + 12 * 32 + taken, text: "ldr q{taken}, [x12, #{pair_number * 16}]"))
+        ops.add(plain(1338019840 + 16 * 65536 + taken * 32 + taken, text: "fmul v{taken}.2d, v{taken}.2d, v16.d[0]"))
+        ops.add(plain(1314968576 + taken * 65536 + pair_number * 32 + pair_number, text: "fadd v{pair_number}.2d, v{pair_number}.2d, v{taken}.2d"))
+    end
+    if wide == 1
+        ops.add(plain(4248829952 + 12 * 32 + 21, text: "ldr d21, [x12]"))
+        ops.add(plain(509609984 + 16 * 65536 + 21 * 32 + 21, text: "fmul d21, d21, d16"))
+        ops.add(plain(509618176 + 21 * 65536, text: "fadd d0, d0, d21"))
+    end
+    ops.add(three(3942645760, into: 31, first: 13, second: 11, name: "cmp"))
+    ops.add(branch_if(condition_of("ne"), target: "primer_tables_each_{wide}"))
+    for pair_number in range(0, below: pairs)  // a number less itself is 0, and nothing else is
+        ops.add(plain(1031798784 + pair_number * 1024 + pair_number, text: "str q{pair_number}, [x0, #{pair_number * 16}]"))
+        ops.add(plain(1323357184 + pair_number * 65536 + pair_number * 32 + 21, text: "fsub v21.2d, v{pair_number}.2d, v{pair_number}.2d"))
+        ops.add(plain(1319115776 + 21 * 65536 + 20 * 32 + 20, text: "orr v20.16b, v20.16b, v21.16b"))
+    end
+    if wide == 1
+        ops.add(plain(4244635648, text: "str d0, [x0]"))
+        ops.add(plain(509622272 + 21, text: "fsub d21, d0, d0"))
+        ops.add(plain(1319115776 + 21 * 65536 + 20 * 32 + 20, text: "orr v20.16b, v20.16b, v21.16b"))
+    end
+    ops.add(add_immediate(0, from: 0, number: wide * 8))
+    ops.add(add_immediate(14, from: 14, number: wide * 8))
 end
 
 // `primer_thread` of a program for macOS: a thread of libSystem's (`pthread_create`), detached, with a
@@ -3518,6 +3707,8 @@ function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, numb
                 ops.add(to_label("bl", register: 0, target: "primer_sha256_blocks"))
             else if name == products_function()  // two numbers with each instruction (`products_summed`)
                 ops.add(to_label("bl", register: 0, target: "primer_products_summed"))
+            else if name == tables_function()  // and here (`tables_multiplied`)
+                ops.add(to_label("bl", register: 0, target: "primer_tables_multiplied"))
             else
                 ops.add(to_label("bl", register: 0, target: name.copy()))
             end
