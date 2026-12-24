@@ -1,0 +1,190 @@
+=== math: the product of two tables is the same to the last bit, whichever code works it out
+--- file main.primer
+module main
+import primer.console
+import primer.math
+import primer.rng
+
+// The function as it is written in primer.math, under a name that the compiler has no instructions for.
+function plainly(change into: List<Float>, first: List<Float>, second: List<Float>, start: Integer, across: Integer, down: Integer, rows: Integer, columns: Integer)
+    if columns < 1
+        return
+    end
+    for row in range(0, below: rows)
+        for index in range(0, below: second.length().divided_by(columns))
+            const factor = first[start + row * down + index * across]
+            if factor != 0.0
+                for column in range(0, below: columns)
+                    into[row * columns + column] = into[row * columns + column] + factor * second[index * columns + column]
+                end
+            end
+        end
+    end
+end
+
+function made(change generator: rng.Rng, count: Integer, zeros: Integer) returns List<Float>
+    const ten: Float = 10.0
+    var all: List<Float> = []
+    for n in range(0, below: count)  // from very small to very large, so that the order of adding shows
+        if generator.integer(1, to: 100) <= zeros
+            const zero: Float = 0.0
+            all.add([zero, -zero][generator.integer(0, to: 1)])
+        else
+            all.add((generator.float() - 0.5) * ten.power((generator.integer(0, to: 30) - 15).to_float()))
+        end
+    end
+    return all
+end
+
+function main()
+    uses console
+    var generator = rng.from_seed(12)
+    var differ = 0
+    for time in range(1, to: 300)
+        const rows = generator.integer(0, to: 6)
+        const inner = [generator.integer(0, to: 9), 32, 33, 70][generator.integer(0, to: 3)]
+        const columns = generator.integer(0, to: 35)
+        const start = generator.integer(0, to: 2)
+        var across = 1
+        var down = inner + generator.integer(0, to: 1)
+        if generator.boolean()  // its columns as rows
+            across = rows + generator.integer(0, to: 1)
+            down = 1
+        end
+        const reach = start + (rows - 1).maximum(0) * down + (inner - 1).maximum(0) * across + 1
+        const first = made(change generator, count: reach, zeros: [0, 50, 100][generator.integer(0, to: 2)])
+        const second = made(change generator, count: inner * columns, zeros: 5)
+        var one = made(change generator, count: rows * columns + 1, zeros: 20)
+        var other = one.copy()
+        math.add_matrix_product(change one, first: first, second: second, start: start, across: across, down: down, rows: rows, columns: columns)
+        plainly(change other, first: first, second: second, start: start, across: across, down: down, rows: rows, columns: columns)
+        for index, number in one
+            if "{number}" != "{other[index]}"  // as text, which has the sign of a 0
+                differ = differ + 1
+            end
+        end
+    end
+    var small: List<Float> = [100.0, 0.0, 0.0, 0.0]
+    const table: List<Float> = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
+    math.add_matrix_product(change small, first: table, second: table, start: 0, across: 1, down: 3, rows: 2, columns: 2)
+    console.print("{differ} differ, {small}")
+end
+--- run
+--- prints
+0 differ, [122.0, 28.0, 49.0, 64.0]
+=== math: a product of two tables that is too large for a Float stops the program
+--- file main.primer
+module main
+import primer.console
+import primer.math
+
+function main()
+    uses console
+    const ten: Float = 10.0
+    var into: List<Float> = [1.0, 1.0]
+    const first = [ten.power(200.0)]
+    const second: List<Float> = [1.0, ten.power(200.0)]
+    math.add_matrix_product(change into, first: first, second: second, start: 0, across: 1, down: 1, rows: 1, columns: 2)
+    console.print("{into}")
+end
+--- run
+--- says
+The program stopped at line ${line}: The result is too large for a Float.
+  in main (line 5)
+--- status 2
+=== math: a product of two tables past the end of the first stops the program
+--- file main.primer
+module main
+import primer.console
+import primer.math
+
+function main()
+    uses console
+    var into: List<Float> = [1.0, 1.0]
+    const first: List<Float> = [1.0]
+    const second: List<Float> = [1.0, 1.0, 1.0, 1.0]
+    math.add_matrix_product(change into, first: first, second: second, start: 0, across: 1, down: 2, rows: 1, columns: 2)
+    console.print("{into}")
+end
+--- run
+--- says
+The program stopped at line ${line}: Index 1 is outside the list, which has 1 item(s).
+  in main (line 5)
+--- status 2
+=== math: a product of two tables past the end of what it adds to stops the program
+--- file main.primer
+module main
+import primer.console
+import primer.math
+
+function main()
+    uses console
+    var into: List<Float> = [1.0, 1.0]
+    const first: List<Float> = [1.0, 1.0]
+    const second: List<Float> = [1.0, 1.0]
+    math.add_matrix_product(change into, first: first, second: second, start: 0, across: 1, down: 1, rows: 2, columns: 2)
+    console.print("{into}")
+end
+--- run
+--- says
+The program stopped at line ${line}: Index 2 is outside the list, which has 2 item(s).
+  in main (line 5)
+--- status 2
+=== lists: numbers are copied, cut and added as they are
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    var wrong = 0
+    for count in range(0, to: 70)
+        var numbers: List<Integer> = []
+        var floats: List<Float> = []
+        for n in range(0, below: count)
+            numbers.add(n * n - 9)
+            floats.add(n.to_float() / 3.0)
+        end
+        var twice = numbers.copy()
+        twice.add_all(numbers)
+        twice.add_all([])
+        twice.add(5)
+        const part = floats.slice(count.divided_by(3), length: count.divided_by(2))
+        if twice.length() != count * 2 + 1 or numbers.length() != count or part.length() != count.divided_by(2) or twice[count * 2] != 5
+            wrong = wrong + 1
+        end
+        for index, number in numbers
+            if twice[index] != number or twice[count + index] != number
+                wrong = wrong + 1
+            end
+        end
+        for index, number in part
+            if number != floats[count.divided_by(3) + index]
+                wrong = wrong + 1
+            end
+        end
+    end
+    const some: List<Integer?> = [1, nothing, 3]
+    var more = some.copy()
+    more.add_all(some.slice(1, length: 2))
+    more[0] = 7  // the copy is a list of its own
+    console.print("{wrong} wrong, {more.length()}, {more[0] else 0} {more[1] else 0} {more[3] else 0} {more[4] else 0}, {some[0] else 0}")
+end
+--- run
+--- prints
+0 wrong, 5, 7 0 0 3, 1
+=== lists: a part of a list of numbers past its end stops the program
+--- file main.primer
+module main
+import primer.console
+
+function main()
+    uses console
+    const numbers = [1, 2, 3]
+    console.print("{numbers.slice(2, length: 2)}")
+end
+--- run
+--- says
+The program stopped at line ${line}: slice(2, length: 2) reaches outside a value of length 3.
+  in main (line 4)
+--- status 2
