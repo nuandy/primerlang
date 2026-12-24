@@ -124,7 +124,8 @@ each takes: see [the benchmarks](benchmarks/README.md).
   values and task order so `primer replay` reproduces a run (including rare failures) exactly, without
   touching disk or network.
 - **A standard library** written mostly in Primer: HTTP and TLS 1.3 with a post-quantum key exchange,
-  JSON, CSV, TOML, dates and times, regular expressions, cryptography, and a crash-safe key-value store.
+  JSON, CSV, TOML, dates and times, regular expressions, cryptography, a crash-safe key-value store, and
+  [Undercoat](docs/reference.md#tensors-and-neural-networks): tensors, gradients and neural networks.
 - **Tools:** a formatter, a docs generator, a language server for editors, packages, calling C,
   built-in `example` tests with a virtual clock, a memory checker (`--check-memory`), and the lines and
   calls of a program for gdb and lldb (`primer build --debug`).

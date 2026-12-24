@@ -10,10 +10,10 @@ module check_accelerated_model
 import primer.console
 import primer.environment
 import primer.rng
+import primer.undercoat
+import primer.undercoat_gpu
 import accelerated_model
-import gpu
 import language_model
-import learners
 
 record Apart
     weights: Float  // the largest difference between two weights
@@ -39,7 +39,7 @@ function run(way: Text, rate: Float, brief: Boolean, change generator: rng.Rng) 
     const alphabet = range(0, below: generator.integer(2, to: 90)).map(function(number) "{number}")
     var slow = language_model.model(alphabet, sizes: sizes, generator: change generator) else fail AcceleratorError(message: error.message.copy())
     const before = slow.copy()
-    var learner = learners.named(way) else fail AcceleratorError(message: "There is no learner {way}")
+    var learner = undercoat.learner_named(way) else fail AcceleratorError(message: "There is no learner {way}")
     var fast = try accelerated_model.model(slow, learner: learner, brief: brief, leave_out: 0.0)
     var text: List<Integer> = []
     for index in range(0, below: 500)
@@ -51,12 +51,12 @@ function run(way: Text, rate: Float, brief: Boolean, change generator: rng.Rng) 
         starts.add(generator.integer(0, to: text.length() - sizes.span - 1))
     end
     const letters = try accelerated_model.text_table(text)
-    const places = try gpu.table(starts.length(), columns: 1, kind: gpu.Kind.integer)
+    const places = try undercoat_gpu.table(starts.length(), columns: 1, kind: undercoat_gpu.Kind.integer)
     try places.put_integers(starts)
-    const off = try gpu.floats(starts.length() * sizes.span, columns: 1)
+    const off = try undercoat_gpu.floats(starts.length() * sizes.span, columns: 1)
     var sum: Float = 0.0
     for step in range(0, to: steps)
-        const pieces = gpu.Pieces(text: letters.copy(), starts: places.copy(), first: step * count, span: sizes.span)
+        const pieces = undercoat_gpu.Pieces(text: letters.copy(), starts: places.copy(), first: step * count, span: sizes.span)
         const now = starts.slice(step * count, length: count)
         if step < steps
             try fast.learn(pieces, count: count, off: off, rate: rate)
@@ -84,16 +84,16 @@ function fall(change generator: rng.Rng) returns Float fails AcceleratorError
     const sizes = language_model.Sizes(span: 24, width: 48, heads: 3, layers: 2)
     const alphabet = range(0, below: 20).map(function(number) "{number}")
     const from = language_model.model(alphabet, sizes: sizes, generator: change generator) else fail AcceleratorError(message: error.message.copy())
-    var fast = try accelerated_model.model(from, learner: learners.steps(), brief: false, leave_out: 0.3)
+    var fast = try accelerated_model.model(from, learner: undercoat.plain_steps(), brief: false, leave_out: 0.3)
     var text: List<Integer> = []
     for index in range(0, below: 200)
         text.add(generator.integer(0, to: 19))
     end
     const letters = try accelerated_model.text_table(text)
-    const places = try gpu.table(8, columns: 1, kind: gpu.Kind.integer)
+    const places = try undercoat_gpu.table(8, columns: 1, kind: undercoat_gpu.Kind.integer)
     try places.put_integers(range(0, below: 8).map(function(piece) piece * 20))
-    const off = try gpu.floats(8 * sizes.span, columns: 1)
-    const pieces = gpu.Pieces(text: letters.copy(), starts: places.copy(), first: 0, span: sizes.span)
+    const off = try undercoat_gpu.floats(8 * sizes.span, columns: 1)
+    const pieces = undercoat_gpu.Pieces(text: letters.copy(), starts: places.copy(), first: 0, span: sizes.span)
     for step in range(0, below: 20)  // so that all the weights matter
         try fast.learn(pieces, count: 8, off: off, rate: 0.3)
     end
@@ -123,7 +123,7 @@ function writes_the_same(change generator: rng.Rng) returns Boolean fails Accele
     uses accelerator
     const sizes = language_model.Sizes(span: generator.integer(1, to: 40), width: 24, heads: 2, layers: 2)
     const slow = language_model.model(language_model.alphabet_of("some letters, to write with"), sizes: sizes, generator: change generator) else fail AcceleratorError(message: error.message.copy())
-    var fast = try accelerated_model.model(slow, learner: learners.steps(), brief: false, leave_out: 0.0)
+    var fast = try accelerated_model.model(slow, learner: undercoat.plain_steps(), brief: false, leave_out: 0.0)
     const seed = generator.integer(1, to: 1000000)
     var one = rng.from_seed(seed)
     var other = rng.from_seed(seed)
@@ -134,7 +134,7 @@ end
 
 function main() fails AcceleratorError
     uses accelerator, console, environment
-    const card = try gpu.ready()
+    const card = try undercoat_gpu.ready()
     const words = environment.arguments()  // how many models, a number that they are drawn from, and `brief`
     const count = words[0].to_integer() else 0
     var generator = rng.from_seed(words[1].to_integer() else 0)

@@ -1,21 +1,32 @@
-// Tables of numbers that the GPU of a Mac works on, its tensor cores included, and answers from the Neural Engine.
+// Networks of `primer.undercoat` on the GPU of a Mac, its tensor cores included, and their answers from its
+// Neural Engine.
 //
-//     const a = try gpu.floats(128, columns: 784)
+//     const card = try undercoat_gpu.ready()                     // "Apple M5 Pro"
+//     var fast = try undercoat_gpu.network(network, learner: undercoat.adam(), brief: false)
+//     try fast.learn(images, labels: labels, order: order, start: 0, rows: 128, off: off, rate: 0.001)
+//     const learned = try fast.to_network()                      // an `undercoat.Network` again
+//
+// They take the same steps as on the processor, with numbers of 32 bits and not 64. The GPU adds those up in an
+// order of its own: what it makes is as good, but not the same to the last digit, nor on every machine. With
+// `brief`, the products of layers are those of 16-bit numbers (bfloat), and the weights keep their 32: that is
+// what the tensor cores are fastest at, and is for large networks, on an M5 or later.
+//
+// What a network is made of can be used on its own, for one of another kind: tables of numbers that the GPU
+// works on.
+//
+//     const a = try undercoat_gpu.floats(128, columns: 784)
 //     try product.multiply(a, by: b)       // is asked for here, and done while the program goes on
 //     const bytes = try product.take()     // waits for all of it
 //
-// The GPU has numbers of 32 bits, not 64, and adds them up in an order of its own: its results are as good, but
-// not the same to the last digit as those of `tensors`, nor on every machine. `Kind.brief` has 16 bits
-// (bfloat), for products of large tables: it is the format that the tensor cores are fastest at.
-//
-// `primer.accelerator` keeps the tables and passes on the work. What the GPU runs is `programs` below, in the one
-// language it takes, Metal's. Primer does not check that, so each function here looks at the sides of its tables
-// before it asks for anything. A table keeps its memory until it is given to `free`. It takes a Mac with Apple's
-// processors and macOS 26, and `ready` fails on another.
-module gpu
+// What the GPU runs is `programs` below, in the one language it takes, Metal's. Primer does not check that, so
+// each function here looks at the sides of its tables before it asks for anything. A table keeps its memory
+// until it is given to `free`. It takes a Mac with Apple's processors and macOS 26, and `ready` fails on another.
+module undercoat_gpu
 
 import primer.accelerator
+import primer.undercoat
 
+// What a table holds: numbers of 32 bits, bytes, whole numbers from 0 to 2147483647, or numbers of 16 bits.
 public variant Kind
     float
     byte
@@ -23,6 +34,7 @@ public variant Kind
     brief
 end
 
+// A table on the GPU. A copy of this record is the same table.
 public record Table
     number: Integer  // what `primer.accelerator` knows it by
     rows: Integer
@@ -291,27 +303,30 @@ public function table(rows: Integer, columns: Integer, kind: Kind) returns Table
     return Table(number: try accelerator.table(rows * columns * width), rows: rows, columns: columns, kind: kind.copy())
 end
 
+// A table of zeros of 32 bits.
 public function floats(rows: Integer, columns: Integer) returns Table fails AcceleratorError
     uses accelerator
     return try table(rows, columns: columns, kind: Kind.float)
 end
 
+// A table of bytes, with these in its rows.
 public function of_bytes(data: Bytes, columns: Integer) returns Table fails AcceleratorError
     uses accelerator
     const made = try table(data.length().divided_by(columns), columns: columns, kind: Kind.byte)
-    if data.length() != made.count()
+    if data.length() != made.held()
         fail wrong("{data.length()} bytes do not make rows of {columns}")
     end
     try accelerator.write(made.number, at: 0, data: data)
     return made
 end
 
+// Gives back the memory of a table, which cannot be used after that.
 public function free(self: Table)
     uses accelerator
     accelerator.free(self.number)
 end
 
-function count(self: Table) returns Integer
+function held(self: Table) returns Integer
     return self.rows * self.columns
 end
 
@@ -330,12 +345,13 @@ function alike(tables: List<Table>) fails AcceleratorError
         if one.kind != Kind.float
             fail wrong("The table holds another kind of numbers")
         end
-        if one.count() != tables[0].count()
+        if one.held() != tables[0].held()
             fail wrong("These tables are not of one size")
         end
     end
 end
 
+// Writes whole numbers into a table of them, from its start on.
 public function put_integers(self: Table, numbers: List<Integer>) fails AcceleratorError
     uses accelerator
     try look([self.copy()], kinds: [Kind.integer])
@@ -353,15 +369,17 @@ public function put_integers(self: Table, numbers: List<Integer>) fails Accelera
     try accelerator.write(self.number, at: 0, data: bytes)
 end
 
+// Writes bytes into a table of them, from its start on.
 public function put_bytes(self: Table, data: Bytes) fails AcceleratorError
     uses accelerator
     try look([self.copy()], kinds: [Kind.byte])
-    if data.length() > self.count()
+    if data.length() > self.held()
         fail wrong("{data.length()} bytes do not go into the table")
     end
     try accelerator.write(self.number, at: 0, data: data)
 end
 
+// Writes numbers into a table of 32 bits, from its start on.
 public function put_floats(self: Table, numbers: List<Float>) fails AcceleratorError
     uses accelerator
     try look([self.copy()], kinds: [Kind.float])
@@ -377,13 +395,14 @@ public function take(self: Table) returns Bytes fails AcceleratorError
     else if self.kind == Kind.brief
         width = 2
     end
-    return try accelerator.read(self.number, at: 0, length: self.count() * width)
+    return try accelerator.read(self.number, at: 0, length: self.held() * width)
 end
 
+// The numbers of a table of 32 bits, a row after the other.
 public function take_floats(self: Table) returns List<Float> fails AcceleratorError
     uses accelerator
     try look([self.copy()], kinds: [Kind.float])
-    return try accelerator.read_floats(self.number, at: 0, count: self.count())
+    return try accelerator.read_floats(self.number, at: 0, count: self.held())
 end
 
 // All its numbers added up.
@@ -434,7 +453,7 @@ function become(self: Table, left: Table, right: Table, turned: Integer, sides: 
     var tile = 32
     if left.kind == Kind.brief
         name = "brief"
-    else if self.count() <= 65536
+    else if self.held() <= 65536
         name = "small"
         tile = 16
     end
@@ -447,27 +466,27 @@ end
 public function narrow(self: Table, from: Table) fails AcceleratorError
     uses accelerator
     try look([self.copy(), from.copy()], kinds: [Kind.brief, Kind.float])
-    if self.count() != from.count()
+    if self.held() != from.held()
         fail wrong("These tables are not of one size")
     end
-    try each("narrow", tables: [self.copy(), from.copy()], sides: [], numbers: [], times: self.count())
+    try each("narrow", tables: [self.copy(), from.copy()], sides: [], numbers: [], times: self.held())
 end
 
 // Adds one row to each of its rows.
 public function add_row(self: Table, row: Table) fails AcceleratorError
     uses accelerator
     try look([self.copy(), row.copy()], kinds: [Kind.float, Kind.float])
-    if row.count() != self.columns
+    if row.held() != self.columns
         fail wrong("The row is not as wide as the table")
     end
-    try each("add_row", tables: [self.copy(), row.copy()], sides: [self.columns, 0, 0, 0], numbers: [], times: self.count())
+    try each("add_row", tables: [self.copy(), row.copy()], sides: [self.columns, 0, 0, 0], numbers: [], times: self.held())
 end
 
 // Becomes all rows of another added up.
 public function sum_rows(self: Table, from: Table) fails AcceleratorError
     uses accelerator
     try look([self.copy(), from.copy()], kinds: [Kind.float, Kind.float])
-    if self.count() != from.columns
+    if self.held() != from.columns
         fail wrong("The row is not as wide as the table")
     end
     try each("sum_rows", tables: [self.copy(), from.copy()], sides: [from.columns, from.rows, 0, 0], numbers: [], times: from.columns)
@@ -483,10 +502,10 @@ public function sum_many_rows(self: Table, from: Table, sums: Table) fails Accel
     end
     try look([sums.copy(), from.copy()], kinds: [Kind.float, Kind.float])
     const some = Table(number: sums.number, rows: (from.rows + at_once - 1).divided_by(at_once), columns: from.columns, kind: Kind.float)
-    if some.count() > sums.count() or sums.number == from.number or sums.number == self.number
+    if some.held() > sums.held() or sums.number == from.number or sums.number == self.number
         fail wrong("There is no room for the sums")
     end
-    try each("sum_some_rows", tables: [some.copy(), from.copy()], sides: [from.columns, from.rows, at_once, 0], numbers: [], times: some.count())
+    try each("sum_some_rows", tables: [some.copy(), from.copy()], sides: [from.columns, from.rows, at_once, 0], numbers: [], times: some.held())
     try self.sum_rows(some)
 end
 
@@ -494,24 +513,24 @@ end
 public function rectify(self: Table) fails AcceleratorError
     uses accelerator
     try alike([self.copy()])
-    try each("rectify", tables: [self.copy()], sides: [], numbers: [], times: self.count())
+    try each("rectify", tables: [self.copy()], sides: [], numbers: [], times: self.held())
 end
 
 // Slopes on the way back through `rectify`, which made `made`.
 public function rectify_back(self: Table, made: Table) fails AcceleratorError
     uses accelerator
     try alike([self.copy(), made.copy()])
-    try each("rectify_back", tables: [self.copy(), made.copy()], sides: [], numbers: [], times: self.count())
+    try each("rectify_back", tables: [self.copy(), made.copy()], sides: [], numbers: [], times: self.held())
 end
 
 // Becomes the rows of a table of bytes that `order` names from `start` on, with 255 as 1.
 public function gather(self: Table, from: Table, order: Table, start: Integer) fails AcceleratorError
     uses accelerator
     try look([self.copy(), from.copy(), order.copy()], kinds: [Kind.float, Kind.byte, Kind.integer])
-    if self.columns != from.columns or start < 0 or start + self.rows > order.count()
+    if self.columns != from.columns or start < 0 or start + self.rows > order.held()
         fail wrong("These rows cannot be gathered")
     end
-    try each("gather", tables: [self.copy(), from.copy(), order.copy()], sides: [self.columns, start, 0, 0], numbers: [], times: self.count())
+    try each("gather", tables: [self.copy(), from.copy(), order.copy()], sides: [self.columns, start, 0, 0], numbers: [], times: self.held())
 end
 
 // Scores become the slopes by them of the mean cross entropy with the right answers, and how wrong each row was
@@ -519,7 +538,7 @@ end
 public function judge(self: Table, labels: Table, order: Table, off: Table, start: Integer) fails AcceleratorError
     uses accelerator
     try look([self.copy(), labels.copy(), order.copy(), off.copy()], kinds: [Kind.float, Kind.byte, Kind.integer, Kind.float])
-    if start < 0 or start + self.rows > order.count() or start + self.rows > off.count()
+    if start < 0 or start + self.rows > order.held() or start + self.rows > off.held()
         fail wrong("There are not as many right answers")
     end
     try each("judge", tables: [self.copy(), labels.copy(), order.copy(), off.copy()], sides: [self.columns, start, self.rows, 0], numbers: [], times: self.rows)
@@ -529,10 +548,10 @@ end
 public function blend(self: Table, from: Table, keep: Float, by: Float) fails AcceleratorError
     uses accelerator
     try alike([self.copy(), from.copy()])
-    try each("blend", tables: [self.copy(), from.copy()], sides: [], numbers: [keep, by, 0.0, 0.0], times: self.count())
+    try each("blend", tables: [self.copy(), from.copy()], sides: [], numbers: [keep, by, 0.0, 0.0], times: self.held())
 end
 
-// A step against the slope, by what its squares came to: as `step_by_squares` of learners.primer.
+// A step against the slope, by what its squares came to: as a learner of `primer.undercoat` takes it.
 public function step_by_squares(self: Table, squares: Table, slope: Table, keep_squares: Float, rate: Float) fails AcceleratorError
     uses accelerator
     try alike([self.copy(), squares.copy(), slope.copy()])
@@ -542,31 +561,31 @@ public function step_by_squares(self: Table, squares: Table, slope: Table, keep_
         of_new = 1.0
         least = 0.0000000001
     end
-    try each("by_squares", tables: [self.copy(), squares.copy(), slope.copy()], sides: [], numbers: [keep_squares, of_new, rate, least], times: self.count())
+    try each("by_squares", tables: [self.copy(), squares.copy(), slope.copy()], sides: [], numbers: [keep_squares, of_new, rate, least], times: self.held())
 end
 
-// And against its pace: as `step_by_both`. The table is multiplied by `shrink` first.
+// The same against its pace, as `adam` does. The table is multiplied by `shrink` first.
 public function step_by_both(self: Table, paces: Table, squares: Table, slope: Table, keep: Float, keep_squares: Float, step: Float, larger: Float, shrink: Float) fails AcceleratorError
     uses accelerator
     try alike([self.copy(), paces.copy(), squares.copy(), slope.copy()])
-    try each("by_both", tables: [self.copy(), paces.copy(), squares.copy(), slope.copy()], sides: [], numbers: [keep, 1.0 - keep, keep_squares, 1.0 - keep_squares, step, larger, shrink, 0.0], times: self.count())
+    try each("by_both", tables: [self.copy(), paces.copy(), squares.copy(), slope.copy()], sides: [], numbers: [keep, 1.0 - keep, keep_squares, 1.0 - keep_squares, step, larger, shrink, 0.0], times: self.held())
 end
 
 // ----- what it does for a language model -----
 
 // The same numbers as rows of another width.
 public function seen_as(self: Table, columns: Integer) returns Table fails AcceleratorError
-    if columns < 1 or self.count() % columns != 0
-        fail wrong("A table of {self.count()} numbers has no rows of {columns}")
+    if columns < 1 or self.held() % columns != 0
+        fail wrong("A table of {self.held()} numbers has no rows of {columns}")
     end
-    return Table(number: self.number, rows: self.count().divided_by(columns), columns: columns, kind: self.kind.copy())
+    return Table(number: self.number, rows: self.held().divided_by(columns), columns: columns, kind: self.kind.copy())
 end
 
 // Becomes two others added up.
 public function plus(self: Table, one: Table, other: Table) fails AcceleratorError
     uses accelerator
     try alike([self.copy(), one.copy(), other.copy()])
-    try each("plus", tables: [self.copy(), one.copy(), other.copy()], sides: [], numbers: [], times: self.count())
+    try each("plus", tables: [self.copy(), one.copy(), other.copy()], sides: [], numbers: [], times: self.held())
 end
 
 // Becomes another, but for a `part` of its numbers, which are 0; the others are as much larger as makes up for
@@ -577,7 +596,7 @@ public function leave_out(self: Table, from: Table, part: Float, seed: Integer) 
     if part < 0.0 or part >= 1.0
         fail wrong("All the numbers of a table cannot be left out")
     end
-    try each("leave_out", tables: [self.copy(), from.copy()], sides: [seed, 0, 0, 0], numbers: [part, 0.0, 0.0, 0.0], times: self.count())
+    try each("leave_out", tables: [self.copy(), from.copy()], sides: [seed, 0, 0, 0], numbers: [part, 0.0, 0.0, 0.0], times: self.held())
 end
 
 // Pieces of a text, a byte for each letter, that begin where `starts` says from its place `first` on: `span`
@@ -591,7 +610,7 @@ end
 
 function look_at(pieces: Pieces, rows: Integer) fails AcceleratorError
     try look([pieces.text.copy(), pieces.starts.copy()], kinds: [Kind.byte, Kind.integer])
-    if pieces.span < 1 or rows % pieces.span != 0 or pieces.first < 0 or pieces.first + rows.divided_by(pieces.span) > pieces.starts.count()
+    if pieces.span < 1 or rows % pieces.span != 0 or pieces.first < 0 or pieces.first + rows.divided_by(pieces.span) > pieces.starts.held()
         fail wrong("There are not as many pieces")
     end
 end
@@ -610,7 +629,7 @@ public function judge_next(self: Table, pieces: Pieces, off: Table) fails Accele
     uses accelerator
     try look([self.copy(), off.copy()], kinds: [Kind.float, Kind.float])
     try look_at(pieces, rows: self.rows)
-    if off.count() < pieces.first * pieces.span + self.rows
+    if off.held() < pieces.first * pieces.span + self.rows
         fail wrong("There is no room for how wrong the rows were")
     end
     try each("judge_next", tables: [self.copy(), pieces.text.copy(), pieces.starts.copy(), off.copy()], sides: [self.columns, pieces.first, pieces.span, self.rows], numbers: [], times: self.rows)
@@ -621,7 +640,7 @@ public function even_out(self: Table, from: Table, stretch: Table, move_by: Tabl
     uses accelerator
     try alike([self.copy(), from.copy()])
     try alike([stretch.copy(), move_by.copy()])
-    if self.columns != from.columns or stretch.count() != self.columns
+    if self.columns != from.columns or stretch.held() != self.columns
         fail wrong("These rows are not of one width")
     end
     try each("even_out", tables: [self.copy(), from.copy(), stretch.copy(), move_by.copy()], sides: [self.columns, 0, 0, 0], numbers: [], times: self.rows)
@@ -632,7 +651,7 @@ public function even_back(self: Table, of_stretch: Table, from: Table, stretch: 
     uses accelerator
     try alike([self.copy(), of_stretch.copy(), from.copy()])
     try look([stretch.copy()], kinds: [Kind.float])
-    if self.columns != from.columns or stretch.count() != self.columns
+    if self.columns != from.columns or stretch.held() != self.columns
         fail wrong("These rows are not of one width")
     end
     try each("even_back", tables: [self.copy(), of_stretch.copy(), from.copy(), stretch.copy()], sides: [self.columns, 0, 0, 0], numbers: [], times: self.rows)
@@ -648,7 +667,7 @@ end
 function for_each_head(program: Text, tables: List<Table>, square: Table, rows: Table, heads: Heads) fails AcceleratorError
     uses accelerator
     try look(tables, kinds: [Kind.float, Kind.float, Kind.float])
-    if heads.span < 1 or heads.count < 1 or rows.columns % heads.count != 0 or rows.rows % heads.span != 0 or square.count() != rows.rows * heads.span * heads.count
+    if heads.span < 1 or heads.count < 1 or rows.columns % heads.count != 0 or rows.rows % heads.span != 0 or square.held() != rows.rows * heads.span * heads.count
         fail wrong("These rows cannot be shared out to {heads.count} heads")
     end
     if tables[2].number == tables[0].number or tables[2].number == tables[1].number
@@ -702,13 +721,13 @@ end
 
 // ----- what the Neural Engine does -----
 
-// What the network in a Core ML file (core_ml.primer) answers to each row of the questions, `batch` rows at a
+// What the network in a Core ML file (`to_core_ml`) answers to each row of the questions, `batch` rows at a
 // time: which of its `choices` has the highest score. The questions are what `take` gives of a table of floats.
 // As a task, it goes on while the GPU does something else.
-public function read(model: Bytes, questions: Bytes, columns: Integer, batch: Integer, choices: Integer) returns List<Integer> fails AcceleratorError
+public function answers(model: Bytes, questions: Bytes, columns: Integer, batch: Integer, choices: Integer) returns List<Integer> fails AcceleratorError
     uses accelerator
     const scores = try accelerator.answer(model, input: "questions", questions: questions, rows: batch, columns: columns, output: "scores", choices: choices)
-    var answers: List<Integer> = []
+    var found: List<Integer> = []
     for from in range(0, below: scores.length().divided_by(choices))
         var best = 0
         for choice in range(1, below: choices)
@@ -716,7 +735,317 @@ public function read(model: Bytes, questions: Bytes, columns: Integer, batch: In
                 best = choice
             end
         end
-        answers.add(best)
+        found.add(best)
     end
-    return answers
+    return found
+end
+
+// ----- weights that learn -----
+
+// The weights of a network, with what a learner remembers about them.
+public record Weights
+    learner: undercoat.Learner  // how they learn: what that remembers is in the tables below
+    tables: List<Table>
+    slopes: List<Table>
+    paces: List<Table>
+    squares: List<Table>
+end
+
+// Room for weights. The learner has to be a new one.
+public function weights(learner: undercoat.Learner) returns Weights fails AcceleratorError
+    if not learner.shapes.is_empty()
+        fail AcceleratorError(message: "This learner has been changing another network")
+    end
+    return Weights(learner: learner.copy(), tables: [], slopes: [], paces: [], squares: [])
+end
+
+// Puts a table of weights, a row after the other, with those that learn.
+public function add(change self: Weights, rows: Integer, columns: Integer, numbers: List<Float>) fails AcceleratorError
+    uses accelerator
+    const made = try floats(rows, columns: columns)
+    try made.put_floats(numbers)
+    self.tables.add(made.copy())
+    self.slopes.add(try floats(rows, columns: columns))
+    if self.learner.way == undercoat.Way.by_pace or self.learner.way == undercoat.Way.by_both
+        self.paces.add(try floats(rows, columns: columns))
+    end
+    if self.learner.way == undercoat.Way.by_squares or self.learner.way == undercoat.Way.by_both
+        self.squares.add(try floats(rows, columns: columns))
+    end
+end
+
+// Gives back all the memory that they have of the GPU.
+public function free(self: Weights)
+    uses accelerator
+    for tables in [self.tables.copy(), self.slopes.copy(), self.paces.copy(), self.squares.copy()]
+        for one in tables
+            one.free()
+        end
+    end
+end
+
+// Changes the weights by their slopes, as `Learner.improve` does.
+public function improve(change self: Weights, rate: Float) fails AcceleratorError
+    uses accelerator
+    self.learner.early = self.learner.early * self.learner.keep
+    self.learner.early_squares = self.learner.early_squares * self.learner.keep_squares
+    for index, one in self.tables
+        const slope = self.slopes[index]
+        if self.learner.way == undercoat.Way.by_pace
+            try self.paces[index].blend(slope, keep: self.learner.keep, by: 1.0)
+            try one.blend(self.paces[index], keep: 1.0, by: 0.0 - rate)
+        else if self.learner.way == undercoat.Way.by_squares
+            try one.step_by_squares(self.squares[index], slope: slope, keep_squares: self.learner.keep_squares, rate: rate)
+        else if self.learner.way == undercoat.Way.by_both
+            try one.step_by_both(self.paces[index], squares: self.squares[index], slope: slope, keep: self.learner.keep, keep_squares: self.learner.keep_squares, step: rate / (1.0 - self.learner.early), larger: 1.0 / (1.0 - self.learner.early_squares).square_root(), shrink: 1.0 - rate * self.learner.shrink)
+        else
+            try one.blend(slope, keep: 1.0, by: 0.0 - rate)
+        end
+    end
+end
+
+// ----- networks -----
+
+// A network of `primer.undercoat` that the GPU has.
+public record Network
+    sizes: List<Integer>
+    brief: Boolean
+    weights: Weights     // a table for each layer, and then its bias for each
+    briefs: List<Table>  // the weights in 16 bits
+    rooms: List<Room>
+end
+
+// The tables that a step makes on its way, for a number of rows at a time.
+public record Room
+    rows: Integer
+    made: List<Table>  // the questions, and what each layer made of them
+    back: List<Table>  // the slopes by the same
+    brief_made: List<Table>
+    brief_back: List<Table>
+end
+
+// A network as it is, taken over by the GPU. The learner has to be a new one.
+public function network(from: undercoat.Network, learner: undercoat.Learner, brief: Boolean) returns Network fails AcceleratorError
+    uses accelerator
+    var made = Network(sizes: [from.weights[0].shape[0]], brief: brief, weights: try weights(learner), briefs: [], rooms: [])
+    for one in from.weights
+        made.sizes.add(one.shape[1])
+        try made.weights.add(one.shape[0], columns: one.shape[1], numbers: one.numbers)
+        if brief
+            made.briefs.add(try table(one.shape[0], columns: one.shape[1], kind: Kind.brief))
+        end
+    end
+    for one in from.biases
+        try made.weights.add(1, columns: one.shape[0], numbers: one.numbers)
+    end
+    return made
+end
+
+// What the network has become, as one of `primer.undercoat`.
+public function to_network(self: Network) returns undercoat.Network fails AcceleratorError
+    uses accelerator
+    var tables: List<undercoat.Tensor> = []
+    var biases: List<undercoat.Tensor> = []
+    for index, one in self.weights.tables
+        const numbers = try one.take_floats()
+        if index < self.sizes.length() - 1
+            tables.add(undercoat.tensor(numbers, shape: [one.rows, one.columns]) else fail AcceleratorError(message: error.message.copy()))
+        else
+            biases.add(undercoat.tensor(numbers, shape: [one.columns]) else fail AcceleratorError(message: error.message.copy()))
+        end
+    end
+    return undercoat.Network(weights: move tables, biases: move biases)
+end
+
+// Gives back all the memory that it has of the GPU.
+public function free(self: Network)
+    uses accelerator
+    self.weights.free()
+    for one in self.briefs
+        one.free()
+    end
+    for room in self.rooms
+        for tables in [room.made.copy(), room.back.copy(), room.brief_made.copy(), room.brief_back.copy()]
+            for one in tables
+                one.free()
+            end
+        end
+    end
+end
+
+// The place of the room for this many rows, which is made the first time.
+function room_for(change self: Network, rows: Integer) returns Integer fails AcceleratorError
+    uses accelerator
+    for index, room in self.rooms
+        if room.rows == rows
+            return index
+        end
+    end
+    var room = Room(rows: rows, made: [], back: [], brief_made: [], brief_back: [])
+    for size in self.sizes
+        room.made.add(try floats(rows, columns: size))
+        room.back.add(try floats(rows, columns: size))
+        if self.brief
+            room.brief_made.add(try table(rows, columns: size, kind: Kind.brief))
+            room.brief_back.add(try table(rows, columns: size, kind: Kind.brief))
+        end
+    end
+    self.rooms.add(move room)
+    return self.rooms.length() - 1
+end
+
+// From the questions, which are in the first table of the room, to the scores in the last.
+function forward(self: Network, room: Room) fails AcceleratorError
+    uses accelerator
+    const layers = self.sizes.length() - 1
+    for index in range(0, below: layers)
+        const made = room.made[index + 1]
+        if self.brief
+            try room.brief_made[index].narrow(room.made[index])
+            try self.briefs[index].narrow(self.weights.tables[index])
+            try made.multiply(room.brief_made[index], by: self.briefs[index])
+        else
+            try made.multiply(room.made[index], by: self.weights.tables[index])
+        end
+        try made.add_row(self.weights.tables[layers + index])
+        if index + 1 < layers
+            try made.rectify()
+        end
+    end
+end
+
+// One step of learning, from the rows of `images` and the right answers that `order` names from `start` on. How
+// wrong the network was about each of them goes into the same places of `off`.
+public function learn(change self: Network, images: Table, labels: Table, order: Table, start: Integer, rows: Integer, off: Table, rate: Float) fails AcceleratorError
+    uses accelerator
+    const place = try self.room_for(rows)
+    const layers = self.sizes.length() - 1
+    const room = self.rooms[place].copy()
+    try room.made[0].gather(images, order: order, start: start)
+    try self.forward(room)
+    try room.made[layers].judge(labels, order: order, off: off, start: start)
+
+    for back in range(0, below: layers)
+        const index = layers - 1 - back
+        const last = index + 1 == layers
+        var slope = room.back[index + 1].copy()
+        if last
+            slope = room.made[layers].copy()  // where `judge` left it
+        end
+        if self.brief
+            try room.brief_back[index + 1].narrow(slope)
+            try self.weights.slopes[index].multiply_turned(room.brief_made[index], by: room.brief_back[index + 1])
+        else
+            try self.weights.slopes[index].multiply_turned(room.made[index], by: slope)
+        end
+        try self.weights.slopes[layers + index].sum_rows(slope)
+        if index > 0
+            if self.brief
+                try room.back[index].multiply_by_turned(room.brief_back[index + 1], by: self.briefs[index])
+            else
+                try room.back[index].multiply_by_turned(slope, by: self.weights.tables[index])
+            end
+            try room.back[index].rectify_back(room.made[index])
+        end
+    end
+    try self.weights.improve(rate)
+end
+
+// ----- a file for the Neural Engine -----
+//
+// Apple's Core ML is what the Neural Engine is reached by. Its files are messages in the form of Protocol Buffers:
+// fields, each with a number and what it holds. The numbers are those of Model.proto, FeatureTypes.proto and
+// NeuralNetwork.proto of Apple's coremltools.
+
+// A whole number in groups of 7 bits, the lowest first. All but the last have the highest bit set.
+function whole(number: Integer) returns Bytes
+    example whole(1) == [1]
+    example whole(300) == [172, 2]
+    var bytes: Bytes = []
+    var rest = number
+    while rest > 127
+        bytes.add((rest % 128 + 128).to_byte() else 0)
+        rest = rest.divided_by(128)
+    end
+    bytes.add(rest.to_byte() else 0)
+    return bytes
+end
+
+function number_field(field: Integer, value: Integer) returns Bytes
+    example number_field(1, value: 150) == [8, 150, 1]
+    var bytes = whole(field * 8)
+    bytes.add_all(whole(value))
+    return bytes
+end
+
+function field_of(field: Integer, value: Bytes) returns Bytes
+    example field_of(2, value: "testing".to_bytes()) == [18, 7, 116, 101, 115, 116, 105, 110, 103]
+    var bytes = whole(field * 8 + 2)
+    bytes.add_all(whole(value.length()))
+    bytes.add_all(value)
+    return bytes
+end
+
+function together(parts: List<Bytes>) returns Bytes
+    var bytes: Bytes = []
+    for part in parts
+        bytes.add_all(part)
+    end
+    return bytes
+end
+
+// What goes in or comes out: a table of 32-bit numbers with a name.
+function feature(name: Text, rows: Integer, columns: Integer) returns Bytes
+    const kind = 65568  // ArrayFeatureType.FLOAT32
+    const shape = field_of(1, value: together([whole(rows), whole(columns)]))
+    const array = field_of(5, value: together([move shape, number_field(2, value: kind)]))
+    return together([field_of(1, value: name.to_bytes()), field_of(3, value: array)])
+end
+
+function layer(name: Text, from: Text, to: Text, kind: Integer, what: Bytes) returns Bytes
+    return field_of(1, value: together([field_of(1, value: name.to_bytes()), field_of(2, value: from.to_bytes()), field_of(3, value: to.to_bytes()), field_of(kind, value: what)]))
+end
+
+// The rows of a table as columns, four bytes to a number: Core ML has the weights of an answer side by side.
+function columns_first(bytes: Bytes, rows: Integer, columns: Integer) returns Bytes
+    example columns_first([1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4], rows: 2, columns: 2) == [1, 1, 1, 1, 3, 3, 3, 3, 2, 2, 2, 2, 4, 4, 4, 4]
+    var made: Bytes = []
+    for column in range(0, below: columns)
+        for row in range(0, below: rows)
+            const at = (row * columns + column) * 4
+            made.add(bytes[at])
+            made.add(bytes[at + 1])
+            made.add(bytes[at + 2])
+            made.add(bytes[at + 3])
+        end
+    end
+    return made
+end
+
+// The network as a file that Core ML takes, for questions that come `batch` at a time. They go in as `questions`,
+// and `scores` come out.
+public function to_core_ml(self: Network, batch: Integer) returns Bytes fails AcceleratorError
+    uses accelerator
+    const inner_product = 140
+    const activation = 130
+    const layers = self.sizes.length() - 1
+    var parts: List<Bytes> = []
+    var from = "questions"
+    for index in range(0, below: layers)
+        const rows = self.sizes[index]
+        const columns = self.sizes[index + 1]
+        const products = field_of(1, value: columns_first(try self.weights.tables[index].take(), rows: rows, columns: columns))
+        const bias = field_of(1, value: try self.weights.tables[layers + index].take())
+        const what = together([number_field(1, value: rows), number_field(2, value: columns), number_field(10, value: 1), field_of(20, value: products), field_of(21, value: bias)])
+        if index + 1 == layers
+            parts.add(layer("layer {index}", from: from, to: "scores", kind: inner_product, what: what))
+        else
+            parts.add(layer("layer {index}", from: from, to: "made {index}", kind: inner_product, what: what))
+            parts.add(layer("rectify {index}", from: "made {index}", to: "rectified {index}", kind: activation, what: field_of(10, value: [])))
+            from = "rectified {index}"
+        end
+    end
+    parts.add(number_field(5, value: 1))  // the shapes are those that are said
+    const about = together([field_of(1, value: feature("questions", rows: batch, columns: self.sizes[0])), field_of(10, value: feature("scores", rows: batch, columns: self.sizes[layers]))])
+    return together([number_field(1, value: 4), field_of(2, value: about), field_of(500, value: together(parts))])
 end

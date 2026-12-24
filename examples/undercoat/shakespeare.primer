@@ -13,9 +13,8 @@ import primer.console
 import primer.environment
 import primer.random
 import primer.rng
+import primer.undercoat
 import language_model
-import layers
-import learners
 import plays
 
 function learn(count: Integer) fails language_model.Problem
@@ -38,9 +37,9 @@ function learn_from(letters: List<Integer>, change model: language_model.Model, 
     const known = letters.slice(0, length: cut)
     const unseen = letters.slice(cut, length: letters.length() - cut)
     const span = model.sizes.span
-    const tests = layers.steps(0, below: unseen.length() - span, by: span)
+    const tests = undercoat.starts(0, below: unseen.length() - span, by: span)
     console.print("A model of {model.size()} numbers learns from {known.length()} letters, and is tested on {unseen.length()} others.\n")
-    var learner = learners.adamw(0.01)
+    var learner = undercoat.adamw(0.01)
     var wrong: Float = 0.0
     var since = 0
     const started = clock.now()

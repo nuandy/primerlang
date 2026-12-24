@@ -1,11 +1,12 @@
 # Undercoat: tensors and neural networks in Primer
 
-A small version of what is at the heart of PyTorch: blocks of numbers with any number of dimensions, and
-**automatic gradients**, which say how much each number that went into a calculation changes the result. That
-is what a neural network learns by.
+Undercoat is a small version of what is at the heart of PyTorch: blocks of numbers with any number of dimensions,
+and **automatic gradients**, which say how much each number that went into a calculation changes the result. That
+is what a neural network learns by. It is part of Primer's standard library, as `primer.undercoat` and
+`primer.undercoat_gpu`, and here are programs that use it.
 
-It is all Primer: no C, no Python, no other library. `digits_fast.primer` and `shakespeare_fast.primer` also use the GPU of a Mac, whose programs
-have to be in Metal's language: see [On the GPU](#on-the-gpu-of-a-mac).
+It is all Primer: no C, no Python, no other library. `digits_fast.primer` and `shakespeare_fast.primer` also use the
+GPU of a Mac, whose programs have to be in Metal's language: see [On the GPU](#on-the-gpu-of-a-mac).
 
     primer run examples/undercoat/xor.primer          a small network learns "one or the other, but not both"
     primer build examples/undercoat/digits.primer -o /tmp/digits && /tmp/digits
@@ -26,32 +27,32 @@ Then it draws a few that it read, and a few that it read wrong. Fetching over HT
 SHA-256 and unpacking it are Primer too.
 
 ```primer
-var tape = gradients.tape()
-const x = tape.variable(tensors.single(3.0))
+var tape = undercoat.tape()
+const x = tape.variable(undercoat.single(3.0))
 const y = try tape.add(try tape.multiply(x, by: x), with: x)    // x * x + x
 const slopes = try tape.backward(y)
 console.print("{tape.result(y)} {slopes.for_value(x)}")         // 12.0 7.0
 ```
 
-| File | What is in it |
+| In the library | What is in it |
 |---|---|
-| `tensors.primer` | `Tensor`: making one, arithmetic number by number with sides repeated as NumPy does, sums, products of tables and of stacks of tables, swapping sides, taking rows and reshaping |
-| `gradients.primer` | `Tape`: the same steps, written down as they are made, and `backward`, which goes through them from the end to the start |
-| `layers.primer` | `Network`: layers of weights, a step of learning shared out among the cores, and the network's answers |
-| `learners.primer` | `Learner`: six ways to change weights by their gradients, from plain steps to Adam |
-| `language_model.primer` | `Model`: a small transformer that learns which letter comes next, writes, and is saved to a file |
-| `mnist.primer` | The handwritten digits: fetching them, and drawing them |
+| [`primer.undercoat`](../../docs/library/undercoat.md) | `Tensor`: making one, arithmetic number by number with sides repeated as NumPy does, sums, products of tables and of stacks of tables, swapping sides, taking rows and reshaping |
+| | `Tape`: the same steps, written down as they are made, and `backward`, which goes through them from the end to the start |
+| | `Learner`: six ways to change weights by their gradients, from plain steps to Adam |
+| | `Network`: layers of weights, a step of learning shared out among the cores, and the network's answers |
+| [`primer.undercoat_gpu`](../../docs/library/undercoat_gpu.md) | `Network`: the same on the GPU, and as a file for the Neural Engine |
+| | `Table` and `Weights`: numbers on the GPU, what is done with them there, and how a learner changes them |
+
+| File here | What is in it |
+|---|---|
 | `xor.primer`, `digits.primer`, `shakespeare.primer` | The examples |
-| `gpu.primer` | Tables on the GPU, and what is done with them there |
-| `gpu_weights.primer` | Weights there, and how a learner changes them |
-| `accelerated_model.primer`, `shakespeare_fast.primer` | The language model on the GPU, and the example |
-| `plays.primer` | Shakespeare's plays: fetching them, and keeping the model |
-| `accelerated.primer`, `core_ml.primer`, `digits_fast.primer` | A `Network` on the GPU, the same as a file for the Neural Engine, and the example |
+| `digits_fast.primer`, `shakespeare_fast.primer` | The same on the GPU |
+| `language_model.primer`, `accelerated_model.primer` | `Model`: a small transformer that learns which letter comes next, writes, and is saved to a file; and the same on the GPU |
+| `mnist.primer`, `plays.primer` | The handwritten digits and Shakespeare's plays: fetching them, drawing the digits, and keeping the model |
 | `check_graph.primer`, `check/against_torch.py` | Random calculations, worked out here and by PyTorch, and every gradient compared |
 | `check_layers.primer`, `check/layers_against_torch.py` | Random networks that learn, each in one of the six ways, here and in PyTorch, and every weight compared |
 | `check_language_model.primer`, `check/language_model_against_torch.py` | The same for random language models |
-| `check_accelerated.primer` | Random networks that learn on the GPU and with `layers.primer`, and how far apart they end up |
-| `check_accelerated_model.primer` | The same for language models |
+| `check_accelerated.primer`, `check_accelerated_model.primer` | Random networks and language models that learn on the GPU and on the processor, and how far apart they end up |
 
 ## A language model
 
@@ -105,15 +106,15 @@ On the GPU this takes 0.008 too: see [the same on the GPU](#the-language-model-o
 A learner is made on its own, and given to the network for each step:
 
 ```primer
-var learner = learners.adam()
+var learner = undercoat.adam()
 const wrong = try network.learn(images, labels: labels, learner: change learner, rate: 0.001)
 ```
 
-`/tmp/digits 5 adam` learns the digits with another one than momentum. After five times through them:
+`/tmp/digits 5 adam` learns the digits with another one than momentum, and `/tmp/digits 5 steps` with plain steps. After five times through them:
 
 | Learner | What it does | Reads right |
 |---|---|---|
-| `steps()` | goes against the gradient | 97.64% |
+| `plain_steps()` | goes against the gradient | 97.64% |
 | `momentum(0.9)` | and keeps most of the pace it had | 97.90% |
 | `adagrad()` | smaller steps for a number, the more its gradients have come to | 96.56% |
 | `rmsprop()` | the same, but forgets what is long ago | 97.20% |
@@ -136,8 +137,7 @@ What Primer brings to it:
 
 ## Checking it
 
-    cd examples/undercoat
-    primer test layers.primer && primer test learners.primer
+    primer test library/undercoat.primer && cd examples/undercoat
     primer build check_graph.primer -o /tmp/check_graph
     python check/against_torch.py /tmp/check_graph 20000      # a Python that has torch
     primer build check_layers.primer -o /tmp/check_layers
@@ -166,7 +166,7 @@ What makes up for some of that:
 
 It takes a Mac with Apple's processors and macOS 26 or later. There is no C: Primer's own
 [`primer.accelerator`](../../docs/accelerator.md) talks to the GPU and the Neural Engine. What the GPU itself runs,
-about 230 lines at the start of `gpu.primer`, is in Metal's language, the only one it takes.
+about 230 lines at the start of `library/undercoat_gpu.primer`, is in Metal's language, the only one it takes.
 
 - **The GPU learns.** Its programs multiply with Apple's `matmul2d`, which the tensor cores in the GPU of an M5 work
   out. A program in Primer asks for the next steps while the GPU does the last ones.
@@ -187,7 +187,7 @@ which are of 16 bits (bfloat): that is what tensor cores are fastest at. PyTorch
 of the digits.
 
 The GPU rounds in its own way, so the promise of the same result on every machine does not hold here.
-`check_accelerated.primer` has it learn beside `layers.primer`: over 200 random networks with each of RMSProp and
+`check_accelerated.primer` has it learn beside the processor: over 200 random networks with each of RMSProp and
 Adam, half ended up less than 0.000001 apart, as PyTorch's do between 32 and 64 bits.
 
 ### The language model on the GPU
@@ -237,6 +237,6 @@ taking plain steps, half ended up less than 0.0000003 apart, and all less than 0
 
 ## What it does not do
 
-There is one loss function, for choosing among answers. Only the networks of `layers.primer` and the language model
+There is one loss function, for choosing among answers. Only a `Network` and the language model
 learn on the GPU, not any calculation on a `Tape`, and only on a Mac. The language model is saved without what its
 learner remembers, so learning cannot be taken up again where it stopped.

@@ -39,6 +39,7 @@ with Primer. New to Primer? Start with the [tutorial](tutorial.md).
 - [A store that survives a crash](#a-store-that-survives-a-crash)
 - [Dates and times](#dates-and-times)
 - [Powers, logarithms and angles](#powers-logarithms-and-angles)
+- [Tensors and neural networks](#tensors-and-neural-networks)
 - [Patterns](#patterns)
 - [JSON](#json)
 - [CSV](#csv)
@@ -1708,10 +1709,12 @@ arguments or eight Floats.
 | `primer.store` | `open(path)`, `get`, `get_verified`, `get_bytes_verified`, `verify`, `put`, `remove`, `apply`, `keys`, `compact`, and multi-task `SharedStore` (`shared()`, `serve(move db, handle:)`, `stop`) on `primer.store`: keys and values in a crash-safe file. See [A store that survives a crash](#a-store-that-survives-a-crash) |
 | `primer.secrets` | `from_variable(name)`, `from_file(path)`, `from_first_line(path)`, `from_env_file(path, name:)`, and `reveal()` on a `secrets.Secret`: a key, a token or a password read from outside the program straight into a secret record. See [Secrets from outside the program](#secrets-from-outside-the-program) |
 | `primer.math` | `sum_of_products`, `add_matrix_product`, `pi()`, `tau()`, `e()`, `angle(y, x:)` (atan2), `distance(x, y:)` (hypot), `clamp`, `clamp_integer`, `lerp`, `to_radians`, `to_degrees`, `sign`, `sign_integer`, `sinh`, `cosh`, `tanh`, `is_nan`, `is_infinite`, `is_finite`. See [Powers, logarithms and angles](#powers-logarithms-and-angles) |
+| `primer.undercoat` | `tensor(numbers, shape:)`, `zeros`, `filled`, `random` and arithmetic on an `undercoat.Tensor`; `tape()`, whose steps have gradients (`backward`); `network(sizes, generator:)` with `learn` and `scores`; and the learners `plain_steps`, `momentum`, `adagrad`, `rmsprop`, `adam` and `adamw`: tensors and neural networks. See [Tensors and neural networks](#tensors-and-neural-networks) |
+| `primer.undercoat_gpu` | `ready()`, `network(from, learner:, brief:)` with `learn`, `to_network`, `to_core_ml` and `free`, and tables of numbers with what the GPU does to them: networks of `primer.undercoat` on the GPU and the Neural Engine of a Mac |
 | `primer.time` | `from_seconds(seconds)`, `parse(text)`, and `to_text`, `format(pattern)`, `weekday`, `plus_seconds`, `at_offset` and the like on a `time.Moment`. See [Dates and times](#dates-and-times) |
 
 The first eight are built into Primer, because they ask the operating system for something.
-`primer.collections`, `primer.encoding`, `primer.crypto`, `primer.aead`, `primer.argon2`, `primer.curve25519`, `primer.mldsa`, `primer.mlkem`, `primer.x509`, `primer.der`, `primer.rsa`, `primer.ecdsa`, `primer.modular`, `primer.http`, `primer.https`, `primer.tls`, `primer.url`, `primer.gzip`, `primer.tar`, `primer.math`, `primer.io`, `primer.rng`, `primer.csv`, `primer.json`, `primer.toml`, `primer.semver`, `primer.options`, `primer.paths`, `primer.pattern`, `primer.secrets`, `primer.store` and `primer.time` are written in Primer: `import primer.encoding` reads
+`primer.collections`, `primer.encoding`, `primer.crypto`, `primer.aead`, `primer.argon2`, `primer.curve25519`, `primer.mldsa`, `primer.mlkem`, `primer.x509`, `primer.der`, `primer.rsa`, `primer.ecdsa`, `primer.modular`, `primer.http`, `primer.https`, `primer.tls`, `primer.url`, `primer.gzip`, `primer.tar`, `primer.math`, `primer.io`, `primer.rng`, `primer.csv`, `primer.json`, `primer.toml`, `primer.semver`, `primer.options`, `primer.paths`, `primer.pattern`, `primer.secrets`, `primer.store`, `primer.time`, `primer.undercoat` and `primer.undercoat_gpu` are written in Primer: `import primer.encoding` reads
 `library/encoding.primer`, which is checked and compiled with the program's own modules. The rest of the standard library will
 be written the same way, on top of a small built-in core. A program may have a module of its own
 with the name of a library module (`encoding.primer`), but one file cannot import both.
@@ -2087,6 +2090,51 @@ const far = math.distance(dx, y: dy)              // √(dx² + dy²) (hypot)
   machine, and give the nearest Float, but in very rare cases of a result almost exactly halfway between
   two. `square_root`, `floor`, `ceiling`, `absolute` and `round` are exact or correctly rounded everywhere. A test compares such results with
   `round(places)`, or within a margin.
+
+### Tensors and neural networks
+
+`primer.undercoat` has tensors, which are blocks of Floats with any number of dimensions; gradients, which say
+how much each number that went into a calculation changes what came out; and networks that learn by them:
+
+```
+import primer.rng
+import primer.undercoat
+
+// Learns "one or the other, but not both".
+function main() fails undercoat.ShapeError
+    uses console
+    const questions = try undercoat.tensor([0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0], shape: [4, 2])
+    const answers = [0, 1, 1, 0]
+    var generator = rng.from_seed(1)
+    var network = undercoat.network([2, 16, 2], generator: change generator)
+    var learner = undercoat.adam()
+    for step in range(0, below: 200)
+        const wrong = try network.learn(questions.copy(), labels: answers, learner: change learner, rate: 0.02)
+    end
+    console.print("{undercoat.answers(try network.scores(questions))}")  // [0, 1, 1, 0]
+end
+```
+
+A calculation of any other kind is written on a tape, which remembers its steps:
+
+```
+var tape = undercoat.tape()
+const x = tape.variable(undercoat.single(3.0))
+const y = try tape.add(try tape.multiply(x, by: x), with: x)  // x * x + x
+const slopes = try tape.backward(y)
+console.print("{tape.result(y)} {slopes.for_value(x)}")       // 12.0 7.0
+```
+
+| Detail | |
+|---|---|
+| Shapes | Those that do not go together are a `ShapeError`, which the caller has to deal with. A side of 1, or one that is missing in front, is repeated, as NumPy and PyTorch do it. |
+| On every machine | The same program gives the same numbers, to the last bit, on any number of cores. |
+| Learners | A learner remembers something for each number that it changes, so each network needs its own. `learner.improve` changes the variables of any tape, for a network that is not made of layers. |
+| On the GPU | `primer.undercoat_gpu` takes a network over: a Mac with Apple's processors and macOS 26 or later. The GPU has numbers of 32 bits and rounds in its own way, so its results are not the same to the last digit. It uses the effect `accelerator`. |
+| What is missing | There is one way to say how wrong a network is, for choosing among answers (`cross_entropy`). Only a network of layers can be given to the GPU as it is; one of another kind is put together from its tables. |
+
+[examples/undercoat](../examples/undercoat/README.md) has networks that read handwritten digits, and a language
+model that learns from Shakespeare's plays.
 
 ### Patterns
 
