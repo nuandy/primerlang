@@ -65,6 +65,24 @@ public function adamw(shrink: Float) returns Learner
     return learner_of(Way.by_both, keep: 0.9, keep_squares: 0.999, shrink: shrink)
 end
 
+// A learner by its name.
+public function named(name: Text) returns Learner?
+    if name == "steps"
+        return steps()
+    else if name == "momentum"
+        return momentum(0.9)
+    else if name == "adagrad"
+        return adagrad()
+    else if name == "rmsprop"
+        return rmsprop()
+    else if name == "adam"
+        return adam()
+    else if name == "adamw"
+        return adamw(0.01)
+    end
+    return nothing
+end
+
 // Makes room for what is remembered about tensors of these shapes. After the first time they have to be the
 // same: a learner that has been changing another network is refused.
 public function get_ready(change self: Learner, shapes: List<List<Integer>>) fails tensors.ShapeError
