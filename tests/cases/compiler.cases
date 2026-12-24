@@ -2513,3 +2513,44 @@ Built long
 --- prints
 1 67207 0 201600
 50000 499.5 22400000.0
+=== functions: SHA-256 in a program whose code is longer than a conditional branch of ARM64 reaches
+--- file main.primer
+module main
+import primer.files
+
+function listed(count: Integer, item: function(Integer) returns Text) returns Text
+    var items: List<Text> = []
+    for n in range(0, below: count)
+        items.add(item(n))
+    end
+    return items.join(", ")
+end
+
+// More than a mebibyte of functions, each far shorter than that, before those of primer.crypto.
+function main() fails FileError
+    uses files
+    const texts = listed(6000, item: function(n) "\"w{n % 50}\"")
+    var made = "module large\nimport primer.console\nimport primer.crypto\nimport primer.encoding\n"
+    var sum = "0"
+    for n in range(1, to: 12)
+        made = made + "function part_{n}(n: Integer) returns Integer\n const all = [{texts}]\n return all.join(\"\").length() + n\nend\n"
+        sum = sum + " + part_{n}({n})"
+    end
+    made = made + "function main()\n uses console\n console.print(\"\{{sum}\}\")\n"
+    for text in ["\"\"", "\"abc\"", "\"a\".repeat(1000)"]
+        made = made + " console.print(encoding.to_hex(crypto.sha256({text}.to_bytes())))\n"
+    end
+    made = made + "end\n"
+    try files.write("large.primer", contents: made)
+end
+--- run
+--- prints
+--- primer build large.primer -o large
+--- prints
+Built large
+--- start large
+--- prints
+201678
+e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
+41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3
