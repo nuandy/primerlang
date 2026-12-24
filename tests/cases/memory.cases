@@ -178,3 +178,40 @@ end
 --- prints
 hello 3
 --- status 0
+=== memory: a loop that makes a list and drops it uses the same memory again
+--- needs programs made without the memory checker
+--- file main.primer
+module main
+import primer.console
+import primer.environment
+function plain(count: Integer) returns Integer
+    var made: List<Integer> = []
+    for index in range(0, below: count)
+        made.add(index)
+    end
+    return made.length()
+end
+function main()
+    uses console, environment
+    const times = environment.arguments()[0].to_integer() else 0
+    var sum = 0
+    for index in range(1, to: times)
+        sum = sum + plain(100000)
+    end
+    console.print("{sum}")
+end
+--- file run.sh
+# 3,000 lists of a megabyte, one after the other, in a program that may have 512 MB (Linux), or whose most is
+# looked at when it ends (macOS, which lets a program ask for more than it is allowed).
+if [ "$(uname -s)" = Darwin ]; then
+    most=$(/usr/bin/time -l ./made 3000 2>&1 > /dev/null | sed -n 's/^ *\([0-9]*\) *maximum resident set size/\1/p')
+    [ "$most" -lt 100000000 ] && echo little
+else
+    (ulimit -v 524288 && ./made 3000 > /dev/null) && echo little
+fi
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh run.sh
+--- prints
+little
