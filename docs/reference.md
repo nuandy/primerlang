@@ -913,6 +913,7 @@ everything it calls. The checker holds every function to its lines.
 
 | Effect | What it covers |
 |---|---|
+| `accelerator` | The GPU of a Mac, and its Neural Engine: `primer.accelerator`. What a program for the GPU does is not checked. |
 | `clock` | The time and sleeping: `primer.clock`. A secure connection needs it too, to check the dates of certificates. |
 | `console` | Printing, and reading what is typed: `primer.console`. |
 | `environment` | Environment variables and the program's arguments: `primer.environment`. |
@@ -1671,6 +1672,7 @@ arguments or eight Floats.
 | `primer.environment` | `arguments()`, `variable(name)`, `all()`, `current_directory()` |
 | `primer.network` | `connect(host, port:)`, `listen(host, port:)`: connections over TCP. See [The network](#the-network) |
 | `primer.process` | `run(program, arguments:)`, `run_with_input(program, arguments:, input:)`, `run_in(program, arguments:, folder:, environment:)`, `exit(code)`, `watch_signals(names)`, `take_signal()`, `wait_signal()`: runs another program (optionally in a chosen folder with custom environment overrides), exits with a status code, and handles OS signals (`INT`, `TERM`, `HUP`, `USR1`, `USR2`). See [Running other programs](#running-other-programs) |
+| `primer.accelerator` | Tables that a Mac's GPU works on, known by their numbers (`table(size)`, `write`, `write_floats`, `read`, `read_floats`, `free`), programs for it in Metal's language (`build(source)`, `run`, `run_groups`, `finish`), and `answer`, which puts questions to a Core ML model on the Neural Engine: with no C. See [the GPU and the Neural Engine](accelerator.md) |
 | `primer.hypervisor` | `create(memory_mb)` returning an auto-closed `hypervisor.Vm` handle (`write_memory(address, data:)`, `read_memory(address, length:)`, `set_reg(reg, value:)`, `get_reg(reg)`, `set_irq(pending)`, `unmask_vtimer()`, `run()` returning `VmExit`, `mmio_reply(value)`, `close()`): native zero-C ARM64 hardware virtualization via Apple `Hypervisor.framework` on macOS (requires `com.apple.security.hypervisor` entitlement) and `/dev/kvm` on Linux ARM64 |
 | `primer.log` | `debug(message)`, `info(message)`, `warning(message)`, `error(message)`, each also with `fields:` (either an inline map literal `["name": value, ...]` or any `Map<Text, Showable>` variable): a line of the log, on the error output. See [Logging](#logging) |
 | `primer.encoding` | `to_hex(data)`, `from_hex(text)`, `to_base64(data)`, `from_base64(text)`, `to_base64url(data)`, `from_base64url(text)`: `Bytes` as text in base 16, base 64, and RFC 4648 URL-safe base 64. The `from_` functions fail with a `ConversionError` |

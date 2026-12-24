@@ -153,6 +153,7 @@ the reference.
 - [The pages of the standard modules](docs/library/index.md)
 - [Bare-metal ARM64 kernels (`--kernel`, `--target user-arm64`)](docs/kernel.md)
 - [Hardware virtualization (`primer.hypervisor`)](docs/hypervisor.md)
+- [The GPU and the Neural Engine of a Mac (`primer.accelerator`)](docs/accelerator.md)
 - [Why Primer is the way it is](docs/design.md)
 - [Roadmap](docs/roadmap.md)
 - [Editors](docs/reference.md#in-an-editor): the language server, and an extension for VS Code
