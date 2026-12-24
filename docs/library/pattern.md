@@ -198,6 +198,8 @@ record PatternError
 end
 ```
 
+What `read` fails with when a pattern is not written as one.
+
 ### variant `Step`
 
 ```

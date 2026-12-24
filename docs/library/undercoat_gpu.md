@@ -350,6 +350,8 @@ function soften_back(self: Table, chances: Table, span: Integer, by: Float) fail
     uses accelerator
 ```
 
+Slopes of the chances that `soften` made become, in their place, those of the fits it made them of. `by` is the same.
+
 ### record `Pieces`
 
 ```
