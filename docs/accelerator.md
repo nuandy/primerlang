@@ -25,7 +25,7 @@ function main() fails AcceleratorError
 end
 ```
 
-[examples/tensors](../examples/tensors/README.md) has neural networks learn with it.
+[examples/undercoat](../examples/undercoat/README.md) has neural networks learn with it.
 
 ## Functions
 

@@ -1,4 +1,4 @@
-# Tensors, gradients and layers, written in Primer
+# Undercoat: tensors and neural networks in Primer
 
 A small version of what is at the heart of PyTorch: blocks of numbers with any number of dimensions, and
 **automatic gradients**, which say how much each number that went into a calculation changes the result. That
@@ -7,10 +7,10 @@ is what a neural network learns by.
 It is all Primer: no C, no Python, no other library. `digits_fast.primer` and `shakespeare_fast.primer` also use the GPU of a Mac, whose programs
 have to be in Metal's language: see [On the GPU](#on-the-gpu-of-a-mac).
 
-    primer run examples/tensors/xor.primer            a small network learns "one or the other, but not both"
-    primer build examples/tensors/digits.primer -o /tmp/digits && /tmp/digits
+    primer run examples/undercoat/xor.primer          a small network learns "one or the other, but not both"
+    primer build examples/undercoat/digits.primer -o /tmp/digits && /tmp/digits
                                                       a larger one learns to read handwritten digits
-    primer build examples/tensors/shakespeare.primer -o /tmp/shakespeare && /tmp/shakespeare learn 3000
+    primer build examples/undercoat/shakespeare.primer -o /tmp/shakespeare && /tmp/shakespeare learn 3000
                                                       a language model learns to write: see below
 
 The second fetches the 70,000 digits of the MNIST collection (11 MB, kept in `mnist/` in the folder it is run
@@ -136,7 +136,7 @@ What Primer brings to it:
 
 ## Checking it
 
-    cd examples/tensors
+    cd examples/undercoat
     primer test layers.primer && primer test learners.primer
     primer build check_graph.primer -o /tmp/check_graph
     python check/against_torch.py /tmp/check_graph 20000      # a Python that has torch
@@ -161,7 +161,7 @@ What makes up for some of that:
 
 ## On the GPU of a Mac
 
-    primer build examples/tensors/digits_fast.primer -o /tmp/digits_fast && /tmp/digits_fast
+    primer build examples/undercoat/digits_fast.primer -o /tmp/digits_fast && /tmp/digits_fast
     /tmp/digits_fast 5 adam 2048 2048                 a larger network: two layers of 2,048 in between
 
 It takes a Mac with Apple's processors and macOS 26 or later. There is no C: Primer's own
@@ -192,7 +192,7 @@ Adam, half ended up less than 0.000001 apart, as PyTorch's do between 32 and 64 
 
 ### The language model on the GPU
 
-    primer build examples/tensors/shakespeare_fast.primer -o /tmp/shakespeare_fast
+    primer build examples/undercoat/shakespeare_fast.primer -o /tmp/shakespeare_fast
     /tmp/shakespeare_fast learn 3500                  a larger model, of 4,798,976 numbers
     /tmp/shakespeare_fast learn 3000 small            the same model as on the processor
     /tmp/shakespeare_fast write "ROMEO:" 800
