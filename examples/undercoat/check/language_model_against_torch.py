@@ -1,8 +1,8 @@
 """Compares the language model with the same one in PyTorch: how wrong each is, step by step, and every weight
 after five steps of learning. Any difference above a tiny one is reported.
 
-    primer build examples/tensors/check_language_model.primer -o /tmp/check_language_model
-    python3 examples/tensors/check/language_model_against_torch.py /tmp/check_language_model 40
+    primer build examples/undercoat/check_language_model.primer -o /tmp/check_language_model
+    python3 examples/undercoat/check/language_model_against_torch.py /tmp/check_language_model 40
 """
 import json, struct, subprocess, sys, tempfile
 import torch
