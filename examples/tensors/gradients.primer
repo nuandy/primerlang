@@ -48,6 +48,10 @@ public variant Operation
     added_up(from: Integer)                       // over all, or along some sides
     rearranged(from: Integer)                     // the same numbers in another shape
     transposed(from: Integer)
+    swapped(from: Integer, side: Integer, with: Integer)
+    looked_up(from: Integer, places: List<Integer>)
+    shared_out(from: Integer)                     // made into chances
+    evened(from: Integer)                         // around 0, and as far from it everywhere
     judged(from: Integer, labels: List<Integer>)  // how wrong scores are about the right answers
 end
 
@@ -182,6 +186,71 @@ public function transpose(change self: Tape, value: Value) returns Value fails t
     return self.from_one(value, operation: Operation.transposed(from: value.step), made: move made)
 end
 
+public function swap(change self: Tape, value: Value, side: Integer, with: Integer) returns Value fails tensors.ShapeError
+    const made = try self.steps[value.step].result.swap(side, with: with)
+    return self.from_one(value, operation: Operation.swapped(from: value.step, side: side, with: with), made: move made)
+end
+
+// The rows of a table that `places` names: what is called an embedding, when each letter or word has a row of
+// numbers of its own, which are learned.
+public function rows_at(change self: Tape, value: Value, places: List<Integer>) returns Value fails tensors.ShapeError
+    const made = try self.steps[value.step].result.rows_at(places)
+    return self.from_one(value, operation: Operation.looked_up(from: value.step, places: places.copy()), made: move made)
+end
+
+// Each row along the last side made into chances (`chances_of`): softmax.
+public function chances(change self: Tape, value: Value) returns Value fails tensors.ShapeError
+    const made = try chances_of(self.steps[value.step].result)
+    return self.from_one(value, operation: Operation.shared_out(from: value.step), made: move made)
+end
+
+// Each row along the last side moved and stretched, so that its mean is 0 and the mean of its squares is 1: layer
+// norm, without the numbers that are learned.
+public function even_out(change self: Tape, value: Value) returns Value fails tensors.ShapeError
+    const made = try evened_out(self.steps[value.step].result)
+    return self.from_one(value, operation: Operation.evened(from: value.step), made: move made)
+end
+
+function evened_out(from: tensors.Tensor) returns tensors.Tensor fails tensors.ShapeError
+    if from.shape.is_empty()
+        fail tensors.ShapeError(message: "A single number cannot be evened out")
+    end
+    var made = from.copy()
+    const width = from.shape[from.shape.length() - 1]
+    for row in range(0, below: from.numbers.length().divided_by(width))
+        const found = spread_of(from.numbers, start: row * width, width: width)
+        for at in range(row * width, below: (row + 1) * width)
+            made.numbers[at] = (from.numbers[at] - found.middle) / found.spread
+        end
+    end
+    return made
+end
+
+record Spread
+    middle: Float
+    spread: Float
+end
+
+// The mean of some numbers, and how far they are from it. 0.00001 is added to its square, so that numbers that
+// are all the same can be divided by it.
+function spread_of(numbers: List<Float>, start: Integer, width: Integer) returns Spread
+    example spread_of([1.0, 3.0], start: 0, width: 2).middle == 2.0
+    var sum: Float = 0.0
+    var at = start
+    while at < start + width
+        sum = sum + numbers[at]
+        at = at + 1
+    end
+    const middle = sum / width.to_float()
+    var squares: Float = 0.0
+    at = start
+    while at < start + width
+        squares = squares + (numbers[at] - middle) * (numbers[at] - middle)
+        at = at + 1
+    end
+    return Spread(middle: middle, spread: (squares / width.to_float() + 0.00001).square_root())
+end
+
 // How wrong a table of scores is, as one number: a row for each question, a column for each answer it could
 // have, and `labels` has the number of the right one for each row. The scores of a row are made into chances
 // (`chances_of`), and what counts is the logarithm of the chance that the right answer got, averaged over the
@@ -214,7 +283,7 @@ end
 // The largest score of a row. It is taken from the others before e is raised to them, so that nothing is
 // ever too large to hold.
 function most_of(scores: tensors.Tensor, row: Integer) returns Float
-    const columns = scores.shape[1]
+    const columns = scores.shape[scores.shape.length() - 1]
     var most = scores.numbers[row * columns]
     for column in range(1, below: columns)
         most = most.maximum(scores.numbers[row * columns + column])
@@ -222,15 +291,15 @@ function most_of(scores: tensors.Tensor, row: Integer) returns Float
     return most
 end
 
-// The scores of each row of a table made into chances, which are all above or at 0 and add up to 1: what is
-// called softmax.
+// The scores of each row of a table, or of a stack of tables, made into chances, which are all above or at 0 and
+// add up to 1: what is called softmax.
 public function chances_of(scores: tensors.Tensor) returns tensors.Tensor fails tensors.ShapeError
-    if scores.shape.length() != 2
-        fail tensors.ShapeError(message: "Chances are made of a table of scores, and this is {scores.shape}")
+    if scores.shape.is_empty()
+        fail tensors.ShapeError(message: "Chances are made of rows of scores, and this is a single number")
     end
-    const columns = scores.shape[1]
+    const columns = scores.shape[scores.shape.length() - 1]
     var made = scores.copy()
-    for row in range(0, below: scores.shape[0])
+    for row in range(0, below: scores.numbers.length().divided_by(columns))
         const most = most_of(scores, row: row)
         var together: Float = 0.0
         for column in range(0, below: columns)
@@ -328,6 +397,13 @@ public function begin_with(change self: Gradients, value: Value, move tensor: te
     self.found[value.step] = move tensor
 end
 
+// Forgets the steps after the first `count`, to go on from there with something else.
+public function go_back(change self: Tape, count: Integer)
+    while self.steps.length() > count
+        const last = self.steps.take_at(self.steps.length() - 1)
+    end
+end
+
 // What a step came to, given away and not copied, for when the tape is done with. The step is then a single 0.
 public function take_result(change self: Tape, value: Value) returns tensors.Tensor
     var step = self.steps.take_at(value.step)
@@ -355,13 +431,31 @@ function pass_back(self: Tape, at: Integer, slope: tensors.Tensor, change slopes
             try self.collect_made(right, part: (try share.multiply(made)).scale(-1.0), slopes: change slopes)
             try self.collect_made(left, part: move share, slopes: change slopes)
         case matrix_product(left, right)
+            const first = self.steps[left].result
+            const second = self.steps[right].result
+            const sides = first.shape.length()
+            if second.shape.length() > 2  // two stacks
+                if self.steps[left].is_followed
+                    try self.collect_made(left, part: try slope.matrix_multiply(try second.swap(sides - 2, with: sides - 1)), slopes: change slopes)
+                end
+                if self.steps[right].is_followed
+                    try self.collect_made(right, part: try (try first.swap(sides - 2, with: sides - 1)).matrix_multiply(slope), slopes: change slopes)
+                end
+                return
+            end
             if self.steps[left].is_followed
-                try self.collect_made(left, part: try slope.matrix_multiply(try self.steps[right].result.transpose()), slopes: change slopes)
+                try self.collect_made(left, part: try slope.matrix_multiply(try second.transpose()), slopes: change slopes)
             end
             if self.steps[right].is_followed
                 const before = slopes.take_at(right)
-                var sum = move before else tensors.zeros(self.steps[right].result.shape)
-                try sum.add_turned_product(self.steps[left].result, by: slope)
+                var sum = move before else tensors.zeros(second.shape)
+                if sides == 2
+                    try sum.add_turned_product(first, by: slope)
+                else  // all rows of the stack as those of one table
+                    const inner = second.shape[0]
+                    const rows = first.numbers.length().divided_by(inner)
+                    try sum.add_turned_product(try first.reshape([rows, inner]), by: try slope.reshape([rows, second.shape[1]]))
+                end
                 slopes.insert(move sum, at: right)
             end
         case scaled(from, by)
@@ -383,6 +477,47 @@ function pass_back(self: Tape, at: Integer, slope: tensors.Tensor, change slopes
             try self.collect_made(from, part: try slope.reshape(self.steps[from].result.shape), slopes: change slopes)
         case transposed(from)
             try self.collect_made(from, part: try slope.transpose(), slopes: change slopes)
+        case swapped(from, side, with)
+            try self.collect_made(from, part: try slope.swap(side, with: with), slopes: change slopes)
+        case looked_up(from, places)
+            if self.steps[from].is_followed
+                const before = slopes.take_at(from)
+                var sum = move before else tensors.zeros(self.steps[from].result.shape)
+                try sum.add_rows(slope, places: places)
+                slopes.insert(move sum, at: from)
+            end
+        case shared_out(from)  // a chance grows with its own score, and shrinks with all of its row
+            var part = slope.copy()
+            const width = made.shape[made.shape.length() - 1]
+            for row in range(0, below: made.numbers.length().divided_by(width))
+                var sum: Float = 0.0
+                for place in range(row * width, below: (row + 1) * width)
+                    sum = sum + slope.numbers[place] * made.numbers[place]
+                end
+                for place in range(row * width, below: (row + 1) * width)
+                    part.numbers[place] = (slope.numbers[place] - sum) * made.numbers[place]
+                end
+            end
+            try self.collect_made(from, part: move part, slopes: change slopes)
+        case evened(from)  // each number also moves the mean of its row, and how far the row is spread
+            var part = slope.copy()
+            const numbers = self.steps[from].result.numbers
+            const width = made.shape[made.shape.length() - 1]
+            for row in range(0, below: made.numbers.length().divided_by(width))
+                const spread = spread_of(numbers, start: row * width, width: width).spread
+                var sum: Float = 0.0
+                var along: Float = 0.0
+                for place in range(row * width, below: (row + 1) * width)
+                    sum = sum + slope.numbers[place]
+                    along = along + slope.numbers[place] * made.numbers[place]
+                end
+                const middle = sum / width.to_float()
+                along = along / width.to_float()
+                for place in range(row * width, below: (row + 1) * width)
+                    part.numbers[place] = (slope.numbers[place] - middle - along * made.numbers[place]) / spread
+                end
+            end
+            try self.collect_made(from, part: move part, slopes: change slopes)
         case judged(from, labels)  // the chances, less 1 for the right answer
             var off = try chances_of(self.steps[from].result)
             const columns = off.shape[1]

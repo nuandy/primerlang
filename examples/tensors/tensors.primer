@@ -368,17 +368,31 @@ end
 
 // ----- tables: tensors of two sides -----
 
-// The product of two tables: [a, b] by [b, c] gives [a, c].
+// The product of two tables: [a, b] by [b, c] gives [a, c]. The first may be a stack of tables, with more sides
+// before those two: each is then multiplied by the second, or by its own if that is as large a stack.
 public function matrix_multiply(self: Tensor, by: Tensor) returns Tensor fails ShapeError
-    if self.shape.length() != 2 or by.shape.length() != 2 or self.shape[1] != by.shape[0]
-        fail ShapeError(message: "{self.shape} cannot be matrix multiplied by {by.shape}: it takes [a, b] by [b, c]")
+    const sides = self.shape.length()
+    const own = by.shape.length()
+    if sides < 2 or own < 2 or self.shape[sides - 1] != by.shape[own - 2] or (own > 2 and self.shape.slice(0, length: sides - 2) != by.shape.slice(0, length: own - 2))
+        fail ShapeError(message: "{self.shape} cannot be matrix multiplied by {by.shape}: it takes [a, b] by [b, c], or stacks of those")
     end
-    const rows = self.shape[0]
-    const inner = self.shape[1]
-    const columns = by.shape[1]
-    var made = zeros([rows, columns])
-    add_product(change made.numbers, first: self.numbers, across: 1, down: inner, by: by.numbers, rows: rows, columns: columns)
-    return made
+    const inner = self.shape[sides - 1]
+    const columns = by.shape[own - 1]
+    var shape = self.shape.slice(0, length: sides - 1)
+    shape.add(columns)
+    if own == 2  // all rows of the stack as those of one table
+        var made = zeros(shape)
+        add_product(change made.numbers, first: self.numbers, across: 1, down: inner, by: by.numbers, rows: self.numbers.length().divided_by(inner), columns: columns)
+        return made
+    end
+    const rows = self.shape[sides - 2]
+    var numbers: List<Float> = []
+    for index in range(0, below: self.numbers.length().divided_by(rows * inner))
+        var part = zeros([rows, columns])
+        math.add_matrix_product(change part.numbers, first: self.numbers, second: by.numbers.slice(index * inner * columns, length: inner * columns), start: index * rows * inner, across: 1, down: inner, rows: rows, columns: columns)
+        numbers.add_all(part.numbers)
+    end
+    return Tensor(shape: move shape, numbers: move numbers)
 end
 
 // Adds a product to `into` (`math.add_matrix_product`). A large one is shared out: this task does the first of
@@ -421,6 +435,70 @@ function rows_multiplied(first: List<Float>, start: Integer, across: Integer, do
     var made = zeros([rows, columns]).numbers
     math.add_matrix_product(change made, first: first, second: by, start: start, across: across, down: down, rows: rows, columns: columns)
     return made
+end
+
+// Two sides changed for each other: [2, 5, 3] with 0 and 1 swapped is [5, 2, 3].
+public function swap(self: Tensor, side: Integer, with: Integer) returns Tensor fails ShapeError
+    const first = side.minimum(with)
+    const last = side.maximum(with)
+    if first < 0 or last >= self.shape.length()
+        fail ShapeError(message: "{self.shape} has no sides {side} and {with} to swap")
+    end
+    if first == last
+        return self.copy()
+    end
+    const a = self.shape[first]
+    const b = self.shape[last]
+    const middle = size_of(self.shape.slice(first + 1, length: last - first - 1))
+    const run = size_of(self.shape.slice(last + 1, length: self.shape.length() - last - 1))
+    const block = a * middle * b * run
+    var numbers: List<Float> = []
+    for start in range(0, below: self.numbers.length().divided_by(block))
+        for j in range(0, below: b)
+            for m in range(0, below: middle)
+                for i in range(0, below: a)
+                    const from = start * block + ((i * middle + m) * b + j) * run
+                    var place = from
+                    while place < from + run
+                        numbers.add(self.numbers[place])
+                        place = place + 1
+                    end
+                end
+            end
+        end
+    end
+    var shape = self.shape.copy()
+    shape[first] = b
+    shape[last] = a
+    return Tensor(shape: move shape, numbers: move numbers)
+end
+
+// Rows of a table, as many times and in the order that they are asked for.
+public function rows_at(self: Tensor, places: List<Integer>) returns Tensor fails ShapeError
+    if self.shape.length() != 2 or places.is_empty() or places.any(function(place) place < 0 or place >= self.shape[0])
+        fail ShapeError(message: "{self.shape} does not have all the rows that are asked for")
+    end
+    const width = self.shape[1]
+    var numbers: List<Float> = []
+    for place in places
+        for column in range(0, below: width)
+            numbers.add(self.numbers[place * width + column])
+        end
+    end
+    return Tensor(shape: [places.length(), width], numbers: move numbers)
+end
+
+// Adds each row of another table to the row of this one that `places` names.
+public function add_rows(change self: Tensor, rows: Tensor, places: List<Integer>) fails ShapeError
+    if self.shape.length() != 2 or rows.shape != [places.length(), self.shape[1]] or places.any(function(place) place < 0 or place >= self.shape[0])
+        fail ShapeError(message: "{rows.shape} cannot be added on to rows of {self.shape}")
+    end
+    const width = self.shape[1]
+    for index, place in places
+        for column in range(0, below: width)
+            self.numbers[place * width + column] = self.numbers[place * width + column] + rows.numbers[index * width + column]
+        end
+    end
 end
 
 // A table with its rows as columns.

@@ -1,0 +1,45 @@
+// Lets a small language model learn a few steps, and saves it before and after: what
+// check/language_model_against_torch.py compares with PyTorch.
+module check_language_model
+
+import primer.console
+import primer.environment
+import primer.files
+import primer.rng
+import language_model
+import learners
+
+function check(folder: Text, seed: Integer) fails language_model.Problem
+    uses console, files
+    var generator = rng.from_seed(seed)
+    const heads = generator.integer(1, to: 4)
+    const sizes = language_model.Sizes(span: generator.integer(1, to: 20), width: heads * generator.integer(1, to: 8), heads: heads, layers: generator.integer(1, to: 3))
+    const letters = "the quick brown fox jumps over the lazy dog, and the dog sleeps on until the fox comes back again."
+    var model = try language_model.model(language_model.alphabet_of(letters), sizes: sizes, generator: change generator)
+    const text = try model.numbers_of(letters)
+    var starts: List<Integer> = []
+    for piece in range(0, below: generator.integer(1, to: 20))
+        starts.add(generator.integer(0, to: text.length() - sizes.span - 1))
+    end
+    files.write_bytes("{folder}/before.bin", contents: model.to_bytes()) else fail language_model.Problem(message: error.message.copy())
+    var learner = learners.adamw(0.01)
+    var said = ["{starts}"]
+    for step in range(0, below: 5)
+        const wrong = model.learn(text, starts: starts, learner: change learner, rate: 0.01) else fail language_model.Problem(message: error.message.copy())
+        said.add("{wrong}")
+    end
+    const test = model.test(text, starts: starts) else fail language_model.Problem(message: error.message.copy())
+    said.add("{test}")
+    files.write_bytes("{folder}/after.bin", contents: model.to_bytes()) else fail language_model.Problem(message: error.message.copy())
+    const again = try language_model.from_bytes(files.read_bytes("{folder}/after.bin") else fail language_model.Problem(message: error.message.copy()))
+    if again.to_bytes() != model.to_bytes()
+        fail language_model.Problem(message: "The model that is read is not the one that was saved")
+    end
+    console.print(said.join("\n"))
+end
+
+function main()
+    uses console, environment, files
+    const words = environment.arguments()
+    check(words[0], seed: words[1].to_integer() else 1) else console.print(error.message)
+end

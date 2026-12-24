@@ -1,0 +1,365 @@
+// A small language model: from the letters so far, how likely each letter is to be the next one. It is the kind
+// that is called a transformer.
+//
+//     var model = try language_model.model(alphabet, sizes: sizes, generator: change generator)
+//     const wrong = try model.learn(text, starts: starts, learner: change learner, rate: 0.001)  // one step
+//     const written = try model.write("ROMEO:", count: 500, warmth: 0.8, generator: change generator)
+//     const saved = model.to_bytes()
+//     const same = try language_model.from_bytes(saved)
+//
+// Each letter becomes a row of `width` numbers, and where it stands adds a row of its own. Every layer then does
+// two things to all the rows. In the first, each letter looks back at those before it and takes something from the
+// ones that matter to it: attention. In the second, each row goes through a small network of two tables. What a
+// layer makes is added to what came in. In the end, each row is turned into a score for every letter.
+module language_model
+
+import primer.json
+import primer.rng
+import gradients
+import layers
+import learners
+import tensors
+
+public record Sizes implements Json
+    span: Integer   // how many letters it looks at
+    width: Integer  // how many numbers stand for a letter
+    heads: Integer  // how many ways each layer looks back
+    layers: Integer
+end
+
+public record Model
+    alphabet: List<Text>
+    sizes: Sizes
+    weights: List<tensors.Tensor>  // in the order of `shapes_of`
+end
+
+public record Problem
+    message: Text
+end
+
+// ----- the weights -----
+
+// The shape of each of its tables of weights.
+function shapes_of(sizes: Sizes, letters: Integer) returns List<List<Integer>>
+    const width = sizes.width
+    var shapes = [[letters, width], [sizes.span, width]]
+    for layer in range(0, below: sizes.layers)
+        shapes.add_all([[width], [width], [width, width], [width, width], [width, width], [width, width]])  // looking back
+        shapes.add_all([[width], [width], [width, 4 * width], [4 * width], [4 * width, width], [width]])    // the small network
+    end
+    shapes.add_all([[width], [width], [width, letters]])
+    return shapes
+end
+
+// A model that knows nothing yet.
+public function model(alphabet: List<Text>, sizes: Sizes, change generator: rng.Rng) returns Model fails Problem
+    if sizes.span < 1 or sizes.width < 1 or sizes.heads < 1 or sizes.layers < 1 or alphabet.is_empty() or sizes.width % sizes.heads != 0
+        fail Problem(message: "A model needs an alphabet, and sizes above 0 with a width that its heads can share")
+    end
+    var weights: List<tensors.Tensor> = []
+    for index, shape in shapes_of(sizes, letters: alphabet.length())
+        const part = (index - 2) % 12  // of a layer
+        const inside = index >= 2 and index < 2 + 12 * sizes.layers
+        if shape.length() == 2
+            var spread: Float = 0.02
+            if inside and (part == 5 or part == 10)  // what is added to the rows, by twice as many steps as layers
+                spread = spread / (2 * sizes.layers).to_float().square_root()
+            end
+            weights.add(tensors.random(shape, spread: spread, generator: change generator))
+        else if (inside and (part == 0 or part == 6)) or index == 2 + 12 * sizes.layers  // what an evened out row is multiplied by
+            weights.add(tensors.filled(shape, with: 1.0))
+        else
+            weights.add(tensors.zeros(shape))
+        end
+    end
+    return Model(alphabet: alphabet.copy(), sizes: sizes.copy(), weights: move weights)
+end
+
+// How many numbers it is made of.
+public function size(self: Model) returns Integer
+    return self.weights.map(function(table) table.numbers.length()).sum()
+end
+
+// ----- letters and their numbers -----
+
+// The different letters of a text, in order.
+public function alphabet_of(text: Text) returns List<Text>
+    example alphabet_of("hello") == ["e", "h", "l", "o"]
+    return text.characters().to_set().to_list().sort()
+end
+
+// The number of each letter of a text.
+public function numbers_of(self: Model, text: Text) returns List<Integer> fails Problem
+    var places: Map<Text, Integer> = [:]
+    for index, letter in self.alphabet
+        places.set(letter.copy(), value: index)
+    end
+    var found: List<Integer> = []
+    for letter in text.characters()
+        const place = places.get(letter) else fail Problem(message: "The model has never seen the letter {letter}")
+        found.add(place)
+    end
+    return found
+end
+
+// ----- from letters to scores -----
+
+// A row evened out, and then stretched and moved by numbers that are learned.
+function norm(change tape: gradients.Tape, rows: gradients.Value, values: List<gradients.Value>, first: Integer) returns gradients.Value fails tensors.ShapeError
+    return try tape.add(try tape.multiply(try tape.even_out(rows), by: values[first]), with: values[first + 1])
+end
+
+// Rows of `width` numbers as those of each head: [pieces, letters, width] is made [pieces, heads, letters, width / heads].
+function for_heads(change tape: gradients.Tape, rows: gradients.Value, pieces: Integer, sizes: Sizes) returns gradients.Value fails tensors.ShapeError
+    const count = tensors.size_of(tape.shape_of(rows)).divided_by(pieces * sizes.width)
+    return try tape.swap(try tape.reshape(rows, shape: [pieces, count, sizes.heads, sizes.width.divided_by(sizes.heads)]), side: 1, with: 2)
+end
+
+// What each letter takes from itself and those before it. A letter asks a question, and each has a key to be found
+// by and something to give; the better a key fits the question, the more is taken.
+function look_back(change tape: gradients.Tape, rows: gradients.Value, values: List<gradients.Value>, first: Integer, pieces: Integer, sizes: Sizes) returns gradients.Value fails tensors.ShapeError
+    const questions = try for_heads(change tape, rows: try tape.matrix_multiply(rows, by: values[first]), pieces: pieces, sizes: sizes)
+    const keys = try for_heads(change tape, rows: try tape.matrix_multiply(rows, by: values[first + 1]), pieces: pieces, sizes: sizes)
+    const gifts = try for_heads(change tape, rows: try tape.matrix_multiply(rows, by: values[first + 2]), pieces: pieces, sizes: sizes)
+    const fits = try tape.matrix_multiply(questions, by: try tape.swap(keys, side: 2, with: 3))
+    const count = tape.shape_of(fits)[3]
+    const hidden = tape.constant(try later_ones(count))
+    const scaled = tape.scale(fits, by: 1.0 / sizes.width.divided_by(sizes.heads).to_float().square_root())
+    const taken = try tape.matrix_multiply(try tape.chances(try tape.add(scaled, with: hidden)), by: gifts)
+    const together_again = try tape.reshape(try tape.swap(taken, side: 1, with: 2), shape: [pieces, count, sizes.width])
+    return try tape.matrix_multiply(together_again, by: values[first + 3])
+end
+
+// Added to the scores of a letter for those after it, so that nothing is taken from them.
+function later_ones(count: Integer) returns tensors.Tensor fails tensors.ShapeError
+    var numbers: List<Float> = []
+    for row in range(0, below: count)
+        for column in range(0, below: count)
+            if column > row
+                numbers.add(-1000000000.0)
+            else
+                numbers.add(0.0)
+            end
+        end
+    end
+    return try tensors.from_list(move numbers, shape: [count, count])
+end
+
+// The scores of what comes after each letter of some pieces of text, which are as long as each other: a row for
+// each letter, piece after piece. `values` are the weights.
+function scores(change tape: gradients.Tape, values: List<gradients.Value>, sizes: Sizes, letters: List<Integer>, pieces: Integer) returns gradients.Value fails tensors.ShapeError
+    const count = letters.length().divided_by(pieces)
+    const width = sizes.width
+    const meant = try tape.reshape(try tape.rows_at(values[0], places: letters), shape: [pieces, count, width])
+    var rows = try tape.add(meant, with: try tape.rows_at(values[1], places: range(0, below: count)))
+    for layer in range(0, below: sizes.layers)
+        const first = 2 + 12 * layer
+        const looked = try look_back(change tape, rows: try norm(change tape, rows: rows, values: values, first: first), values: values, first: first + 2, pieces: pieces, sizes: sizes)
+        rows = try tape.add(rows, with: looked)
+        const ready = try norm(change tape, rows: rows, values: values, first: first + 6)
+        const wide = tape.relu(try tape.add(try tape.matrix_multiply(ready, by: values[first + 8]), with: values[first + 9]))
+        rows = try tape.add(rows, with: try tape.add(try tape.matrix_multiply(wide, by: values[first + 10]), with: values[first + 11]))
+    end
+    const last = 2 + 12 * sizes.layers
+    const done = try norm(change tape, rows: rows, values: values, first: last)
+    return try tape.reshape(try tape.matrix_multiply(done, by: values[last + 2]), shape: [letters.length(), tape.shape_of(values[last + 2])[1]])
+end
+
+// ----- learning -----
+
+// Pieces of the text that begin at `starts`, and for each letter of them the one after it.
+record Pieces
+    letters: List<Integer>
+    next: List<Integer>
+end
+
+function pieces_of(text: List<Integer>, starts: List<Integer>, span: Integer) returns Pieces
+    example pieces_of([5, 6, 7, 8], starts: [1, 0], span: 2).letters == [6, 7, 5, 6]
+    example pieces_of([5, 6, 7, 8], starts: [1, 0], span: 2).next == [7, 8, 6, 7]
+    var letters: List<Integer> = []
+    var next: List<Integer> = []
+    for start_at in starts
+        for index in range(start_at, below: start_at + span)
+            letters.add(text[index])
+            next.add(text[index + 1])
+        end
+    end
+    return Pieces(letters: move letters, next: move next)
+end
+
+// What some of the pieces say about the weights.
+record Part
+    wrong: Float
+    slopes: List<tensors.Tensor>  // the gradient of each table of weights
+end
+
+function part_of(self: Model, text: List<Integer>, starts: List<Integer>, is_learning: Boolean) returns Part fails tensors.ShapeError
+    const pieces = pieces_of(text, starts: starts, span: self.sizes.span)
+    var tape = gradients.tape()
+    var values: List<gradients.Value> = []
+    for table in self.weights
+        if is_learning
+            values.add(tape.variable(table.copy()))
+        else
+            values.add(tape.constant(table.copy()))
+        end
+    end
+    const wrong = try tape.cross_entropy(try scores(change tape, values: values, sizes: self.sizes, letters: pieces.letters, pieces: starts.length()), labels: pieces.next)
+    var found: List<tensors.Tensor> = []
+    if is_learning
+        var slopes = tape.room()
+        try tape.backward_onto(wrong, slopes: change slopes)
+        for value in values
+            found.add(slopes.take(value))
+        end
+    end
+    return Part(wrong: tape.result(wrong).numbers[0], slopes: move found)
+end
+
+// How many pieces a task works on. It is always the same, so the same model comes out on any computer.
+function pieces_in_a_task() returns Integer
+    return 8
+end
+
+function parts_of(self: Model, text: List<Integer>, starts: List<Integer>, is_learning: Boolean) returns List<Part> fails tensors.ShapeError
+    if starts.is_empty() or starts.any(function(from) from < 0 or from + self.sizes.span >= text.length())
+        fail tensors.ShapeError(message: "A piece has to have {self.sizes.span + 1} letters")
+    end
+    var parts: List<Part> = []
+    try together
+        for from in layers.steps(0, below: starts.length(), by: pieces_in_a_task())
+            start self.part_of(text, starts: starts.slice(from, length: pieces_in_a_task().minimum(starts.length() - from)), is_learning: is_learning)
+        end
+    end into parts
+    return parts
+end
+
+// One step of learning from the pieces of the text that begin at `starts`. Gives how wrong the model was before it.
+public function learn(change self: Model, text: List<Integer>, starts: List<Integer>, change learner: learners.Learner, rate: Float) returns Float fails tensors.ShapeError
+    const parts = try self.parts_of(text, starts: starts, is_learning: true)
+    var wrong: Float = 0.0
+    var slopes = self.weights.map(function(table) tensors.zeros(table.shape))
+    for index, part in parts
+        const share = pieces_in_a_task().minimum(starts.length() - index * pieces_in_a_task()).to_float() / starts.length().to_float()
+        wrong = wrong + part.wrong * share
+        for place in range(0, below: slopes.length())
+            try slopes[place].add_scaled(part.slopes[place], by: share)
+        end
+    end
+    try learner.improve_with(change self.weights, slopes: slopes, rate: rate)
+    return wrong
+end
+
+// How wrong the model is about pieces of text, without learning from them.
+public function test(self: Model, text: List<Integer>, starts: List<Integer>) returns Float fails tensors.ShapeError
+    const together_now = 8 * pieces_in_a_task()  // and not all at once, which would take a lot of memory
+    var wrong: Float = 0.0
+    for from in layers.steps(0, below: starts.length(), by: together_now)
+        const some = starts.slice(from, length: together_now.minimum(starts.length() - from))
+        for index, part in try self.parts_of(text, starts: some, is_learning: false)
+            wrong = wrong + part.wrong * pieces_in_a_task().minimum(some.length() - index * pieces_in_a_task()).to_float()
+        end
+    end
+    return wrong / starts.length().to_float()
+end
+
+// ----- writing -----
+
+// Goes on from `beginning` for `count` letters. Each is drawn by its chance; with a `warmth` below 1 the likely
+// ones are drawn more often than that, and with one above 1 less often.
+public function write(self: Model, beginning: Text, count: Integer, warmth: Float, change generator: rng.Rng) returns Text fails Problem
+    if beginning.is_empty() or warmth <= 0.0
+        fail Problem(message: "Writing needs a letter to begin with, and a warmth above 0")
+    end
+    var letters = try self.numbers_of(beginning)
+    return self.go_on(move letters, count: count, warmth: warmth, generator: change generator) else fail Problem(message: error.message.copy())
+end
+
+function go_on(self: Model, move letters: List<Integer>, count: Integer, warmth: Float, change generator: rng.Rng) returns Text fails tensors.ShapeError
+    var tape = gradients.tape()
+    var values: List<gradients.Value> = []
+    for table in self.weights
+        values.add(tape.constant(table.copy()))
+    end
+    var written: List<Text> = []
+    var all = move letters
+    for time in range(0, below: count)
+        const seen = all.length().minimum(self.sizes.span)
+        const made = try scores(change tape, values: values, sizes: self.sizes, letters: all.slice(all.length() - seen, length: seen), pieces: 1)
+        const last = try (try tape.result(made).rows_at([seen - 1])).reshape([1, self.alphabet.length()])
+        const letter = drawn((try gradients.chances_of(last.scale(1.0 / warmth))).numbers, by: generator.float())
+        all.add(letter)
+        written.add(self.alphabet[letter].copy())
+        tape.go_back(self.weights.length())
+    end
+    return written.join("")
+end
+
+// The place where the chances, added up from the first, pass `by`.
+function drawn(chances: List<Float>, by: Float) returns Integer
+    example drawn([0.25, 0.5, 0.25], by: 0.1) == 0
+    example drawn([0.25, 0.5, 0.25], by: 0.7) == 1
+    example drawn([0.25, 0.5, 0.25], by: 1.0) == 2
+    var sum: Float = 0.0
+    for index, chance in chances
+        sum = sum + chance
+        if by < sum
+            return index
+        end
+    end
+    return chances.length() - 1
+end
+
+// ----- to a file and back -----
+
+// What stands before the weights in a file, as a line of JSON.
+record Head implements Json
+    alphabet: List<Text>
+    sizes: Sizes
+end
+
+// The model as bytes: a line that says what this is, a line of JSON, and the 8 bytes of each weight, the lowest first.
+public function to_bytes(self: Model) returns Bytes
+    var data = "primer language model 1\n{json.encode(Head(alphabet: self.alphabet.copy(), sizes: self.sizes.copy()))}\n".to_bytes()
+    for table in self.weights
+        for number in table.numbers
+            var bits = number.to_bits()
+            for index in range(0, below: 8)
+                data.add(bits.wrapping_to_byte())
+                bits = bits.shifted_right(8)
+            end
+        end
+    end
+    return data
+end
+
+// The model that `to_bytes` was given, number for number.
+public function from_bytes(data: Bytes) returns Model fails Problem
+    const first = "primer language model 1\n".to_bytes()
+    if data.length() < first.length() or data.slice(0, length: first.length()) != first
+        fail Problem(message: "This is not a language model that was saved")
+    end
+    var place = first.length()
+    while place < data.length() and data[place] != 10
+        place = place + 1
+    end
+    const line = data.slice(first.length(), length: place - first.length()).to_text() else fail Problem(message: error.message.copy())
+    const head = json.decode<Head>(line) else fail Problem(message: error.message.copy())
+    place = place + 1
+    var generator = rng.from_seed(1)
+    var made = try model(head.alphabet, sizes: head.sizes, generator: change generator)
+    if data.length() - place != 8 * made.size()
+        fail Problem(message: "The model has {made.size()} numbers, and this file does not have as many")
+    end
+    for index in range(0, below: made.weights.length())
+        for number in range(0, below: made.weights[index].numbers.length())
+            var bits: UInt64 = 0
+            for part in range(0, below: 8)
+                bits = bits.shifted_left(8).bit_or(data[place + 7 - part].to_uint64())
+            end
+            made.weights[index].numbers[number] = Float.from_bits(bits) else fail Problem(message: error.message.copy())
+            place = place + 8
+        end
+    end
+    return made
+end
