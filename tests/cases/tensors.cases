@@ -26,7 +26,7 @@ round 2000: off by 0.00022
 25 example(s) passed, 0 failed.
 --- primer test $PRIMER/examples/tensors/language_model.primer
 --- prints
-31 example(s) passed, 0 failed.
+32 example(s) passed, 0 failed.
 === tensors: the programs beside it have no errors, and say what they touch
 --- primer check $PRIMER/examples/tensors/digits.primer
 --- prints
@@ -167,3 +167,63 @@ adagrad: true
 rmsprop: true
 adam: true
 adamw: true
+=== tensors: the programs for a language model on the GPU have no errors, and say what they touch
+--- primer check $PRIMER/examples/tensors/shakespeare_fast.primer
+--- prints
+$PRIMER/examples/tensors/shakespeare_fast.primer: no errors.
+--- primer check --effects $PRIMER/examples/tensors/shakespeare_fast.primer
+--- prints
+accelerator
+clock
+console
+environment
+files under shakespeare/
+network to raw.githubusercontent.com
+random
+--- primer check $PRIMER/examples/tensors/check_accelerated_model.primer
+--- prints
+$PRIMER/examples/tensors/check_accelerated_model.primer: no errors.
+--- primer check --effects $PRIMER/examples/tensors/check_accelerated_model.primer
+--- prints
+accelerator
+console
+environment
+=== tensors: language models learn on the GPU as they do on the processor
+--- needs an accelerator
+--- file close.primer
+module close
+
+import primer.console
+import primer.environment
+
+// Two lines say "weights at most X apart", and the third "less wrong by X to Y of what their slopes say".
+function main()
+    uses console, environment
+    for line in environment.arguments()[0].lines()
+        const words = line.split(" ")
+        if words[0] == "numbers"
+            const least = words[9].to_float() else 0.0
+            const most = words[11].to_float() else 0.0
+            console.print("left out {least > 0.95 and most < 1.05}")
+        else if words[0] == "writing:"
+            console.print("{line}")
+        else
+            const apart = words[6].to_float() else 1.0
+            console.print("{words[0]} {apart < 0.01}")
+        end
+    end
+end
+--- file run.sh
+exec ./close "$(./check 5 1)"
+--- primer build $PRIMER/examples/tensors/check_accelerated_model.primer -o check
+--- prints
+Built check
+--- primer build close.primer -o close
+--- prints
+Built close
+--- start /bin/sh run.sh
+--- prints
+steps: true
+adamw: true
+left out true
+writing: 5 of 5 models write the same letters
