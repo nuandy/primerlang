@@ -18,10 +18,12 @@ import primer.files
 import primer.network
 import primer.url
 
+// What the functions of this module fail with: `message` says why.
 public record HttpError
     message: Text
 end
 
+// What a client asks a server for.
 public record Request
     method: Text              // "GET", "POST": as it was sent, which is in capital letters
     target: Text              // the path and what follows it: "/notes/3?full=yes"
@@ -29,6 +31,7 @@ public record Request
     body: Bytes
 end
 
+// What a server answers.
 public record Response
     status: Integer           // 200, 404
     headers: Map<Text, Text>  // each name in lower case
@@ -762,12 +765,15 @@ end
 
 // ----- routing -----
 
+// One line of a `Router`: the function that answers `method` for the paths that fit `pattern`.
 public record Route
     method: Text
     pattern: Text
     handler: function(Request, Map<Text, Text>) returns Response fails HttpError
 end
 
+// Finds the function that answers a request by its method and path. `router()` makes one, `handle_get` and the
+// like add to it, and `dispatch` answers a request.
 public record Router
     routes: List<Route>
     not_found: function(Request) returns Response
@@ -787,18 +793,22 @@ public function add(change self: Router, method: Text, pattern: Text, handler: f
     self.routes.add(Route(method: method.to_upper(), pattern: pattern.copy(), handler: handler))
 end
 
+// Has `handler` answer the GET requests whose path fits `pattern`, as `add` with "GET" does.
 public function handle_get(change self: Router, pattern: Text, handler: function(Request, Map<Text, Text>) returns Response fails HttpError)
     self.add("GET", pattern: pattern, handler: handler)
 end
 
+// The same for POST.
 public function handle_post(change self: Router, pattern: Text, handler: function(Request, Map<Text, Text>) returns Response fails HttpError)
     self.add("POST", pattern: pattern, handler: handler)
 end
 
+// The same for PUT.
 public function handle_put(change self: Router, pattern: Text, handler: function(Request, Map<Text, Text>) returns Response fails HttpError)
     self.add("PUT", pattern: pattern, handler: handler)
 end
 
+// The same for DELETE.
 public function handle_delete(change self: Router, pattern: Text, handler: function(Request, Map<Text, Text>) returns Response fails HttpError)
     self.add("DELETE", pattern: pattern, handler: handler)
 end

@@ -33,6 +33,8 @@ record GzipError
 end
 ```
 
+What the functions of this module fail with: `message` says why.
+
 ## Functions
 
 ### `crc32`

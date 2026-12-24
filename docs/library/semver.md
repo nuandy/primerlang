@@ -28,6 +28,8 @@ record SemverError
 end
 ```
 
+What `parse` fails with when a text is not a version.
+
 ### record `Version`
 
 ```
@@ -39,6 +41,8 @@ record Version implements Comparable
     build: Text
 end
 ```
+
+A version, such as 1.4.0-rc.1+build.5. `<` and `sort` put them in the order that the standard gives.
 
 #### `to_text`
 
@@ -62,17 +66,23 @@ True if this version carries prerelease identifiers.
 function next_major(self: Version) returns Version
 ```
 
+The version after this one that may break what used it: 2.0.0 after 1.4.2.
+
 #### `next_minor`
 
 ```
 function next_minor(self: Version) returns Version
 ```
 
+The version after this one that adds something: 1.5.0 after 1.4.2.
+
 #### `next_patch`
 
 ```
 function next_patch(self: Version) returns Version
 ```
+
+The version after this one that only mends something: 1.4.3 after 1.4.2.
 
 #### `compare`
 

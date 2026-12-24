@@ -151,6 +151,8 @@ Moment(year: 1969, month: 12, day: 29, hour: 0, minute: 0, second: 0, offset: 0)
 function weekday_name(self: Moment) returns Text
 ```
 
+The day of the week in English, such as "Thursday".
+
 Examples:
 
 ```
@@ -243,6 +245,8 @@ record TimeError
 end
 ```
 
+What the functions of this module fail with: `message` says why.
+
 ## Functions
 
 ### `is_leap_year`
@@ -250,6 +254,8 @@ end
 ```
 function is_leap_year(year: Integer) returns Boolean
 ```
+
+Whether the year has a 29 February.
 
 Examples:
 

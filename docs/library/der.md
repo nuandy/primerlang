@@ -28,6 +28,8 @@ record DerError
 end
 ```
 
+What the functions of this module fail with: `message` says why.
+
 ### record `Element`
 
 ```

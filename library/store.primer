@@ -30,6 +30,7 @@ module store
 
 import primer.files
 
+// What the functions of this module fail with: `message` says why.
 public record StoreError
     message: Text
 end
@@ -42,6 +43,7 @@ public record Place
     group_length: Integer
 end
 
+// A store that is open: made by `open`.
 public record Store
     path: Text
     places: Map<Text, Place>
@@ -137,10 +139,12 @@ public function changes() returns Changes
     return Changes(body: [], keys: [], starts: [], lengths: [])
 end
 
+// Adds to the changes that `key` holds this text.
 public function put(change self: Changes, key: Text, value: Text)
     self.put_bytes(key, value: value.to_bytes())
 end
 
+// The same for bytes.
 public function put_bytes(change self: Changes, key: Text, value: Bytes)
     const name = key.to_bytes()
     self.body.add(1)
@@ -153,6 +157,7 @@ public function put_bytes(change self: Changes, key: Text, value: Bytes)
     self.body.add_all(value)
 end
 
+// Adds to the changes that `key` is taken out.
 public function remove(change self: Changes, key: Text)
     const name = key.to_bytes()
     self.body.add(2)
@@ -402,6 +407,7 @@ end
 
 // ----- reading -----
 
+// Whether the store has the key.
 public function has(self: Store, key: Text) returns Boolean
     return self.places.has(key)
 end
@@ -588,6 +594,7 @@ function take_back(change self: Store)
     end
 end
 
+// Has `key` hold this text, in place of what it held. It is on the disk when this returns.
 public function put(change self: Store, key: Text, value: Text) fails StoreError
     uses files
     var one = changes()
@@ -595,6 +602,7 @@ public function put(change self: Store, key: Text, value: Text) fails StoreError
     try self.apply(one)
 end
 
+// The same for bytes.
 public function put_bytes(change self: Store, key: Text, value: Bytes) fails StoreError
     uses files
     var one = changes()
@@ -738,6 +746,7 @@ function round_trip(self: SharedStore, move req: Request) returns Reply fails St
     return ans
 end
 
+// As `get` of a `Store`, from any task.
 public function get(self: SharedStore, key: Text) returns Text? fails StoreError
     const ans = try self.round_trip(Request.get(key: key.copy()))
     match ans
@@ -750,6 +759,7 @@ public function get(self: SharedStore, key: Text) returns Text? fails StoreError
     end
 end
 
+// As `get_verified` of a `Store`, from any task.
 public function get_verified(self: SharedStore, key: Text) returns Text? fails StoreError
     const ans = try self.round_trip(Request.get_verified(key: key.copy()))
     match ans
@@ -762,6 +772,7 @@ public function get_verified(self: SharedStore, key: Text) returns Text? fails S
     end
 end
 
+// As `put` of a `Store`, from any task.
 public function put(self: SharedStore, key: Text, value: Text) fails StoreError
     const ans = try self.round_trip(Request.put(key: key.copy(), value: value.copy()))
     match ans
@@ -771,6 +782,7 @@ public function put(self: SharedStore, key: Text, value: Text) fails StoreError
     end
 end
 
+// As `remove` of a `Store`, from any task.
 public function remove(self: SharedStore, key: Text) fails StoreError
     const ans = try self.round_trip(Request.remove(key: key.copy()))
     match ans
@@ -780,6 +792,7 @@ public function remove(self: SharedStore, key: Text) fails StoreError
     end
 end
 
+// As `has` of a `Store`, from any task.
 public function has(self: SharedStore, key: Text) returns Boolean fails StoreError
     const ans = try self.round_trip(Request.has(key: key.copy()))
     match ans
@@ -792,6 +805,7 @@ public function has(self: SharedStore, key: Text) returns Boolean fails StoreErr
     end
 end
 
+// As `keys` of a `Store`, from any task.
 public function keys(self: SharedStore) returns List<Text> fails StoreError
     const ans = try self.round_trip(Request.keys)
     match ans
@@ -804,6 +818,7 @@ public function keys(self: SharedStore) returns List<Text> fails StoreError
     end
 end
 
+// As `compact` of a `Store`, from any task.
 public function compact(self: SharedStore) fails StoreError
     const ans = try self.round_trip(Request.compact)
     match ans
