@@ -1,0 +1,114 @@
+// Networks of chance sizes that learn on the GPU as well as on the processor, from the same questions in the same
+// steps: how far apart the two end up. The GPU has 32 bits, or 16 in its products with `brief`, so they are close
+// and not the same.
+//
+//     primer build check_accelerated.primer -o /tmp/check_accelerated && /tmp/check_accelerated 100 1
+//     /tmp/check_accelerated 100 1 brief
+module check_accelerated
+
+import primer.console
+import primer.environment
+import primer.rng
+import primer.undercoat
+import primer.undercoat_gpu
+
+record Apart
+    weights: Float  // the largest difference between two weights
+    wrong: Float    // and between how wrong the two were
+    moved: Float    // the largest change of a weight, to compare with
+end
+
+function trouble_of(shape: undercoat.ShapeError) returns AcceleratorError
+    return AcceleratorError(message: shape.message.copy())
+end
+
+function furthest(one: undercoat.Network, other: undercoat.Network) returns Float
+    var most: Float = 0.0
+    for index, table in one.weights
+        for place, x in table.numbers
+            most = most.maximum((x - other.weights[index].numbers[place]).absolute())
+        end
+        for place, x in one.biases[index].numbers
+            most = most.maximum((x - other.biases[index].numbers[place]).absolute())
+        end
+    end
+    return most
+end
+
+function run(way: Text, brief: Boolean, change generator: rng.Rng) returns Apart fails AcceleratorError
+    uses accelerator
+    const largest = 150
+    const many = 200
+    var sizes = [generator.integer(1, to: largest)]
+    for layer in range(1, to: generator.integer(1, to: 3))
+        sizes.add(generator.integer(2, to: largest))
+    end
+    var slow = undercoat.network(sizes, generator: change generator)
+    const before = slow.copy()
+    var learner = undercoat.learner_named(way) else fail AcceleratorError(message: "There is no learner {way}")
+    var fast = try undercoat_gpu.network(slow, learner: learner, brief: brief)
+    var rate = generator.float() * 0.1
+    if way != "steps" and way != "momentum"
+        rate = rate * 0.1
+    end
+
+    const data = generator.bytes(many * sizes[0])
+    var said: Bytes = []
+    var order: List<Integer> = []
+    for place in range(0, below: many)
+        said.add(generator.integer(0, to: sizes[sizes.length() - 1] - 1).to_byte() else 0)
+        order.add(place)
+    end
+    generator.shuffle(change order)
+    const images = try undercoat_gpu.of_bytes(data, columns: sizes[0])
+    const labels = try undercoat_gpu.of_bytes(said, columns: 1)
+    const places = try undercoat_gpu.table(many, columns: 1, kind: undercoat_gpu.Kind.integer)
+    try places.put_integers(order)
+    const off = try undercoat_gpu.floats(many, columns: 1)
+
+    var from = 0
+    var sum: Float = 0.0
+    while from < many
+        const rows = generator.integer(1, to: 70).minimum(many - from)
+        try fast.learn(images, labels: labels, order: places, start: from, rows: rows, off: off, rate: rate)
+        var numbers: List<Float> = []
+        var answers: List<Integer> = []
+        for place in order.slice(from, length: rows)
+            answers.add(said[place].to_integer())
+            for at in range(place * sizes[0], below: (place + 1) * sizes[0])
+                numbers.add(data[at].to_integer().to_float() / 255.0)
+            end
+        end
+        const asked = undercoat.tensor_from(move numbers, shape: [rows, sizes[0]]) else fail trouble_of(error)
+        const wrong = slow.learn(move asked, labels: answers, learner: change learner, rate: rate) else fail trouble_of(error)
+        sum = sum + wrong * rows.to_float()
+        from = from + rows
+    end
+    const learned = try fast.to_network()
+    const apart = Apart(weights: furthest(slow, other: learned), wrong: (sum - try off.total()).absolute() / many.to_float(), moved: furthest(slow, other: before))
+    fast.free()
+    for one in [images.copy(), labels.copy(), places.copy(), off.copy()]
+        one.free()
+    end
+    return apart
+end
+
+function main() fails AcceleratorError
+    uses console, environment
+    uses accelerator
+    const card = try undercoat_gpu.ready()
+    const words = environment.arguments()  // how many networks for each way to learn, a number that they are drawn from, and `brief`
+    const count = words[0].to_integer() else 0
+    const seed = words[1].to_integer() else 0
+    var generator = rng.from_seed(seed)
+    for way in ["steps", "momentum", "adagrad", "rmsprop", "adam", "adamw"]
+        var most = Apart(weights: 0.0, wrong: 0.0, moved: 0.0)
+        for index in range(1, to: count)
+            const one = try run(way, brief: words.length() > 2, generator: change generator)
+            most.weights = most.weights.maximum(one.weights)
+            most.wrong = most.wrong.maximum(one.wrong)
+            most.moved = most.moved.maximum(one.moved)
+        end
+        console.print("{way}: {count} networks, weights at most {most.weights.to_text(places: 7)} apart that moved up to {most.moved.to_text(places: 3)}, how wrong at most {most.wrong.to_text(places: 7)} apart")
+    end
+end

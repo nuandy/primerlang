@@ -40,6 +40,7 @@ with Primer. New to Primer? Start with the [tutorial](tutorial.md).
 - [A store that survives a crash](#a-store-that-survives-a-crash)
 - [Dates and times](#dates-and-times)
 - [Powers, logarithms and angles](#powers-logarithms-and-angles)
+- [Tensors and neural networks](#tensors-and-neural-networks)
 - [Patterns](#patterns)
 - [JSON](#json)
 - [CSV](#csv)
@@ -217,7 +218,7 @@ take type parameters of their own: see [Generics](#generics). Map keys and the i
 - **Decimal:** `to_integer`, `to_float`, `to_text`, `round(places)`, `round_with(places, mode:)`,
   `divided_by(divisor, places:)`, `absolute`, `power(exponent)`, `minimum(other)`,
   `maximum(other)`
-- **Float:** `to_integer`, `to_decimal`, `to_text`, `round(places)`, `floor`, `ceiling`, `absolute`, `square_root`,
+- **Float:** `Float.from_bits(bits)`, and `to_bits`, `to_integer`, `to_decimal`, `to_text`, `round(places)`, `floor`, `ceiling`, `absolute`, `square_root`,
   `power(exponent)`, `exp`, `log`, `log2`, `log10`, `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `minimum(other)`,
   `maximum(other)`. See [Powers, logarithms and angles](#powers-logarithms-and-angles)
 - **Byte, Int8, Int16, Int32, UInt16, UInt32:** `to_integer`, `to_text`, `divided_by`, `absolute` (on the three that
@@ -301,6 +302,7 @@ console.print("{tenth + 0.2}")          // 0.30000000000000004
 | Comparing | `==`, `<` and `sort` work. Because of the rule above every Float compares with every other. A `Float` cannot be a map key. |
 | As text | The shortest text that reads back as the same number: `0.1`, `1500.0`, `1.5e20`. |
 | Rounding | `round(places)` takes 0 to 15 places and rounds halves away from zero. `floor` and `ceiling` give a whole `Float`. |
+| Its bits | `x.to_bits()` is the 64 bits a `Float` is made of (IEEE 754), as a `UInt64`, for writing it to a file exactly as it is. `Float.from_bits(bits)` makes the same `Float` of them. It fails with a `ConversionError` for bits that stand for infinity or for "not a number", because a `Float` is neither. |
 
 #### Byte and Bytes
 
@@ -607,6 +609,7 @@ of these names.
 | `ConversionError` | `message` | `to_integer`, `to_decimal` and `to_float` on a `Text`, `to_text` on `Bytes` that are not UTF-8, and conversions between whole numbers of fixed sizes |
 | `NetError` | `message` | `primer.network` |
 | `ProcessError` | `message` | `primer.process`, when a program cannot be run, or writes more than it may |
+| `AcceleratorError` | `message` | `primer.accelerator`: see [its page](accelerator.md) |
 | `HypervisorError` | `message` | `primer.hypervisor`: see [its page](hypervisor.md) |
 | `Failure` | `message` | Any failure, in a function that says `fails Failure`: see the rule for failures [above](#rules-the-checker-enforces) |
 | `Stopped` | `message`, `line` | Nothing fails with it: it is `error` in the [`stopped` clause](#when-a-task-stops-the-program) of a `together` block |
@@ -956,6 +959,7 @@ everything it calls. The checker holds every function to its lines.
 
 | Effect | What it covers |
 |---|---|
+| `accelerator` | The GPU of a Mac, and its Neural Engine: `primer.accelerator`. What a program for the GPU does is not checked. |
 | `clock` | The time and sleeping: `primer.clock`. A secure connection needs it too, to check the dates of certificates. |
 | `console` | Printing, and reading what is typed: `primer.console`. |
 | `environment` | Environment variables and the program's arguments: `primer.environment`. |
@@ -1715,6 +1719,7 @@ arguments or eight Floats.
 | `primer.environment` | `arguments()`, `variable(name)`, `all()`, `current_directory()` |
 | `primer.network` | `connect(host, port:)`, `listen(host, port:)`: connections over TCP. `bind_udp(host, port:)`: messages over UDP. `trusted_certificates()`. See [The network](#the-network) |
 | `primer.process` | `run(program, arguments:)`, `run_with_input(program, arguments:, input:)`, `run_in(program, arguments:, folder:, environment:)`, `start(program, arguments:)`, `exit(code)`, `watch_signals(names)`, `take_signal()`, `wait_signal()`: runs another program (optionally in a chosen folder with custom environment overrides), exits with a status code, and handles OS signals (`INT`, `TERM`, `HUP`, `USR1`, `USR2`). See [Running other programs](#running-other-programs) |
+| `primer.accelerator` | Tables that a Mac's GPU works on, known by their numbers (`table(size)`, `write`, `write_floats`, `read`, `read_floats`, `free`), programs for it in Metal's language (`build(source)`, `run`, `run_groups`, `finish`), and `answer`, which puts questions to a Core ML model on the Neural Engine: with no C. See [the GPU and the Neural Engine](accelerator.md) |
 | `primer.hypervisor` | `create(memory_mb)` returning an auto-closed `hypervisor.Vm` handle (`write_memory(address, data:)`, `read_memory(address, length:)`, `set_reg(reg, value:)`, `get_reg(reg)`, `set_irq(pending)`, `unmask_vtimer()`, `run()` returning `VmExit`, `mmio_reply(value)`, `close()`): native zero-C ARM64 hardware virtualization via Apple `Hypervisor.framework` on macOS (requires `com.apple.security.hypervisor` entitlement) and `/dev/kvm` on Linux ARM64 |
 | `primer.hardware` | `at(Record, address:)`, `read_word(address)`, `write_word(address, value:)`, `barrier()` and the rest: the memory, the devices and the registers of the machine, for a kernel. See [Kernels](kernel.md#primerhardware-reference) |
 | `primer.log` | `debug(message)`, `info(message)`, `warning(message)`, `error(message)`, each also with `fields:` (either an inline map literal `["name": value, ...]` or any `Map<Text, Showable>` variable): a line of the log, on the error output. See [Logging](#logging) |
@@ -1750,10 +1755,12 @@ arguments or eight Floats.
 | `primer.store` | `open(path)`, `get`, `get_verified`, `get_bytes_verified`, `verify`, `put`, `remove`, `apply`, `keys`, `compact`, and multi-task `SharedStore` (`shared()`, `serve(move db, handle:)`, `stop`) on `primer.store`: keys and values in a crash-safe file. See [A store that survives a crash](#a-store-that-survives-a-crash) |
 | `primer.secrets` | `from_variable(name)`, `from_file(path)`, `from_first_line(path)`, `from_env_file(path, name:)`, and `reveal()` on a `secrets.Secret`: a key, a token or a password read from outside the program straight into a secret record. See [Secrets from outside the program](#secrets-from-outside-the-program) |
 | `primer.math` | `sum_of_products`, `add_matrix_product`, `pi()`, `tau()`, `e()`, `angle(y, x:)` (atan2), `distance(x, y:)` (hypot), `clamp`, `clamp_integer`, `lerp`, `to_radians`, `to_degrees`, `sign`, `sign_integer`, `sinh`, `cosh`, `tanh`, `is_nan`, `is_infinite`, `is_finite`. See [Powers, logarithms and angles](#powers-logarithms-and-angles) |
+| `primer.undercoat` | `tensor(numbers, shape:)`, `zeros`, `filled`, `random` and arithmetic on an `undercoat.Tensor`; `tape()`, whose steps have gradients (`backward`); `network(sizes, generator:)` with `learn` and `scores`; and the learners `plain_steps`, `momentum`, `adagrad`, `rmsprop`, `adam` and `adamw`: tensors and neural networks. See [Tensors and neural networks](#tensors-and-neural-networks) |
+| `primer.undercoat_gpu` | `ready()`, `network(from, learner:, brief:)` with `learn`, `to_network`, `to_core_ml` and `free`, and tables of numbers with what the GPU does to them: networks of `primer.undercoat` on the GPU and the Neural Engine of a Mac |
 | `primer.time` | `from_seconds(seconds)`, `parse(text)`, and `to_text`, `format(pattern)`, `weekday`, `plus_seconds`, `at_offset` and the like on a `time.Moment`. See [Dates and times](#dates-and-times) |
 
-The first ten, `primer.console` to `primer.log`, are built into Primer, because they ask the operating system or the machine for something.
-`primer.collections`, `primer.encoding`, `primer.crypto`, `primer.aead`, `primer.argon2`, `primer.curve25519`, `primer.mldsa`, `primer.mlkem`, `primer.x509`, `primer.der`, `primer.rsa`, `primer.ecdsa`, `primer.modular`, `primer.http`, `primer.https`, `primer.tls`, `primer.url`, `primer.gzip`, `primer.tar`, `primer.math`, `primer.io`, `primer.rng`, `primer.csv`, `primer.json`, `primer.toml`, `primer.semver`, `primer.options`, `primer.paths`, `primer.pattern`, `primer.postgres`, `primer.secrets`, `primer.store` and `primer.time` are written in Primer: `import primer.encoding` reads
+The first eleven, `primer.console` to `primer.log`, are built into Primer, because they ask the operating system or the machine for something.
+`primer.collections`, `primer.encoding`, `primer.crypto`, `primer.aead`, `primer.argon2`, `primer.curve25519`, `primer.mldsa`, `primer.mlkem`, `primer.x509`, `primer.der`, `primer.rsa`, `primer.ecdsa`, `primer.modular`, `primer.http`, `primer.https`, `primer.tls`, `primer.url`, `primer.gzip`, `primer.tar`, `primer.math`, `primer.io`, `primer.rng`, `primer.csv`, `primer.json`, `primer.toml`, `primer.semver`, `primer.options`, `primer.paths`, `primer.pattern`, `primer.postgres`, `primer.secrets`, `primer.store`, `primer.time`, `primer.undercoat` and `primer.undercoat_gpu` are written in Primer: `import primer.encoding` reads
 `library/encoding.primer`, which is checked and compiled with the program's own modules. The rest of the standard library will
 be written the same way, on top of a small built-in core. A program may have a module of its own
 with the name of a library module (`encoding.primer`), but one file cannot import both.
@@ -2168,6 +2175,51 @@ const far = math.distance(dx, y: dy)              // √(dx² + dy²) (hypot)
   machine, and give the nearest Float, but in very rare cases of a result almost exactly halfway between
   two. `square_root`, `floor`, `ceiling`, `absolute` and `round` are exact or correctly rounded everywhere. A test compares such results with
   `round(places)`, or within a margin.
+
+### Tensors and neural networks
+
+`primer.undercoat` has tensors, which are blocks of Floats with any number of dimensions; gradients, which say
+how much each number that went into a calculation changes what came out; and networks that learn by them:
+
+```
+import primer.rng
+import primer.undercoat
+
+// Learns "one or the other, but not both".
+function main() fails undercoat.ShapeError
+    uses console
+    const questions = try undercoat.tensor([0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0], shape: [4, 2])
+    const answers = [0, 1, 1, 0]
+    var generator = rng.from_seed(1)
+    var network = undercoat.network([2, 16, 2], generator: change generator)
+    var learner = undercoat.adam()
+    for step in range(0, below: 200)
+        const wrong = try network.learn(questions.copy(), labels: answers, learner: change learner, rate: 0.02)
+    end
+    console.print("{undercoat.answers(try network.scores(questions))}")  // [0, 1, 1, 0]
+end
+```
+
+A calculation of any other kind is written on a tape, which remembers its steps:
+
+```
+var tape = undercoat.tape()
+const x = tape.variable(undercoat.single(3.0))
+const y = try tape.add(try tape.multiply(x, by: x), with: x)  // x * x + x
+const slopes = try tape.backward(y)
+console.print("{tape.result(y)} {slopes.for_value(x)}")       // 12.0 7.0
+```
+
+| Detail | |
+|---|---|
+| Shapes | Those that do not go together are a `ShapeError`, which the caller has to deal with. A side of 1, or one that is missing in front, is repeated, as NumPy and PyTorch do it. |
+| On every machine | The same program gives the same numbers, to the last bit, on any number of cores. |
+| Learners | A learner remembers something for each number that it changes, so each network needs its own. `learner.improve` changes the variables of any tape, for a network that is not made of layers. |
+| On the GPU | `primer.undercoat_gpu` takes a network over: a Mac with Apple's processors and macOS 26 or later. The GPU has numbers of 32 bits and rounds in its own way, so its results are not the same to the last digit. It uses the effect `accelerator`. |
+| What is missing | There is one way to say how wrong a network is, for choosing among answers (`cross_entropy`). Only a network of layers can be given to the GPU as it is; one of another kind is put together from its tables. |
+
+[examples/undercoat](../examples/undercoat/README.md) has networks that read handwritten digits, and a language
+model that learns from Shakespeare's plays.
 
 ### Patterns
 

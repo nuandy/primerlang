@@ -2461,10 +2461,17 @@ function reserve()
 end
 
 // Each thread has free blocks of its own, a list for each power of 2, after its task's record and its 192
-// bytes (`own_heads`): it takes one, and gives one back, with no lock. A block another thread made goes
-// to the list of the thread that gives it back, which is as good. Only when its list is empty does a
-// thread take the lock, for blocks given back to all, or new ones from the stretch, several at once if
-// they are small. A thread that ends gives its lists to all (`give_all_back`).
+// bytes (`own_heads`): it takes one, and gives one back, with no lock. A block another thread made goes to the
+// list of the thread that gives it back. A free block has the next one of its list (at 8).
+//
+// Now and then the whole list goes to all, and a new one begins (`free_marked`): or else what tasks make and hand
+// to the one that started them would pile up there, while each new task took new memory. A list has some 256 KB
+// by then, or one block if that is larger. It is not counted, which would take time for every block: a few blocks
+// are marked when they are made (`mark_of`), and one of those ends the list. Its power has 64 added to it.
+//
+// The lists given to all are linked by the first block of each (at 24), from the words of the program's own place.
+// Only when its own list is empty does a thread take the lock, for a list given to all, or new blocks from the
+// stretch, several at once if they are small. A thread that ends gives its lists to all (`give_all_back`).
 public function allocate(size: Integer) returns Integer
     uses hardware
     // The least power of 2 that holds it and its 8 bytes. The smallest by comparisons, which the processor
@@ -2482,7 +2489,7 @@ public function allocate(size: Integer) returns Integer
     const block = memory.read_integer(head, at: 0)
     if block != 0  // first, so that nothing it has lives through the call below
         memory.write_integer(head, at: 0, value: memory.read_integer(memory.as_address(block), at: 8))
-        memory.write_integer(memory.as_address(block), at: 0, value: power)
+        memory.write_integer(memory.as_address(block), at: 0, value: 0 - memory.read_integer(memory.as_address(block), at: 0))
         return block + 8
     end
     return allocate_shared(power)
@@ -2492,6 +2499,16 @@ end
 function own_heads() returns memory.Address
     uses hardware
     return memory.as_address(current_task() + 224)
+end
+
+// What is written at the start of a block of power p: p, and 64 more if the block ends a list. That is one in as
+// many as make 256 KB, by the bits of its address, mixed so that no order in which blocks are made leaves them
+// all out.
+function mark_of(block: Integer, power: Integer) returns Integer
+    if block.bit_xor(block.shifted_right(18)).bit_and(262143).shifted_right(power) == 0
+        return power + 64
+    end
+    return power
 end
 
 function allocate_shared(power: Integer) returns Integer
@@ -2504,7 +2521,8 @@ function allocate_shared(power: Integer) returns Integer
     const shared = 24 + 8 * power
     var block = state_word(shared)
     if block != 0
-        set_state_word(shared, value: memory.read_integer(memory.as_address(block), at: 8))
+        set_state_word(shared, value: memory.read_integer(memory.as_address(block), at: 24))
+        memory.write_integer(head, at: 0, value: memory.read_integer(memory.as_address(block), at: 8))  // the rest of the list is this thread's now
     else
         const size = 1.shifted_left(power)
         var count = 1
@@ -2522,14 +2540,14 @@ function allocate_shared(power: Integer) returns Integer
         var n = count - 1
         while n >= 1
             const other = memory.as_address(block + n * size)
-            memory.write_integer(other, at: 0, value: 0 - power)
+            memory.write_integer(other, at: 0, value: 0 - mark_of(block + n * size, power: power))
             memory.write_integer(other, at: 8, value: memory.read_integer(head, at: 0))
             memory.write_integer(head, at: 0, value: memory.as_integer(other))
             n = n - 1
         end
     end
     unlock(1032)
-    memory.write_integer(memory.as_address(block), at: 0, value: power)
+    memory.write_integer(memory.as_address(block), at: 0, value: mark_of(block, power: power))
     return block + 8
 end
 
@@ -2546,20 +2564,23 @@ public function grow(address: Integer, size: Integer) returns Integer
         return 0
     end
     const block = address - 8
-    const power = memory.read_integer(memory.as_address(block), at: 0)
+    const power = memory.read_integer(memory.as_address(block), at: 0).bit_and(63)
     if power < 5 or power > 40
         return 0
     end
     if want <= power
         return 1
     end
+    if memory.read_integer(memory.offset_words(own_heads(), count: want), at: 0) != 0  // a free block of that size is waiting: were it left, a loop that makes a list and drops it would take new memory each time
+        return 0
+    end
     const old_size = 1.shifted_left(power)
     const new_size = 1.shifted_left(want)
     lock(1032)
     var grew = 0
-    if block + old_size == state_word(8) and block + new_size <= state_word(16)
+    if state_word(24 + 8 * want) == 0 and block + old_size == state_word(8) and block + new_size <= state_word(16)
         set_state_word(8, value: block + new_size)
-        memory.write_integer(memory.as_address(block), at: 0, value: want)
+        memory.write_integer(memory.as_address(block), at: 0, value: mark_of(block, power: want))
         grew = 1
     end
     unlock(1032)
@@ -2574,7 +2595,8 @@ public function free(address: Integer)
     const block = memory.as_address(address - 8)
     const power = memory.read_integer(block, at: 0)
     if power < 5 or power > 40
-        stop_traced("Memory was given back when it was not in use: a mistake of the compiler.")
+        free_marked(block, marked: power)
+        return
     end
     if memory.read_integer(memory.as_address(current_task() + 552), at: 0) > 0  // inside a secret: zeros first
         var at = 8
@@ -2590,6 +2612,34 @@ public function free(address: Integer)
     memory.write_integer(head, at: 0, value: memory.as_integer(block))
 end
 
+// The end of `free` for a block that ends the thread's list: that goes to all, and the block begins a new one.
+function free_marked(block: memory.Address, marked: Integer)
+    uses hardware
+    const power = marked - 64
+    if power < 5 or power > 40
+        stop_traced("Memory was given back when it was not in use: a mistake of the compiler.")
+    end
+    if memory.read_integer(memory.as_address(current_task() + 552), at: 0) > 0  // inside a secret: zeros first
+        var at = 8
+        const size = 1.shifted_left(power)
+        while at < size
+            memory.write_integer(block, at: at, value: 0)
+            at = at + 8
+        end
+    end
+    const head = memory.offset_words(own_heads(), count: power)
+    const first = memory.read_integer(head, at: 0)
+    if first != 0
+        lock(1032)
+        memory.write_integer(memory.as_address(first), at: 24, value: state_word(24 + 8 * power))
+        set_state_word(24 + 8 * power, value: first)
+        unlock(1032)
+    end
+    memory.write_integer(block, at: 0, value: 0 - marked)
+    memory.write_integer(block, at: 8, value: 0)
+    memory.write_integer(head, at: 0, value: memory.as_integer(block))
+end
+
 // The free blocks of a thread that ends, to the lists of all.
 function give_all_back(task: Integer)
     uses hardware
@@ -2599,12 +2649,8 @@ function give_all_back(task: Integer)
         const head = memory.as_address(task + 224 + 8 * power)
         const first = memory.read_integer(head, at: 0)
         if first != 0
-            var last = first
-            while memory.read_integer(memory.as_address(last), at: 8) != 0
-                last = memory.read_integer(memory.as_address(last), at: 8)
-            end
             const shared = 24 + 8 * power
-            memory.write_integer(memory.as_address(last), at: 8, value: state_word(shared))
+            memory.write_integer(memory.as_address(first), at: 24, value: state_word(shared))
             set_state_word(shared, value: first)
             memory.write_integer(head, at: 0, value: 0)
         end
@@ -8763,4 +8809,58 @@ public function vm_run(vm: Integer, line: Integer) returns VmExit fails Hypervis
         return VmExit(kind: 5, address: 0, size: 0, reg: 0, value: 2214592520, pc: pc)
     end
     return VmExit(kind: 6, address: 0, size: reason, reg: 0, value: 0, pc: pc)
+end
+
+// ----- the accelerators of a Mac (`primer.accelerator`), which Linux has none of -----
+
+function no_accelerator() returns AcceleratorError
+    return AcceleratorError(message: "There is no accelerator here that Primer knows: it takes a Mac with Apple's processors.")
+end
+
+public function accelerator_name(line: Integer) returns Text fails AcceleratorError
+    fail no_accelerator()
+end
+
+public function accelerator_build(source: Text, line: Integer) fails AcceleratorError
+    fail no_accelerator()
+end
+
+public function accelerator_table(size: Integer, line: Integer) returns Integer fails AcceleratorError
+    fail no_accelerator()
+end
+
+public function accelerator_free(table: Integer, line: Integer)
+    return
+end
+
+public function accelerator_write(table: Integer, at: Integer, data: Bytes, line: Integer) fails AcceleratorError
+    fail no_accelerator()
+end
+
+public function accelerator_write_floats(table: Integer, at: Integer, numbers: List<Float>, line: Integer) fails AcceleratorError
+    fail no_accelerator()
+end
+
+public function accelerator_read(table: Integer, at: Integer, length: Integer, line: Integer) returns Bytes fails AcceleratorError
+    fail no_accelerator()
+end
+
+public function accelerator_read_floats(table: Integer, at: Integer, count: Integer, line: Integer) returns List<Float> fails AcceleratorError
+    fail no_accelerator()
+end
+
+public function accelerator_run(program: Text, tables: List<Integer>, whole: List<Integer>, numbers: List<Float>, count: Integer, line: Integer) fails AcceleratorError
+    fail no_accelerator()
+end
+
+public function accelerator_run_groups(program: Text, tables: List<Integer>, whole: List<Integer>, numbers: List<Float>, across: Integer, down: Integer, threads: Integer, line: Integer) fails AcceleratorError
+    fail no_accelerator()
+end
+
+public function accelerator_finish(line: Integer) fails AcceleratorError
+    fail no_accelerator()
+end
+
+public function accelerator_answer(model: Bytes, input: Text, questions: Bytes, rows: Integer, columns: Integer, output: Text, choices: Integer, line: Integer) returns List<Float> fails AcceleratorError
+    fail no_accelerator()
 end

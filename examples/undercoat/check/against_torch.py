@@ -24,7 +24,7 @@ def graph(seed):
     for _ in range(r.randint(3,22)):
         i=r.randrange(len(vals)); a=vals[i]
         if a.abs().max()>30: i=put('tanh',i,val=torch.tanh(a)); a=vals[i]
-        op=r.choice(['add','subtract','multiply','divide','matrix_multiply','matrix_multiply','scale','exp','log','tanh','sigmoid','relu','total','total_along','mean','reshape','transpose','same'])
+        op=r.choice(['add','subtract','multiply','divide','matrix_multiply','matrix_multiply','scale','exp','log','tanh','sigmoid','relu','total','total_along','mean','reshape','transpose','same','swap','rows_at','chances','even_out','stacks','stacks'])
         if op in('add','subtract','multiply','divide'):
             fit=[j for j,b in enumerate(vals) if ok(a.shape,b.shape)]
             j=r.choice(fit) if r.random()<.6 else fresh(broken(list(a.shape),r))
@@ -42,6 +42,7 @@ def graph(seed):
         elif op=='scale': k=r.gauss(0,1); put(op,i,number=k,val=a*k)
         elif op=='exp': t=put('tanh',i,val=torch.tanh(a)); put(op,t,val=torch.exp(vals[t]))
         elif op=='log': t=put('sigmoid',i,val=torch.sigmoid(a)); put(op,t,val=torch.log(vals[t]))
+        elif op=='relu' and lines[i]['name']!='relu' and (a.abs()<1e-9).any(): continue   # 0 but for rounding: which side of it is chance
         elif op in('tanh','sigmoid','relu'): put(op,i,val=getattr(torch,op)(a))
         elif op=='total': put(op,i,val=a.sum())
         elif op=='mean': put(op,i,val=a.mean())
@@ -49,6 +50,14 @@ def graph(seed):
         elif op=='reshape':
             n=a.numel(); d=r.choice([d for d in range(1,n+1) if n%d==0]); s=r.choice([[d,n//d],[n],[1,d,n//d]]); put(op,i,shape=s,val=a.reshape(s))
         elif op=='transpose' and a.dim()==2: put(op,i,val=a.T)
+        elif op=='swap' and a.dim(): s=[r.randrange(a.dim()),r.randrange(a.dim())]; put(op,i,shape=s,val=a.transpose(*s))
+        elif op=='rows_at':
+            i=r.choice([j for j,b in enumerate(vals) if b.dim()==2]); a=vals[i]; s=[r.randrange(a.shape[0]) for _ in range(r.randint(1,7))]; put(op,i,shape=s,val=a[s])
+        elif op=='chances' and a.dim(): put(op,i,val=torch.softmax(a,-1))
+        elif op=='even_out' and a.dim(): put(op,i,val=torch.nn.functional.layer_norm(a,a.shape[-1:]))
+        elif op=='stacks':
+            deep=[j for j,b in enumerate(vals) if b.dim()>2]; i=r.choice(deep) if deep and r.random()<.5 else fresh([r.randint(1,3) for _ in range(r.randint(1,2))]+[r.randint(1,6),r.randint(1,6)]); a=vals[i]
+            j=fresh((list(a.shape[:-2]) if r.random()<.6 else [])+[a.shape[-1],r.randint(1,7)]); put('matrix_multiply',i,j,val=a@vals[j])
     # one number that depends on several: the sum of a few totals
     s=None
     for i in r.sample(range(len(vals)),min(4,len(vals)))+[len(vals)-1]:

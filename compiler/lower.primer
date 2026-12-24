@@ -1575,7 +1575,7 @@ end
 // Whether a call of a standard module is one that the platform of a program built natively does: in
 // `primer.linux`, as `files_read` for `files.read`. One that it does not is refused here, with its line.
 function is_platform_call(change state: Lowering, fact: checker.CallFact, e: tree.Expr) returns Boolean
-    if not ["files", "environment", "clock", "process", "console", "random", "network", "hypervisor"].contains(fact.module) or (fact.module == "console" and fact.name == "print")
+    if not ["files", "environment", "clock", "process", "console", "random", "network", "hypervisor", "accelerator"].contains(fact.module) or (fact.module == "console" and fact.name == "print")
         return false
     end
     if state.platform.is_empty()
@@ -6870,6 +6870,19 @@ function otherwise(change state: Lowering, e: tree.Expr, subject: tree.Expr, han
             else
         end
     end
+    if not is_call and fact.kind == "float_from_bits"  // `Float.from_bits(bits)`: the same word, if it is one of a Float
+        match subject.kind
+            case call(callee, arguments)
+                const bits = borrow(change state, e: arguments[0].value)
+                step(change state, made: ir.Step.jump_if_zero(value: called(change state, name: kernel_function("are_bits_of_float"), arguments: [bits]), target: failed))
+                step(change state, made: ir.Step.copy(into: made, from: bits))
+                message_maker = kernel_function("no_float_message")
+                failure = whole(change state, number: 0)
+                failure_type = fact.fails[0].copy()
+                is_call = true
+            else
+        end
+    end
     if not is_call and fact.kind == "method" and not fact.fails.is_empty()
         match subject.kind
             case call(callee, arguments)
@@ -9386,6 +9399,8 @@ function float_method(change state: Lowering, e: tree.Expr, receiver: tree.Expr,
         return number_text_with(change state, kind: 2, value: value, arguments: arguments, line: e.line)
     else if name == "to_integer"
         return plain(operated(change state, operator: "float_to_integer", left: value, right: zero, line: e.line))
+    else if name == "to_bits"  // the same word
+        return plain(value)
     else if name == "floor" or name == "ceiling" or name == "absolute" or name == "square_root"
         var operator = "float_floor"
         if name == "ceiling"
