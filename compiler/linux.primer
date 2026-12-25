@@ -8471,7 +8471,14 @@ function remove_held()
     end
 end
 
-// ----- hardware hypervisor (`primer.hypervisor` via Linux ARM64 /dev/kvm) -----
+// ----- hardware hypervisor (`primer.hypervisor` via Linux's /dev/kvm) -----
+//
+// What a VM is, in words: 24 its task; 48 and 56 its memory, and how much; 64 where the guest has it; 72, 96
+// and 120 the files of its processor, of KVM and of it; 80 and 104 the processor's kvm_run, and its size;
+// 88 whether it is open; 112 whether the guest's timer was told of; 128 whether it is of an x86-64 machine;
+// 136 whether an interrupt waits to be given to that; 144, 152, 184 and 192 the timer of `vm.set_timer`: its
+// number and 1, the task it is for, how long it is to run, and whether it runs; 160 to 183 what is asked of
+// KVM; and from 208 the registers of an x86-64 processor, on their way.
 
 function vm_cleanup(vm: Integer)
     if vm == 0
@@ -8482,6 +8489,7 @@ function vm_cleanup(vm: Integer)
         return
     end
     memory.write_integer(memory.as_address(vm), at: 88, value: 0)
+    vm_timer_gone(vm)
     const run_ptr = memory.read_integer(memory.as_address(vm), at: 80)
     const run_size = memory.read_integer(memory.as_address(vm), at: 104)
     if run_ptr != 0 and run_size > 0
@@ -8496,7 +8504,8 @@ function vm_cleanup(vm: Integer)
     const ram = memory.read_integer(memory.as_address(vm), at: 48)
     const ram_size = memory.read_integer(memory.as_address(vm), at: 56)
     if ram != 0
-        const _ = call(215, first: ram, second: ram_size, third: 0)  // munmap guest RAM
+        const more = memory.read_integer(memory.as_address(vm), at: 128) * 0x4000  // the first tables of x86-64
+        const _ = call(215, first: ram, second: ram_size + more, third: 0)         // munmap guest RAM
         memory.write_integer(memory.as_address(vm), at: 48, value: 0)
     end
     const vm_fd = memory.read_integer(memory.as_address(vm), at: 120)
@@ -8574,6 +8583,9 @@ public function hypervisor_create(memory_mb: Integer, line: Integer) returns Int
     if kvm_fd < 0
         fail HypervisorError(message: "Cannot open /dev/kvm (errno {-kvm_fd}).")
     end
+    if call(29, first: kvm_fd, second: 44547, third: 4) > 0  // KVM_CHECK_EXTENSION, KVM_CAP_SET_TSS_ADDR: only an x86-64 processor has it
+        return try created_x86(kvm_fd, memory_mb: memory_mb)
+    end
     // The guest has no interrupt controller of KVM's: the program is told of its timer, and gives it its
     // interrupts, as on macOS. A controller of KVM's would have to be the one the machine has, which is
     // GICv2 on few.
@@ -8640,9 +8652,9 @@ public function hypervisor_create(memory_mb: Integer, line: Integer) returns Int
         fail HypervisorError(message: "Cannot mmap kvm_run.")
     end
 
-    const vm = allocate(208)
+    const vm = allocate(352)
     var z = 0
-    while z < 208
+    while z < 352
         memory.write_integer(memory.as_address(vm), at: z, value: 0)
         z = z + 8
     end
@@ -8661,13 +8673,331 @@ public function hypervisor_create(memory_mb: Integer, line: Integer) returns Int
 
     // Initialize EL1h CPSR = 0x3c5
     vm_set_reg(vm, reg: 33, value: 965)
+    vm_of_task(vm)
+    return vm
+end
+
+// The task has the VM, and closes it if it ends before.
+function vm_of_task(vm: Integer)
+    uses hardware
     const task = current_task()
     memory.write_integer(memory.as_address(vm), at: 24, value: task)
     if memory.read_integer(memory.as_address(task + 584), at: 0) == 0
         memory.write_address(memory.as_address(task + 584), at: 0, value: kernel.list_new(2))
     end
     kernel.list_add(memory.read_address(memory.as_address(task + 584), at: 0), value: vm)
+end
+
+// Zeros in `size` bytes, a multiple of 8.
+function zeroed(address: Integer, size: Integer)
+    var at = 0
+    while at < size
+        memory.write_integer(memory.as_address(address), at: at, value: 0)
+        at = at + 8
+    end
+end
+
+// ----- a VM on x86-64 -----
+//
+// Its memory is where an ARM64 guest has it, from 0x4000_0000, and it starts as compiler/x64.primer's `kernel`
+// wants: in 64-bit mode, interrupts off, with the first 2 GB mapped where they are. The tables for that are not
+// in the guest's memory but above it, in four pages of their own from 0xFFF0_0000. What a device is on ARM64
+// may be a port here.
+
+function first_tables_x86() returns Integer
+    return 0xFFF0_0000
+end
+
+// A piece of the guest's memory: where the guest has it, and where this program does.
+function kvm_region(vm_fd: Integer, slot: Integer, base: Integer, size: Integer, at: Integer) returns Integer
+    uses hardware
+    const region = allocate(32)
+    memory.write_integer(memory.as_address(region), at: 0, value: slot)
+    memory.write_integer(memory.as_address(region), at: 8, value: base)
+    memory.write_integer(memory.as_address(region), at: 16, value: size)
+    memory.write_integer(memory.as_address(region), at: 24, value: at)
+    const given = call(29, first: vm_fd, second: 1075883590, third: region)  // KVM_SET_USER_MEMORY_REGION
+    free(region)
+    return given
+end
+
+// The guest gets the processor's features that KVM can give it.
+function kvm_features(kvm_fd: Integer, vcpu_fd: Integer) returns Integer
+    uses hardware
+    const most = 256
+    const list = allocate(8 + most * 40)
+    zeroed(list, size: 8 + most * 40)
+    memory.write_integer(memory.as_address(list), at: 0, value: most)
+    var given = call(29, first: kvm_fd, second: 0xC008_AE05, third: list)  // KVM_GET_SUPPORTED_CPUID
+    if given >= 0
+        given = call(29, first: vcpu_fd, second: 0x4008_AE90, third: list)  // KVM_SET_CPUID2
+    end
+    free(list)
+    return given
+end
+
+// A segment, as KVM has them: 24 bytes. `kind` is its type; `rest` its dpl, db, s, l, g, avl and `unusable`, a
+// byte each, the lowest first.
+function segment_put(at: Integer, limit: Integer, selector: Integer, kind: Integer, rest: Integer)
+    memory.write_integer(memory.as_address(at), at: 0, value: 0)
+    memory.write_integer(memory.as_address(at), at: 8, value: limit + selector.shifted_left(32) + kind.shifted_left(48) + 1.shifted_left(56))
+    memory.write_integer(memory.as_address(at), at: 16, value: rest)
+end
+
+// 64-bit mode, as a kernel of Primer's starts (compiler/x64.primer).
+function kvm_long_mode(vcpu_fd: Integer) returns Integer
+    uses hardware
+    const all = allocate(312)                                              // kvm_sregs
+    var given = call(29, first: vcpu_fd, second: 0x8138_AE83, third: all)  // KVM_GET_SREGS
+    if given >= 0
+        segment_put(all, limit: 0xFFFF_FFFF, selector: 8, kind: 11, rest: 0x1_0101_0000)  // cs: s, l, g
+        for one in range(1, to: 5)                                                        // ds, es, fs, gs, ss: db, s, g
+            segment_put(all + one * 24, limit: 0xFFFF_FFFF, selector: 16, kind: 3, rest: 0x1_0001_0100)
+        end
+        segment_put(all + 144, limit: 103, selector: 0, kind: 11, rest: 0)                // tr
+        segment_put(all + 168, limit: 0, selector: 0, kind: 2, rest: 1.shifted_left(48))  // ldt: none
+        for one in range(0, to: 3)                                                        // no gdt, no idt: the kernel makes them
+            memory.write_integer(memory.as_address(all), at: 192 + one * 8, value: 0)
+        end
+        memory.write_integer(memory.as_address(all), at: 224, value: 0x8001_0033)  // cr0: PG, WP, NE, ET, MP, PE
+        memory.write_integer(memory.as_address(all), at: 240, value: first_tables_x86())
+        memory.write_integer(memory.as_address(all), at: 248, value: 0x20)         // cr4: PAE
+        memory.write_integer(memory.as_address(all), at: 264, value: 0xD00)        // efer: NXE, LMA, LME
+        given = call(29, first: vcpu_fd, second: 0x4138_AE84, third: all)          // KVM_SET_SREGS
+    end
+    free(all)
+    return given
+end
+
+// The tables the guest starts with: the first 2 GB, in pages of 2 MB, written and run.
+function first_tables_put(at: Integer)
+    const base = first_tables_x86()
+    memory.write_integer(memory.as_address(at), at: 0, value: base + 0x1023)
+    for one in range(0, to: 1)
+        memory.write_integer(memory.as_address(at), at: 0x1000 + one * 8, value: base + 0x2023 + one * 0x1000)
+    end
+    var page = 0
+    while page < 1024
+        memory.write_integer(memory.as_address(at), at: 0x2000 + page * 8, value: page * 0x20_0000 + 0xE3)
+        page = page + 1
+    end
+end
+
+function created_x86(kvm_fd: Integer, memory_mb: Integer) returns Integer fails HypervisorError
+    uses hardware
+    const vm_fd = call(29, first: kvm_fd, second: 44545, third: 0)  // KVM_CREATE_VM
+    if vm_fd < 0
+        const closed = close(kvm_fd)
+        fail HypervisorError(message: "KVM_CREATE_VM failed (errno {-vm_fd}).")
+    end
+    const base = 0x4000_0000
+    const size = memory_mb * 1048576
+    const whole = size + 0x4000                                                                              // with the first tables after it
+    const ram = memory.system_call(222, first: 0, second: whole, third: 3, fourth: 34, fifth: -1, sixth: 0)  // mmap PROT_RW MAP_PRIVATE|MAP_ANON
+    if ram < 0 and ram > -4096
+        const closed = close(vm_fd)
+        const closed_too = close(kvm_fd)
+        fail HypervisorError(message: "Cannot allocate {memory_mb} MB guest RAM.")
+    end
+    first_tables_put(ram + size)
+    const placed = call(29, first: vm_fd, second: 0xAE47, third: 0xFFFB_D000)  // KVM_SET_TSS_ADDR: Intel's wants three pages for itself
+    var what = "KVM_SET_USER_MEMORY_REGION"
+    var given = kvm_region(vm_fd, slot: 0, base: base, size: size, at: ram)
+    if given >= 0
+        given = kvm_region(vm_fd, slot: 1, base: first_tables_x86(), size: 0x4000, at: ram + size)
+    end
+    var vcpu_fd = -1
+    if given >= 0
+        what = "KVM_CREATE_VCPU"
+        vcpu_fd = call(29, first: vm_fd, second: 44609, third: 0)
+        given = vcpu_fd
+    end
+    if given >= 0
+        what = "KVM_SET_CPUID2"
+        given = kvm_features(kvm_fd, vcpu_fd: vcpu_fd)
+    end
+    if given >= 0
+        what = "KVM_SET_SREGS"
+        given = kvm_long_mode(vcpu_fd)
+    end
+    const run_size = call(29, first: kvm_fd, second: 44548, third: 0)  // KVM_GET_VCPU_MMAP_SIZE
+    var run_ptr = 0
+    if given >= 0
+        what = "The mmap of kvm_run"
+        run_ptr = memory.system_call(222, first: 0, second: run_size, third: 3, fourth: 1, fifth: vcpu_fd, sixth: 0)  // MAP_SHARED
+        if run_ptr < 0 and run_ptr > -4096
+            given = run_ptr
+        end
+    end
+    if given < 0
+        kvm_undone(kvm_fd, vm_fd: vm_fd, vcpu_fd: vcpu_fd, ram: ram, ram_size: whole)
+        fail HypervisorError(message: "{what} failed (errno {-given}).")
+    end
+    if call(29, first: kvm_fd, second: 44547, third: 74).bit_and(1) != 0  // KVM_CAP_SYNC_REGS: the registers come with each exit
+        memory.write_integer(memory.as_address(run_ptr), at: 288, value: 1)
+    end
+    const vm = allocate(352)
+    zeroed(vm, size: 352)
+    memory.write_integer(memory.as_address(vm), at: 0, value: -1)
+    memory.write_integer(memory.as_address(vm), at: 40, value: 3)
+    memory.write_integer(memory.as_address(vm), at: 48, value: ram)
+    memory.write_integer(memory.as_address(vm), at: 56, value: size)
+    memory.write_integer(memory.as_address(vm), at: 64, value: base)
+    memory.write_integer(memory.as_address(vm), at: 72, value: vcpu_fd)
+    memory.write_integer(memory.as_address(vm), at: 80, value: run_ptr)
+    memory.write_integer(memory.as_address(vm), at: 88, value: 1)
+    memory.write_integer(memory.as_address(vm), at: 96, value: kvm_fd)
+    memory.write_integer(memory.as_address(vm), at: 104, value: run_size)
+    memory.write_integer(memory.as_address(vm), at: 120, value: vm_fd)
+    memory.write_integer(memory.as_address(vm), at: 128, value: 1)
+    vm_set_reg(vm, reg: 33, value: 2)  // rflags
+    vm_of_task(vm)
     return vm
+end
+
+// Where a register is in KVM's kvm_regs, in words, or -1: 0 to 15 are the processor's own numbers (rax, rcx,
+// rdx, rbx, rsp, rbp, rsi, rdi, r8 to r15), and 31, 32 and 33 rsp, rip and rflags, as on ARM64.
+function x86_place(reg: Integer) returns Integer
+    if reg >= 8 and reg <= 15
+        return reg
+    else if reg >= 0 and reg < 8
+        return [0, 2, 3, 1, 6, 7, 4, 5][reg]
+    else if reg == 31
+        return 6
+    else if reg == 32
+        return 16
+    else if reg == 33
+        return 17
+    end
+    return -1
+end
+
+function x86_registers_read(vm: Integer) returns Boolean
+    return call(29, first: memory.read_integer(memory.as_address(vm), at: 72), second: 0x8090_AE81, third: vm + 208) >= 0  // KVM_GET_REGS
+end
+
+// Where the guest is.
+function x86_pc(vm: Integer, run_ptr: Integer) returns Integer
+    if memory.read_integer(memory.as_address(run_ptr), at: 288) != 0
+        return memory.read_integer(memory.as_address(run_ptr), at: 432)
+    end
+    return vm_get_reg(vm, reg: 32)
+end
+
+// An interrupt that waits is given to the guest when it takes one, with the vector 32: until then KVM is asked
+// to say when it does.
+function x86_interrupt(vm: Integer, run_ptr: Integer)
+    if memory.read_integer(memory.as_address(vm), at: 136) == 0
+        memory.write_byte(memory.as_address(run_ptr), at: 0, value: 0)
+        return
+    end
+    if memory.read_byte(memory.as_address(run_ptr), at: 12) != 0 and memory.read_byte(memory.as_address(run_ptr), at: 13) != 0
+        memory.write_integer(memory.as_address(vm), at: 160, value: 32)
+        const given = call(29, first: memory.read_integer(memory.as_address(vm), at: 72), second: 0x4004_AE86, third: vm + 160)  // KVM_INTERRUPT
+        if given >= 0
+            memory.write_integer(memory.as_address(vm), at: 136, value: 0)
+            memory.write_byte(memory.as_address(run_ptr), at: 0, value: 0)
+            return
+        end
+    end
+    memory.write_byte(memory.as_address(run_ptr), at: 0, value: 1)  // request_interrupt_window
+end
+
+// What ended a run of an x86-64 guest.
+function x86_exit(vm: Integer, run_ptr: Integer, reason: Integer) returns VmExit
+    const pc = x86_pc(vm, run_ptr: run_ptr)
+    if reason == 2  // KVM_EXIT_IO
+        const first = memory.read_integer(memory.as_address(run_ptr), at: 32)
+        const width = first.shifted_right(8).bit_and(255)
+        const port = first.shifted_right(16).bit_and(0xFFFF)
+        if first.shifted_right(32) != 1  // several at once, which only `rep` makes
+            return VmExit(kind: 6, address: port, size: reason, reg: 0, value: 0, pc: pc)
+        end
+        if first.bit_and(255) == 0
+            return VmExit(kind: 7, address: port, size: width, reg: 0, value: 0, pc: pc)
+        end
+        const written = memory.read_integer(memory.as_address(run_ptr + memory.read_integer(memory.as_address(run_ptr), at: 40)), at: 0)
+        return VmExit(kind: 8, address: port, size: width, reg: 0, value: written.bit_and(1.shifted_left(width * 8) - 1), pc: pc)
+    end
+    return VmExit(kind: 6, address: 0, size: reason, reg: 0, value: 0, pc: pc)
+end
+
+// ----- the timer of `vm.set_timer` -----
+//
+// `vm.run` ends after a time that the program sets, whatever the guest does: a timer of Linux sends this
+// thread a signal, 40, which it takes only while KVM runs the guest (KVM_SET_SIGNAL_MASK), and which is then
+// taken from it with no handler run. So one that comes just before the guest runs is not lost.
+
+function vm_timer_signal() returns Integer
+    return 40
+end
+
+// Takes the signal if it came. Whether it did.
+function vm_timer_taken(vm: Integer) returns Boolean
+    memory.write_integer(memory.as_address(vm), at: 160, value: 1.shifted_left(vm_timer_signal() - 1))
+    memory.write_integer(memory.as_address(vm), at: 168, value: 0)
+    memory.write_integer(memory.as_address(vm), at: 176, value: 0)
+    return memory.system_call(137, first: vm + 160, second: 0, third: vm + 168, fourth: 8, fifth: 0, sixth: 0) == vm_timer_signal()  // rt_sigtimedwait, with no wait
+end
+
+function vm_timer_gone(vm: Integer)
+    const timer = memory.read_integer(memory.as_address(vm), at: 144) - 1
+    if timer >= 0
+        const gone = call(111, first: timer, second: 0, third: 0)  // timer_delete
+        memory.write_integer(memory.as_address(vm), at: 144, value: 0)
+        const taken = vm_timer_taken(vm)
+    end
+end
+
+// The timer that `vm.set_timer` asked for, for the thread that runs the guest. Below 0 if Linux refuses it.
+function vm_timer_begun(vm: Integer) returns Integer
+    uses hardware
+    const vcpu_fd = memory.read_integer(memory.as_address(vm), at: 72)
+    const room = allocate(64)
+    zeroed(room, size: 64)
+    var given = 0
+    if memory.read_integer(memory.as_address(vm), at: 144) == 0
+        memory.write_integer(memory.as_address(room), at: 0, value: 1.shifted_left(vm_timer_signal() - 1))
+        given = memory.system_call(135, first: 0, second: room, third: room + 24, fourth: 8, fifth: 0, sixth: 0)  // rt_sigprocmask: blocked, but in the guest
+        if given >= 0
+            memory.write_integer(memory.as_address(room), at: 16, value: 8.shifted_left(32))  // the length, just before the set
+            const before = memory.read_integer(memory.as_address(room), at: 24)
+            memory.write_integer(memory.as_address(room), at: 24, value: before.bit_and(1.shifted_left(vm_timer_signal() - 1).bit_not()))
+            given = call(29, first: vcpu_fd, second: 0x4004_AE8B, third: room + 20)           // KVM_SET_SIGNAL_MASK
+        end
+        if given >= 0
+            zeroed(room, size: 64)
+            memory.write_integer(memory.as_address(room), at: 8, value: vm_timer_signal() + 4.shifted_left(32))  // SIGEV_THREAD_ID: this thread
+            memory.write_integer(memory.as_address(room), at: 16, value: call(178, first: 0, second: 0, third: 0))
+            given = call(107, first: 1, second: room, third: vm + 160)                                           // timer_create, of the clock that only goes on
+        end
+        if given >= 0
+            memory.write_integer(memory.as_address(vm), at: 144, value: memory.read_integer(memory.as_address(vm), at: 160).bit_and(0xFFFF_FFFF) + 1)
+            memory.write_integer(memory.as_address(vm), at: 152, value: current_task())
+        end
+    end
+    if given >= 0
+        const microseconds = memory.read_integer(memory.as_address(vm), at: 184)
+        zeroed(room, size: 64)
+        memory.write_integer(memory.as_address(room), at: 16, value: microseconds.divided_by(1_000_000))
+        memory.write_integer(memory.as_address(room), at: 24, value: microseconds % 1_000_000 * 1000)
+        const timer = memory.read_integer(memory.as_address(vm), at: 144) - 1
+        given = memory.system_call(110, first: timer, second: 0, third: room, fourth: 0, fifth: 0, sixth: 0)  // timer_settime
+        const taken = vm_timer_taken(vm)
+    end
+    free(room)
+    return given
+end
+
+public function vm_set_timer(vm: Integer, microseconds: Integer, line: Integer) fails HypervisorError
+    if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
+        fail HypervisorError(message: "VM is closed.")
+    end
+    if microseconds < 0
+        fail HypervisorError(message: "A timer of {microseconds} microseconds.")
+    end
+    memory.write_integer(memory.as_address(vm), at: 184, value: microseconds)
+    memory.write_integer(memory.as_address(vm), at: 192, value: 1)  // `vm.run` starts it, or stops it for 0
 end
 
 public function vm_write_memory(vm: Integer, address: Integer, data: Bytes, line: Integer) fails HypervisorError
@@ -8722,6 +9052,14 @@ public function vm_set_reg(vm: Integer, reg: Integer, value: Integer)
     if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
         return
     end
+    if memory.read_integer(memory.as_address(vm), at: 128) == 1
+        const place = x86_place(reg)
+        if place >= 0 and x86_registers_read(vm)
+            memory.write_integer(memory.as_address(vm), at: 208 + place * 8, value: value)
+            const put = call(29, first: memory.read_integer(memory.as_address(vm), at: 72), second: 0x4090_AE82, third: vm + 208)  // KVM_SET_REGS
+        end
+        return
+    end
     const id = kvm_reg_id(reg)
     if id < 0
         return
@@ -8737,6 +9075,13 @@ end
 public function vm_get_reg(vm: Integer, reg: Integer) returns Integer
     if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
         return 0
+    end
+    if memory.read_integer(memory.as_address(vm), at: 128) == 1
+        const place = x86_place(reg)
+        if place < 0 or not x86_registers_read(vm)
+            return 0
+        end
+        return memory.read_integer(memory.as_address(vm), at: 208 + place * 8)
     end
     const id = kvm_reg_id(reg)
     if id < 0
@@ -8760,6 +9105,10 @@ public function vm_set_irq(vm: Integer, pending: Boolean)
     if pending
         level = 1
     end
+    if memory.read_integer(memory.as_address(vm), at: 128) == 1
+        memory.write_integer(memory.as_address(vm), at: 136, value: level)
+        return
+    end
     const irq_req = vm + 160
     memory.write_integer(memory.as_address(irq_req), at: 0, value: level * 4294967296)  // irq=0: KVM_ARM_IRQ_TYPE_CPU, vCPU 0, KVM_ARM_IRQ_CPU_IRQ
     const _ = call(29, first: vm_fd, second: 1074310753, third: irq_req)                // KVM_IRQ_LINE
@@ -8778,6 +9127,11 @@ public function vm_mmio_reply(vm: Integer, value: Integer)
     end
     const run_ptr = memory.read_integer(memory.as_address(vm), at: 80)
     if run_ptr != 0
+        const reason = memory.read_integer(memory.as_address(run_ptr), at: 8).bit_and(4294967295)
+        if memory.read_integer(memory.as_address(vm), at: 128) == 1 and reason == 2  // of a port
+            memory.write_integer(memory.as_address(run_ptr + memory.read_integer(memory.as_address(run_ptr), at: 40)), at: 0, value: value)
+            return
+        end
         memory.write_integer(memory.as_address(run_ptr), at: 40, value: value)
     end
 end
@@ -8795,17 +9149,35 @@ public function vm_run(vm: Integer, line: Integer) returns VmExit fails Hypervis
     end
     const vcpu_fd = memory.read_integer(memory.as_address(vm), at: 72)
     const run_ptr = memory.read_integer(memory.as_address(vm), at: 80)
+    const x86 = memory.read_integer(memory.as_address(vm), at: 128) == 1
+    if memory.read_integer(memory.as_address(vm), at: 144) != 0 and memory.read_integer(memory.as_address(vm), at: 152) != current_task()
+        vm_timer_gone(vm)  // it was for another thread
+        memory.write_integer(memory.as_address(vm), at: 192, value: 1)
+    end
+    if memory.read_integer(memory.as_address(vm), at: 192) == 1
+        const begun = vm_timer_begun(vm)
+        if begun < 0
+            fail HypervisorError(message: "The VM's timer failed (errno {-begun}).")
+        end
+        memory.write_integer(memory.as_address(vm), at: 192, value: 0)
+    end
     var reason = 10
-    while reason == 10  // KVM_EXIT_INTR: the timer changed, or a signal came
+    while reason == 10 or x86 and reason == 7  // KVM_EXIT_INTR: the timer changed, or a signal came; or an x86-64 guest takes interrupts now
+        if x86
+            x86_interrupt(vm, run_ptr: run_ptr)
+        end
         // The timer's line as KVM last saw it (KVM_ARM_DEV_EL1_VTIMER in kvm_run's device_irq_level), which only
         // the guest changes. It is told of once, until `vm.unmask_vtimer`, as on macOS.
         const timer = memory.read_integer(memory.as_address(run_ptr), at: 304).bit_and(1)
-        if timer != 0 and memory.read_integer(memory.as_address(vm), at: 112) == 0
+        if not x86 and timer != 0 and memory.read_integer(memory.as_address(vm), at: 112) == 0
             memory.write_integer(memory.as_address(vm), at: 112, value: 1)
             return VmExit(kind: 4, address: 0, size: 0, reg: 0, value: 27, pc: vm_get_reg(vm, reg: 32))
         end
         const rc = call(29, first: vcpu_fd, second: 44672, third: 0)  // KVM_RUN
         if rc == -4
+            if memory.read_integer(memory.as_address(vm), at: 144) != 0 and vm_timer_taken(vm)
+                return VmExit(kind: 4, address: 0, size: 0, reg: 0, value: 0, pc: vm_get_reg(vm, reg: 32))
+            end
             checkpoint()
         else if rc < 0
             fail HypervisorError(message: "KVM_RUN failed (errno {-rc}).")
@@ -8813,7 +9185,15 @@ public function vm_run(vm: Integer, line: Integer) returns VmExit fails Hypervis
             reason = memory.read_integer(memory.as_address(run_ptr), at: 8).bit_and(4294967295)
         end
     end
-    const pc = vm_get_reg(vm, reg: 32)
+    if x86 and reason != 6
+        return x86_exit(vm, run_ptr: run_ptr, reason: reason)
+    end
+    var pc = 0
+    if x86
+        pc = x86_pc(vm, run_ptr: run_ptr)
+    else
+        pc = vm_get_reg(vm, reg: 32)
+    end
     if reason == 6  // KVM_EXIT_MMIO
         const phys = memory.read_integer(memory.as_address(run_ptr), at: 32)
         var val = memory.read_integer(memory.as_address(run_ptr), at: 40)

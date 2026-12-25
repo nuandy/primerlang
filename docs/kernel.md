@@ -1,6 +1,6 @@
-# Bare-Metal Kernels and OS Development (ARM64)
+# Bare-Metal Kernels and OS Development
 
-Primer's native ARM64 backend builds freestanding EL1 kernels and EL0 user-space programs directly to machine code — no C compiler, no linker, and no external runtime required.
+Primer builds freestanding kernels and the user programs that run in them directly to machine code — no C compiler, no linker, and no external runtime required. They are for ARM64, which most of this page is about, or for x86-64, Intel's and AMD's processors: see [Kernels for x86-64](#kernels-for-x86-64).
 
 See [`examples/os/`](../examples/os/README.md) for a complete, runnable 2-core SMP + W^X MMU + ELF64 loader + EL0 user-space OS written entirely in Primer.
 
@@ -101,3 +101,52 @@ All calls require `uses hardware`.
 ### System Registers (`read_system` / `write_system`)
 - **Read/Write**: `cntv_tval_el0`, `cntv_ctl_el0`, `cntp_tval_el0`, `cntp_ctl_el0`, `daif`, `mair_el1`, `tcr_el1`, `ttbr0_el1`, `ttbr1_el1`, `sctlr_el1`, `sp_el0`, `elr_el1`, `spsr_el1`, `esr_el1`, `far_el1`, `vbar_el1`, `tpidr_el0`, `tpidrro_el0`, `tpidr_el1`, `cpacr_el1`, `contextidr_el1`, `cntkctl_el1` (which timers and counters EL0 may use: a kernel that stops its programs with a timer writes 0 there before `enter_user`, as its value at the start is not defined)
 - **Read-Only** (writes rejected at compile time): `cntfrq_el0`, `cntvct_el0`, `cntpct_el0`, `mpidr_el1`, `currentel`, `id_aa64mmfr0_el1`, `ctr_el0`
+
+## Kernels for x86-64
+
+```sh
+primer build kernel.primer --kernel --target x86_64 [-o OUTPUT] [--load-address ADDR] [--format elf|bin] [--check-encoding]
+primer build app.primer --target user-x86_64 [-o OUTPUT] [--load-address ADDR] [--format elf|bin] [--check-encoding]
+```
+
+The hooks, `primer.kernel` and most of `primer.hardware` are the same as above, so a kernel can be one source for both processors, with a module of its own for what differs. The processor it runs on has to have what every x86-64 processor has; nothing newer is used.
+
+**How it starts.** The load address is `0x100000` unless said, and `0x40400000` for a user program.
+- `--format bin` starts at its first byte, in 64-bit mode, with interrupts off and the image mapped where it was built for. `hardware.boot_info()` is what was in `rdi`. This is how a VM of `primer.hypervisor` starts one.
+- `--format elf` can be booted by QEMU as well: `qemu-system-x86_64 -nographic -kernel kernel.elf`. It then starts in 32-bit mode (PVH), and before `main` it maps the first 4 GB, each address to itself, and turns off the PC's old interrupt controller.
+
+The kernel begins with its own descriptor tables, with an exception's stack of its own for a double fault, a non-maskable interrupt and a machine check, with write protection on for the kernel too (`CR0.WP`), and with SSE on. It runs on one processor. The page tables are the kernel's to make.
+
+**Traps.** `trapped(frame, entry, syndrome, address)` is called for what a user program does: `entry` is the vector and `syndrome` the error code.
+
+| `entry` | |
+| --- | --- |
+| `128` | a system call, `int 0x80`: what `hardware.svc` and `hardware.svc6` are here |
+| `14` | a page fault: `address` is what was reached for (`CR2`), and bits 0, 1 and 4 of `syndrome` say that the page was there, that it was a write, and that it was to be run |
+| `13` | a privileged instruction, or an address that no address can be |
+| others below 32 | the processor's other exceptions, with `address` the instruction |
+
+For these but the page fault, `address` is where the program was. Vectors from 32 on, but for 128, come to `interrupted(frame)`. An exception in the kernel itself comes to `faulted`.
+
+**The frame** has 528 bytes, as on ARM64. A call's parameters are in the first six words, so `frame`, `frame + 8` and so on, and its answer goes into the first:
+
+| Offset | Contents |
+| --- | --- |
+| `0..40` | `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`: the parameters |
+| `48`, `56` | `rcx`, `r11` |
+| `64` | `rax`: the call's number |
+| `72..112` | `rbx`, `rbp`, `r12`, `r13`, `r14`, `r15` |
+| `120` | `mxcsr` |
+| `128`, `136` | the vector and the error code |
+| `248` | `rip` |
+| `256` | `rflags`, with `cs` in the upper 32 bits (a new frame has `0` for a user program and `5` for a kernel task) |
+| `264` | `rsp` |
+| `272..527` | `xmm0` through `xmm15` |
+
+The registers of the old floating-point unit (x87, MMX) and the upper halves of AVX's are not kept: programs that Primer makes do not use them.
+
+**User memory.** `copy_from_user` and `copy_to_user` reach only addresses from the register `user_start` to `user_end`, which are the kernel's own and which it sets first; before that they copy nothing. A page that is missing ends the copy there. The kernel must have no pages of its own in that range, since the copy would reach them. With SMAP on, the copy is what may reach a program's memory.
+
+**What is there for x86-64 alone:** `hardware.read_port(port)`, `read_port32(port)`, `write_port(port, value:)` and `write_port32(port, value:)`, for a byte or for 32 bits. **What is not:** `hvc`, `smc`, `secondary_entry`, `forget_asid` and `forget_translation_asid`. The operations on the data and instruction caches are there and do what x86-64 needs, which is little.
+
+**Registers** of `read_system` and `write_system`: `cr0`, `cr3`, `cr4`, `efer`, `pat`, `apic_base`, `fs_base`, `gs_base`, `kernel_gs_base`, `tsc_deadline`, `user_start` and `user_end`, and to read alone `flags`, `cr2`, `tsc` and `cpuid_7`: which of the newer protections there are (`EBX` of CPUID's leaf 7: SMEP is bit 7, SMAP bit 20).
