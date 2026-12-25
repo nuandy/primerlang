@@ -540,6 +540,47 @@ function x64_build(setting: Setting, move loaded: Loaded, system: Text, output: 
     return made_natively(setting, loaded: move loaded, path: "", system: system, processor: "x86_64", output: output, check: check, traced: false, replaying: false, examples: false, built: true, said: change said)
 end
 
+// The bytes of the code, compared with what an assembler makes of its listing when asked (`--check-encoding`).
+function x64_code(setting: Setting, ops: List<x64.Op>, check: Boolean, change said: Text) returns Bytes?
+    uses console, files, process
+
+    const code = x64.code(ops) else
+        said = said + "{error.message}\n"
+        return nothing
+    end
+    if check
+        const assembly = "{setting.work}/program.s"
+        files.write(assembly, contents: x64.listing(ops)) else
+            said = said + "{error.message}.\n"
+            return nothing
+        end
+        const object = "{setting.work}/program.o"
+        const made = process.run(setting.compiler, arguments: ["--target=x86_64-none-elf", "-c", assembly.copy(), "-o", object.copy()]) else
+            said = said + "{error.message}.\n"
+            return nothing
+        end
+        if made.exit_code != 0
+            said = said + "The assembler rejected the listing ({assembly}):\n{made.errors.to_text() else ""}\n"
+            return nothing
+        end
+        const assembled = elf.only_section(files.read_bytes(object) else []) else
+            said = said + "{error.message}\n"
+            return nothing
+        end
+        if assembled != code
+            var at = 0
+            while at < code.length() and at < assembled.length() and code.at(at) == assembled.at(at)
+                at = at + 1
+            end
+            files.write_bytes("{setting.work}/program.bin", contents: code) else return nothing  // to compare the two
+            said = said + "The encoder and the assembler differ at byte {at} of the code ({code.length()} and {assembled.length()} bytes), in `{x64.text_at(ops, offset: at)}`; the encoder's bytes are in {setting.work}/program.bin.\n"
+            return nothing
+        end
+        console.print("The encoder and the assembler made the same {code.length()} bytes.")
+    end
+    return code
+end
+
 // The file of a program for x86-64, made runnable: for macOS a Mach-O file, for Linux an ELF file.
 function x64_written(setting: Setting, unit: ir.Unit, system: Text, foreign: Foreign, output: Text, check: Boolean, runtime: Runtime, sources: Map<Text, Text>, change said: Text) returns Boolean
     uses console, files, process
@@ -561,40 +602,7 @@ function x64_written(setting: Setting, unit: ir.Unit, system: Text, foreign: For
     else
         ops = x64.linux_program_with(unit, prebuilt: prebuilt, linked: false)
     end
-    const code = x64.code(ops) else
-        said = said + "{error.message}\n"
-        return false
-    end
-    if check
-        const assembly = "{setting.work}/program.s"
-        files.write(assembly, contents: x64.listing(ops)) else
-            said = said + "{error.message}.\n"
-            return false
-        end
-        const object = "{setting.work}/program.o"
-        const made = process.run(setting.compiler, arguments: ["--target=x86_64-none-elf", "-c", assembly.copy(), "-o", object.copy()]) else
-            said = said + "{error.message}.\n"
-            return false
-        end
-        if made.exit_code != 0
-            said = said + "The assembler rejected the listing ({assembly}):\n{made.errors.to_text() else ""}\n"
-            return false
-        end
-        const assembled = elf.only_section(files.read_bytes(object) else []) else
-            said = said + "{error.message}\n"
-            return false
-        end
-        if assembled != code
-            var at = 0
-            while at < code.length() and at < assembled.length() and code.at(at) == assembled.at(at)
-                at = at + 1
-            end
-            files.write_bytes("{setting.work}/program.bin", contents: code) else return false  // to compare the two
-            said = said + "The encoder and the assembler differ at byte {at} of the code ({code.length()} and {assembled.length()} bytes), in `{x64.text_at(ops, offset: at)}`; the encoder's bytes are in {setting.work}/program.bin.\n"
-            return false
-        end
-        console.print("The encoder and the assembler made the same {code.length()} bytes.")
-    end
+    const code = x64_code(setting, ops: ops, check: check, said: change said) else return false
     var image: Bytes = []
     if system == "macos"
         const writable = x64.label_at(ops, name: "primer_writable")
@@ -950,7 +958,7 @@ function made_natively(setting: Setting, move loaded: Loaded, path: Text, system
     uses console, environment, files, process, random
 
     const foreign = foreign_of(loaded, examples: replaying or examples)  // a replay is built without C code, as a test is
-    const context = lower.Context(world: move loaded.checked.world, facts: move loaded.checked.facts, answered: replaying, later: move loaded.checked.later, checked: setting.checked, debug: setting.debug)
+    const context = lower.Context(world: move loaded.checked.world, facts: move loaded.checked.facts, answered: replaying, later: move loaded.checked.later, checked: setting.checked, debug: setting.debug, processor: "")
     var runtime = no_runtime()
     if foreign.sources.is_empty() and not setting.debug and not check    // made whole: a program linked with C code, one for a debugger, one whose encoding is checked
         runtime = runtime_of(setting, sources: loaded.sources, programs: loaded.programs, context: context, system: system, processor: processor)
@@ -1319,10 +1327,14 @@ function encoded(setting: Setting, ops: List<arm64.Op>, check: Boolean, change s
     return code
 end
 
-function kernel_build(setting: Setting, move loaded: Loaded, output: Text, base: UInt64, custom_base: Boolean, kind: Text, user_mode: Boolean, check: Boolean, change said: Text) returns Boolean
+function kernel_build(setting: Setting, move loaded: Loaded, output: Text, base: UInt64, custom_base: Boolean, kind: Text, user_mode: Boolean, processor: Text, check: Boolean, change said: Text) returns Boolean
     uses console, files, process
 
-    const context = lower.Context(world: move loaded.checked.world, facts: move loaded.checked.facts, answered: false, later: move loaded.checked.later, checked: setting.checked, debug: setting.debug)
+    if processor == "x86_64"
+        return kernel_build_x64(setting, loaded: move loaded, output: output, base: base, kind: kind, user_mode: user_mode, check: check, said: change said)
+    end
+
+    const context = lower.Context(world: move loaded.checked.world, facts: move loaded.checked.facts, answered: false, later: move loaded.checked.later, checked: setting.checked, debug: setting.debug, processor: "arm64")
     var ops: List<arm64.Op> = []
     if user_mode
         const unit = lower.user_program(loaded.programs, context: context) else
@@ -1391,6 +1403,46 @@ function kernel_build(setting: Setting, move loaded: Loaded, output: Text, base:
             said = said + "{error.message}.\n"
             return false
         end
+    end
+    return true
+end
+
+// The same for x86-64: `primer build --kernel --target x86_64`, and `--target user-x86_64`.
+function kernel_build_x64(setting: Setting, move loaded: Loaded, output: Text, base: UInt64, kind: Text, user_mode: Boolean, check: Boolean, change said: Text) returns Boolean
+    uses console, files, process
+
+    const loaded_at = base.to_integer() else -1
+    if loaded_at < 0 or loaded_at % 4096 != 0
+        said = said + "`--load-address` for x86-64 is a multiple of 4096 (0x1000), below 0x8000_0000_0000_0000.\n"
+        return false
+    end
+    const context = lower.Context(world: move loaded.checked.world, facts: move loaded.checked.facts, answered: false, later: move loaded.checked.later, checked: setting.checked, debug: setting.debug, processor: "x86_64")
+    var ops: List<x64.Op> = []
+    if user_mode
+        const unit = lower.user_program(loaded.programs, context: context) else
+            said = said + "{error.module}, line {error.line}: {error.message}\n"
+            return false
+        end
+        ops = x64.user(unit)
+    else
+        const unit = lower.kernel(loaded.programs, context: context, platform: "", traced: false, examples: false) else
+            said = said + "{error.module}, line {error.line}: {error.message}\n"
+            return false
+        end
+        ops = x64.kernel(unit, base: loaded_at)
+    end
+    const code = x64_code(setting, ops: ops, check: check, said: change said) else return false
+    var made = code.copy()
+    if kind == "elf"
+        var start_32 = 0  // where QEMU and others start it in 32-bit mode, for a kernel below 4 GB
+        if not user_mode and loaded_at + code.length() < 4294967296
+            start_32 = loaded_at + 16
+        end
+        made = elf.kernel_image_x86_64(code, base: base, code_end: x64.label_at(ops, name: "primer_code_end"), start_32: start_32)
+    end
+    files.write_bytes(output, contents: made) else
+        said = said + "{error.message}.\n"
+        return false
     end
     return true
 end
@@ -2671,7 +2723,15 @@ function perform(setting: Setting, arguments: List<Text>, change said: Text) ret
     const path = given[1].copy()
     const program = "{setting.work}/program"
     var target = ""  // what `primer build` makes a program for: `--target`, or this machine
-    if command == "build" and not given.contains("--kernel")
+    if command == "build" and given.contains("--kernel")
+        target = target_of(given)
+        if target.is_empty()
+            target = "arm64"
+        else if target != "arm64" and target != "x86_64"
+            said = said + "`--target {target}` is not one a kernel can be built for: with `--kernel` it is `arm64`, which it is without `--target`, or `x86_64`.\n"
+            return "1"
+        end
+    else if command == "build"
         target = target_of(given)
         if target.is_empty()
             target = setting.host.copy()
@@ -2683,7 +2743,7 @@ function perform(setting: Setting, arguments: List<Text>, change said: Text) ret
     end
     const native_system = system_of(target)
     const for_system = not native_system.is_empty()
-    const for_user = target == "user-arm64"
+    const for_user = target == "user-arm64" or target == "user-x86_64"
     if (command == "run" or command == "test") and system_of(setting.host).is_empty()
         said = said + no_native(setting)
         return "1"
@@ -2718,7 +2778,7 @@ function perform(setting: Setting, arguments: List<Text>, change said: Text) ret
     end
     if command == "check" and is_kernel(loaded) and has_main(loaded)  // checked as a kernel is built: by the native backend
         var where = path.copy()  // read and checked once, with `primer.kernel` (`kernel_if_hardware` above)
-        const context = lower.Context(world: move loaded.checked.world, facts: move loaded.checked.facts, answered: false, later: move loaded.checked.later, checked: setting.checked, debug: setting.debug)
+        const context = lower.Context(world: move loaded.checked.world, facts: move loaded.checked.facts, answered: false, later: move loaded.checked.later, checked: setting.checked, debug: setting.debug, processor: "")
         const unit = lower.kernel(loaded.programs, context: context, platform: "", traced: false, examples: false) else
             for source in loaded.sources
                 if source.program.name == error.module
@@ -2760,7 +2820,7 @@ function perform(setting: Setting, arguments: List<Text>, change said: Text) ret
             said = said + "`--format` is only for `--kernel` builds.\n"
             return "64"
         end
-        if not target.is_empty() and not for_system and not for_user
+        if not given.contains("--kernel") and not target.is_empty() and not for_system and not for_user
             said = said + "`--target {target}` is not one the compiler has. It has `--target linux-arm64` and `--target macos-arm64`, a program for Linux or macOS on ARM64, `--target linux-x86_64` and `--target macos-x86_64`, one for x86-64, and `--kernel`.\n"
             return "1"
         end
@@ -2805,14 +2865,20 @@ function perform(setting: Setting, arguments: List<Text>, change said: Text) ret
                 return "64"
             end
             if kind == "image"
-                said = said + "`--format image` is only for `--kernel` builds; use `elf` or `bin` for `--target user-arm64`.\n"
+                said = said + "`--format image` is only for `--kernel` builds; use `elf` or `bin` for `--target {target}`.\n"
                 return "64"
             end
-            if kernel_build(setting, loaded: move loaded, output: output, base: base, custom_base: custom_base, kind: kind, user_mode: true, check: given.contains("--check-encoding"), said: change said)
+            var processor = "arm64"
+            var mode = "EL0"  // what each calls the mode its programs run in
+            if target == "user-x86_64"
+                processor = "x86_64"
+                mode = "ring 3"
+            end
+            if kernel_build(setting, loaded: move loaded, output: output, base: base, custom_base: custom_base, kind: kind, user_mode: true, processor: processor, check: given.contains("--check-encoding"), said: change said)
                 if kind == "bin"
-                    console.print("Built the raw EL0 user binary {output}.")
+                    console.print("Built the raw {mode} user binary {output}.")
                 else
-                    console.print("Built the EL0 user program {output}.")
+                    console.print("Built the {mode} user program {output}.")
                 end
                 return "0"
             end
@@ -2820,19 +2886,29 @@ function perform(setting: Setting, arguments: List<Text>, change said: Text) ret
         end
         if given.contains("--kernel")
             var base: UInt64 = 1074266112
+            if target == "x86_64"
+                base = 1048576  // 0x10_0000: the memory of a PC, past what its firmware uses
+            end
+            const usual = base
             var custom_base = false
-            if not load_address_of(given, fallback: 1074266112, base: change base, custom: change custom_base, said: change said)
+            if not load_address_of(given, fallback: usual, base: change base, custom: change custom_base, said: change said)
                 return "64"
             end
             var kind = "elf"
             if not format_of(given, kind: change kind, said: change said)
                 return "64"
             end
-            if kernel_build(setting, loaded: move loaded, output: output, base: base, custom_base: custom_base, kind: kind, user_mode: false, check: given.contains("--check-encoding"), said: change said)
+            if kind == "image" and target == "x86_64"
+                said = said + "`--format image` is ARM64's: a kernel for x86-64 is an `elf`, which QEMU boots as it is, or a `bin`.\n"
+                return "64"
+            end
+            if kernel_build(setting, loaded: move loaded, output: output, base: base, custom_base: custom_base, kind: kind, user_mode: false, processor: target, check: given.contains("--check-encoding"), said: change said)
                 if kind == "bin"
                     console.print("Built the raw kernel binary {output}.")
                 else if kind == "image"
                     console.print("Built the ARM64 boot image {output}. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel {output}")
+                else if target == "x86_64"
+                    console.print("Built the kernel {output}. Boot it with: qemu-system-x86_64 -nographic -kernel {output}")
                 else
                     console.print("Built the kernel {output}. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel {output}")
                 end

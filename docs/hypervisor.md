@@ -1,11 +1,12 @@
 # Hardware Virtualization (`primer.hypervisor`)
 
-`primer.hypervisor` lets a Primer program create and run hardware-virtualized ARM64 microVMs directly on the host silicon — with **no C code, no libc, and no external VMM required**:
+`primer.hypervisor` lets a Primer program create and run hardware-virtualized microVMs, of the processor it runs on, directly on the host silicon — with **no C code, no libc, and no external VMM required**:
 
 - **macOS on Apple Silicon (`macos-arm64`):** calls Apple's built-in `Hypervisor.framework` lazily via `dlopen`/`dlsym` from `libSystem.B.dylib`. Binaries must be signed with the `com.apple.security.hypervisor` entitlement (see below).
 - **Linux on ARM64 (`linux-arm64`):** talks directly to `/dev/kvm` using raw `openat`/`ioctl`/`mmap` syscalls. The user needs to be allowed to open `/dev/kvm`, for example by being in the group `kvm`.
+- **Linux on x86-64 (`linux-x86_64`):** the same, on Intel's and AMD's processors. What differs in the guest is [below](#on-x86-64).
 
-On both, the guest has no interrupt controller but the one your program gives it: accesses to one come as `mmio_read` and `mmio_write`, the virtual timer as `vtimer`, and `vm.set_irq` interrupts the guest. So it works the same on a Linux machine with GICv2 and with GICv3.
+On ARM64, the guest has no interrupt controller but the one your program gives it: accesses to one come as `mmio_read` and `mmio_write`, the virtual timer as `vtimer`, and `vm.set_irq` interrupts the guest. So it works the same on a Linux machine with GICv2 and with GICv3.
 
 Every function that opens a VM declares `uses hypervisor`, so `primer check --effects` reports hardware virtualization explicitly.
 
@@ -27,6 +28,7 @@ import primer.hypervisor
 | `vm.set_irq` | `(pending: Boolean)` | Asserts or clears a pending virtual IRQ on the vCPU. |
 | `vm.unmask_vtimer` | `()` | Unmasks the ARM generic virtual timer after servicing IRQ `#27` (until then, `vm.run` does not return for the timer again). |
 | `vm.run` | `() returns VmExit fails HypervisorError` | Runs the vCPU natively until the next MMIO access, `HVC`, virtual timer activation, or shutdown. |
+| `vm.set_timer` | `(microseconds: Integer) fails HypervisorError` | Linux only: `vm.run` returns after that time with `kind == 4` and `value == 0`, whatever the guest does. `0` takes the timer back. It counts the clock's time, also between two calls of `vm.run`. |
 | `vm.mmio_reply` | `(value: Integer)` | Supplies the read result for an `mmio_read` (`kind == 1`) exit and advances `PC` transparently across macOS and Linux. |
 | `vm.close` | `()` | Destroys the vCPU, unmaps and frees guest RAM, and tears down the VM immediately (also called automatically when `vm` leaves scope). |
 
@@ -41,14 +43,29 @@ import primer.hypervisor
 | `3` | `hvc` | `value` (`x0` hypercall ID), `pc`. On Linux this needs Linux 6.4 or later: see below. |
 | `4` | `vtimer` | `value = 27` (ARM generic virtual timer fired; assert IRQ via `vm.set_irq(true)` and unmask via `vm.unmask_vtimer()` on EOI). |
 | `5` | `shutdown` | PSCI `SYSTEM_OFF` (`0x8400_0008`). |
+| `7` | `port_read` | x86-64: `address` (the port), `size` (1/2/4 bytes), `pc`. Complete with `vm.mmio_reply(value)`. |
+| `8` | `port_write` | x86-64: `address` (the port), `size`, `value`, `pc`. |
 | `6` | `other` | Unhandled trap/exit (`size` holds EC/reason, `value` holds syndrome). |
 
 ### Limits
 
-- **`vm.run` does not return by itself** when the guest neither accesses a device nor makes a hypercall: a guest that loops forever has to be stopped by its own timer (`vtimer`), or by ending the process from another one. A task that is waiting in `vm.run` is not stopped either.
+- **`vm.run` does not return by itself** when the guest neither accesses a device nor makes a hypercall: a guest that loops forever has to be stopped by its own timer (`vtimer`), by `vm.set_timer` on Linux, or by ending the process from another one. A task that is waiting in `vm.run` is not stopped either.
 - **`mmio_write`:** only the low `size` bytes of `value` are what the guest wrote. On macOS the others may be what else was in its register.
 - **Hypercalls on Linux:** KVM answers those with an ID from `0x8000_0000` to `0x8000_FFFF` and from `0xC000_0000` to `0xC000_FFFF` itself. Before Linux 6.4 it answers all of them, and only `SYSTEM_OFF` ends `vm.run`.
 - **Linux in a virtual machine on a Mac:** KVM there runs guests, but does not give them the interrupts of `vm.set_irq`. That is so for any program, not only Primer's.
+
+---
+
+## On x86-64
+
+The guest starts in 64-bit mode at its `PC` (register 32), with interrupts off, no descriptor tables or interrupt controller, and its memory at `0x4000_0000`, as on ARM64. The first 2 GB of addresses are mapped to themselves, by tables outside its memory, until it has its own.
+
+- **Registers** of `set_reg` and `get_reg`: 0 to 15 are `rax`, `rcx`, `rdx`, `rbx`, `rsp`, `rbp`, `rsi`, `rdi`, `r8` to `r15`; 31 is `rsp`, 32 `rip` and 33 `rflags`.
+- **`vm.set_irq(true)`** interrupts the guest with vector 32, as soon as it takes interrupts.
+- There is no `hvc` and no timer of the guest's own: a port is how it reaches its host, and `vm.set_timer` ends one that goes on for too long.
+- A guest that cannot take its own exception (a triple fault) ends with `kind == 6` and `size == 8`.
+
+`primer build kernel.primer --kernel --target x86_64 --load-address 0x4020_0000 --format bin` makes a kernel for it: write it to `0x4020_0000`, and set register 32 to that. See [Kernels for x86-64](kernel.md#kernels-for-x86-64).
 
 ---
 

@@ -8816,6 +8816,11 @@ public function vm_set_irq(vm: Integer, pending: Boolean)
     const _ = hv_call3(fn_irq, a0: vcpu, a1: 0, a2: flag)
 end
 
+// `vm.set_timer` is Linux's (compiler/linux.primer): here a guest has the timer of its processor.
+public function vm_set_timer(vm: Integer, microseconds: Integer, line: Integer) fails HypervisorError
+    fail HypervisorError(message: "`vm.set_timer` is not there on macOS: the guest's own timer ends `vm.run`, with the kind 4.")
+end
+
 public function vm_unmask_vtimer(vm: Integer)
     if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
         return
