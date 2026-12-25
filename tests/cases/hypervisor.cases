@@ -304,3 +304,29 @@ interrupt 2
 timer 27
 interrupt 3
 kind 5 value 2214592520
+=== hypervisor: for Linux on x86-64, with a timer and ports
+--- file hv.primer
+module main
+
+import primer.console
+import primer.hypervisor
+
+function main() returns Integer
+    uses console, hypervisor
+    const vm = hypervisor.create(64) else return 1
+    vm.set_timer(300_000) else
+        console.print(error.message)
+        return 1
+    end
+    const ended = vm.run() else return 1
+    if ended.kind == 7  // a port is read: `address` is its number
+        vm.mmio_reply(0)
+    end
+    return ended.kind
+end
+--- primer check hv.primer
+--- prints
+hv.primer: no errors.
+--- primer build hv.primer --target linux-x86_64 -o hv
+--- prints
+Built hv, a program for Linux on x86-64.
