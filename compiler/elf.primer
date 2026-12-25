@@ -12,17 +12,17 @@ end
 
 // The bootable image of a kernel, from its code: loaded and started at `base`.
 public function kernel_image(code: Bytes, base: Integer) returns Bytes
-    return image_for(code, base: base.to_uint64() else 0, code_end: 0, machine: 183, whole: false)  // for ARM64
+    return image_for(code, base: base.to_uint64() else 0, code_end: 0, machine: 183, whole: false, start_32: 0)  // for ARM64
 end
 
 public function kernel_image_at(code: Bytes, base: UInt64) returns Bytes
-    return image_for(code, base: base, code_end: 0, machine: 183, whole: false)  // for ARM64
+    return image_for(code, base: base, code_end: 0, machine: 183, whole: false, start_32: 0)  // for ARM64
 end
 
 // A W^X 2-segment ELF64 image when `code_end` is a 4 KB-aligned code/data boundary: segment 0 is
 // RX (`PF_R | PF_X`) for `[0, code_end)` and segment 1 is RW (`PF_R | PF_W`) for `[code_end, end)`.
 public function kernel_image_wx(code: Bytes, base: UInt64, code_end: Integer) returns Bytes
-    return image_for(code, base: base, code_end: code_end, machine: 183, whole: false)  // for ARM64
+    return image_for(code, base: base, code_end: code_end, machine: 183, whole: false, start_32: 0)  // for ARM64
 end
 
 // An ARM64 Linux-protocol boot image (64-byte header with `ARM\x64` magic, padded to 4096 bytes so
@@ -47,17 +47,26 @@ public function kernel_linux_image(code: Bytes) returns Bytes
     return image
 end
 
+// As `kernel_image_wx`, for x86-64. With `start_32` that is not 0, it has the note by which QEMU, and others
+// that start a kernel as Xen's PVH does, know that they can, and where.
+public function kernel_image_x86_64(code: Bytes, base: UInt64, code_end: Integer, start_32: Integer) returns Bytes
+    return image_for(code, base: base, code_end: code_end, machine: 62, whole: false, start_32: start_32)
+end
+
 // The same for a program for Linux on x86-64 (compiler/x64.primer), whose segment is the whole file, from
 // its first byte: Rosetta, which runs one on a Mac, loads no other.
 public function x86_64_image(code: Bytes, base: Integer) returns Bytes
-    return image_for(code, base: base.to_uint64() else 0, code_end: 0, machine: 62, whole: true)
+    return image_for(code, base: base.to_uint64() else 0, code_end: 0, machine: 62, whole: true, start_32: 0)
 end
 
-function image_for(code: Bytes, base: UInt64, code_end: Integer, machine: Integer, whole: Boolean) returns Bytes
+function image_for(code: Bytes, base: UInt64, code_end: Integer, machine: Integer, whole: Boolean, start_32: Integer) returns Bytes
     const split = not whole and code_end > 0 and code_end < code.length() and code_end % 4096 == 0
     var segments = 1
     if split
         segments = 2
+    end
+    if start_32 > 0
+        segments = segments + 1
     end
     var image: Bytes = [127, 69, 76, 70, 2, 1, 1, 0]  // the magic number, 64 bits, the low byte first, version 1
     add_number(change image, number: 0, size: 8)
@@ -112,6 +121,22 @@ function image_for(code: Bytes, base: UInt64, code_end: Integer, machine: Intege
         add_number(change image, number: code.length() + at - from, size: 8)
         add_number(change image, number: code.length() + at - from, size: 8)
         add_number(change image, number: 4096, size: 8)
+    end
+    if start_32 > 0
+        const note_at = image.length() + 56
+        add_number(change image, number: 4, size: 4)            // PT_NOTE
+        add_number(change image, number: 4, size: 4)
+        add_number(change image, number: note_at, size: 8)
+        add_number(change image, number: 0, size: 8)
+        add_number(change image, number: 0, size: 8)
+        add_number(change image, number: 24, size: 8)
+        add_number(change image, number: 24, size: 8)
+        add_number(change image, number: 4, size: 8)
+        add_number(change image, number: 4, size: 4)            // the note: how long its name is, and what it says
+        add_number(change image, number: 8, size: 4)
+        add_number(change image, number: 18, size: 4)           // XEN_ELFNOTE_PHYS32_ENTRY
+        add_number(change image, number: 0x006E_6558, size: 4)  // "Xen"
+        add_number(change image, number: start_32, size: 8)
     end
     while image.length() < at
         image.add(0)

@@ -514,3 +514,152 @@ main, line 14: `files.read` needs an operating system, and a program built with 
 --- status 1
 --- says
 main, line 7: `clock.sleep` needs an operating system, and a program built with `--kernel` or `--target user-arm64` has none under it
+=== kernel: for x86-64, with ports, its registers, traps of a user program, and --target user-x86_64
+--- file k.primer
+module main
+
+import primer.hardware
+import primer.kernel
+
+function trapped(frame: Integer, entry: Integer, syndrome: Integer, address: Integer) returns Integer
+    uses hardware
+    if entry == 128  // `int 0x80`: a call, whose number is at 64 and whose first two values are at 0 and 8
+        hardware.write_word(frame, value: hardware.read_word(frame + 64) + hardware.read_word(frame + 8))
+    else if entry == 14  // a page that is not the program's
+        hardware.write_port32(0xF4, value: address.bit_and(255))
+    end
+    return frame
+end
+
+function interrupted(frame: Integer) returns Integer
+    uses hardware
+    hardware.write_port(0x20, value: 0x20)
+    return frame
+end
+
+function main()
+    uses hardware
+    hardware.write_system("cr3", value: 0x20_0000)
+    hardware.write_system("cr4", value: hardware.read_system("cr4").bit_or(4))
+    hardware.write_system("user_start", value: 0x4040_0000)
+    hardware.write_system("user_end", value: 0x4080_0000)
+    hardware.write_system("tsc_deadline", value: hardware.read_system("tsc") + hardware.read_system("cpuid_7"))
+    hardware.forget_all_translations()
+    hardware.forget_translation(0x4040_0000)
+    hardware.write_port(0x3F8, value: hardware.read_port(0x3FD))
+    const copied = hardware.copy_from_user(0x60_0000, from: 0x4040_0000, length: 16)
+    const frame = kernel.user_frame(0x70_0000, size: 65536, code: 0x4040_0000, user_stack: 0x4080_0000, first: copied, second: hardware.read_port32(0xCFC), third: hardware.boot_info())
+    hardware.enter_user(frame, stack: 0x71_0000)
+end
+--- file user.primer
+module main
+
+import primer.hardware
+
+function main() returns Integer
+    uses hardware
+    const c = hardware.svc(1, first: 1, second: 2, third: 3)
+    return hardware.svc6(4, first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: c)
+end
+--- primer build k.primer --kernel --target x86_64 -o k.elf
+--- prints
+Built the kernel k.elf. Boot it with: qemu-system-x86_64 -nographic -kernel k.elf
+--- primer build k.primer --kernel --target x86_64 --load-address 0x4020_0000 --format bin -o k.bin
+--- prints
+Built the raw kernel binary k.bin.
+--- primer build k.primer --kernel --target x86_64 --format image -o k.img
+--- status 64
+--- says
+`--format image` is ARM64's: a kernel for x86-64 is an `elf`, which QEMU boots as it is, or a `bin`.
+--- primer build user.primer --target user-x86_64 -o u.elf
+--- prints
+Built the ring 3 user program u.elf.
+--- primer build user.primer --target user-x86_64 --format bin -o u.bin
+--- prints
+Built the raw ring 3 user binary u.bin.
+=== kernel: what only the other processor has is refused
+--- file port.primer
+module main
+
+import primer.hardware
+
+function main()
+    uses hardware
+    hardware.write_port(0x3F8, value: 65)
+end
+--- file hvc.primer
+module main
+
+import primer.hardware
+
+function main()
+    uses hardware
+    const _ = hardware.hvc(1, first: 0, second: 0, third: 0)
+end
+--- file vbar.primer
+module main
+
+import primer.hardware
+
+function main()
+    uses hardware
+    hardware.write_system("vbar_el1", value: 0)
+end
+--- file timers.primer
+module main
+
+import primer.hardware
+
+function main()
+    uses hardware
+    hardware.write_system("cntkctl_el1", value: 0)
+end
+--- file cr3.primer
+module main
+
+import primer.hardware
+
+function main()
+    uses hardware
+    hardware.write_system("cr3", value: 0)
+end
+--- file cr2.primer
+module main
+
+import primer.hardware
+
+function main()
+    uses hardware
+    hardware.write_system("cr2", value: hardware.read_system("cr2"))
+end
+--- primer build port.primer --kernel -o x.elf
+--- status 1
+--- says
+main, line 7: `hardware.write_port` is for x86-64 (`--target x86_64`): an ARM64 processor has no ports, and its devices are at addresses.
+--- primer build port.primer --kernel --target x86_64 -o port.elf
+--- prints
+Built the kernel port.elf. Boot it with: qemu-system-x86_64 -nographic -kernel port.elf
+--- primer build hvc.primer --kernel --target x86_64 -o x.elf
+--- status 1
+--- says
+main, line 7: `hardware.hvc` is for ARM64: a kernel for x86-64 reaches its host with a port (`hardware.write_port32`) or an address.
+--- primer build vbar.primer --kernel --target x86_64 -o x.elf
+--- status 1
+--- says
+main, line 7: the register `vbar_el1` (a kernel for x86-64 has flags, tsc, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start and user_end): the compiler cannot make this yet
+--- primer build timers.primer --kernel --target x86_64 -o x.elf
+--- status 1
+--- says
+main, line 7: the register `cntkctl_el1` (a kernel for x86-64 has flags, tsc, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start and user_end): the compiler cannot make this yet
+--- primer build cr3.primer --kernel -o x.elf
+--- status 1
+--- says
+main, line 7: the register `cr3` (the kernel has cntfrq_el0, cntvct_el0, cntv_tval_el0, cntv_ctl_el0, cntpct_el0, cntp_tval_el0, cntp_ctl_el0, daif, mair_el1, tcr_el1, ttbr0_el1, ttbr1_el1, sctlr_el1, sp_el0, elr_el1, spsr_el1, esr_el1, far_el1, vbar_el1, tpidr_el0, tpidrro_el0, tpidr_el1, mpidr_el1, currentel, id_aa64mmfr0_el1, ctr_el0, cpacr_el1, contextidr_el1 and cntkctl_el1): the compiler cannot make this yet
+--- primer build cr2.primer --kernel --target x86_64 -o x.elf
+--- status 1
+--- says
+main, line 7: writing the read-only system register `cr2`: the compiler cannot make this yet
+--- primer build port.primer --kernel --target riscv -o x.elf
+--- status 1
+--- says
+`--target riscv` is not one a kernel can be built for: with `--kernel` it is `arm64`, which it is without `--target`, or `x86_64`.
