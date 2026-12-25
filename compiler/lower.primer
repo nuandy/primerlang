@@ -23,6 +23,7 @@ public record Context
     later: checker.Later  // the modules whose functions are checked when the native backend needs one
     checked: Boolean      // `--check-memory`: the platform's `checked_allocate`, `checked_free` and `checked_grow` in place of the others
     debug: Boolean        // `primer build --debug`: where each statement is (`ir.Step.source`), for a debugger
+    processor: Text       // for a kernel, or a program in the user mode of one: "arm64" or "x86_64", whose registers and instructions it has; "" for either
 end
 
 // What the native backend cannot make, with where it is.
@@ -7512,7 +7513,7 @@ function call(change state: Lowering, e: tree.Expr, callee: tree.Expr, arguments
         return plain(fresh(change state))
     end
     if fact.kind == "module" and fact.module == "hardware"
-        return plain(hardware_call(change state, fact: fact, arguments: arguments))
+        return plain(hardware_call(change state, fact: fact, arguments: arguments, line: e.line))
     end
     if fact.kind == "module" and fact.module == "memory"
         if fact.name == "owned_text" or fact.name == "owned_bytes"  // the same word, which is new and owned from here
@@ -7923,12 +7924,34 @@ function place_of(change state: Lowering, e: tree.Expr) returns Integer
     end
 end
 
-function hardware_call(change state: Lowering, fact: checker.CallFact, arguments: List<tree.Argument>) returns Integer
+// Why a kernel's processor has not what a function of `primer.hardware` is for, or nothing: those that are
+// one processor's alone.
+function not_of_processor(state: Lowering, name: Text) returns Text
+    if state.context.processor == "arm64" and name.contains("_port")
+        return "!`hardware.{name}` is for x86-64 (`--target x86_64`): an ARM64 processor has no ports, and its devices are at addresses."
+    else if state.context.processor == "x86_64"
+        if name == "hvc" or name == "smc"
+            return "!`hardware.{name}` is for ARM64: a kernel for x86-64 reaches its host with a port (`hardware.write_port32`) or an address."
+        else if name == "forget_asid" or name == "forget_translation_asid"
+            return "!`hardware.{name}` is for ARM64: for x86-64, `hardware.forget_translation` and `hardware.forget_all_translations` are there."
+        else if name == "secondary_entry"
+            return "!`hardware.{name}` is for ARM64: a kernel for x86-64 runs on one processor."
+        end
+    end
+    return ""
+end
+
+function hardware_call(change state: Lowering, fact: checker.CallFact, arguments: List<tree.Argument>, line: Integer) returns Integer
     var bits = 64
     if fact.name.ends_with("byte")
         bits = 8
     else if fact.name.ends_with("word32")
         bits = 32
+    end
+    const missing = not_of_processor(state, name: fact.name)
+    if not missing.is_empty()
+        refuse(change state, line: line, what: missing)
+        return -1
     end
     if fact.name == "barrier"
         step(change state, made: ir.Step.barrier)
@@ -8017,6 +8040,22 @@ function hardware_call(change state: Lowering, fact: checker.CallFact, arguments
         const made = fresh(change state)
         step(change state, made: ir.Step.firmware_call(into: made, kind: move kind, arguments: move given))
         return made
+    else if fact.name == "read_port" or fact.name == "read_port32"
+        const port = borrow(change state, e: arguments[0].value)
+        const made = fresh(change state)
+        step(change state, made: ir.Step.firmware_call(into: made, kind: fact.name.copy(), arguments: [port]))
+        return made
+    else if fact.name == "write_port" or fact.name == "write_port32"
+        var port_arg = 0
+        var value_arg = 1
+        if arguments[0].name == "value"
+            port_arg = 1
+            value_arg = 0
+        end
+        const port = borrow(change state, e: arguments[port_arg].value)
+        const value = borrow(change state, e: arguments[value_arg].value)
+        step(change state, made: ir.Step.hardware_pair_op(name: fact.name.copy(), first: port, second: value))
+        return -1
     else if fact.name == "enter_user"
         var frame_arg = 0
         var stack_arg = 1
@@ -8030,8 +8069,19 @@ function hardware_call(change state: Lowering, fact: checker.CallFact, arguments
         return -1
     else if fact.name == "read_system" or fact.name == "write_system"
         const register = literal_of(arguments[0].value)
-        const readable = ["cntfrq_el0", "cntvct_el0", "cntv_tval_el0", "cntv_ctl_el0", "cntpct_el0", "cntp_tval_el0", "cntp_ctl_el0", "daif", "mair_el1", "tcr_el1", "ttbr0_el1", "ttbr1_el1", "sctlr_el1", "sp_el0", "elr_el1", "spsr_el1", "esr_el1", "far_el1", "vbar_el1", "tpidr_el0", "tpidrro_el0", "tpidr_el1", "mpidr_el1", "currentel", "id_aa64mmfr0_el1", "ctr_el0", "cpacr_el1", "contextidr_el1", "task_slot"]
-        const read_only = ["cntfrq_el0", "cntvct_el0", "cntpct_el0", "mpidr_el1", "currentel", "id_aa64mmfr0_el1", "ctr_el0", "task_slot"]
+        var readable = ["cntfrq_el0", "cntvct_el0", "cntv_tval_el0", "cntv_ctl_el0", "cntpct_el0", "cntp_tval_el0", "cntp_ctl_el0", "daif", "mair_el1", "tcr_el1", "ttbr0_el1", "ttbr1_el1", "sctlr_el1", "sp_el0", "elr_el1", "spsr_el1", "esr_el1", "far_el1", "vbar_el1", "tpidr_el0", "tpidrro_el0", "tpidr_el1", "mpidr_el1", "currentel", "id_aa64mmfr0_el1", "ctr_el0", "cpacr_el1", "contextidr_el1", "task_slot"]
+        const read_only = ["cntfrq_el0", "cntvct_el0", "cntpct_el0", "mpidr_el1", "currentel", "id_aa64mmfr0_el1", "ctr_el0", "task_slot", "tsc", "cr2", "cpuid_7"]
+        // of x86-64 (compiler/x64.primer, `register_read`), with two of ARM64's names that mean the same there
+        const of_x86 = ["flags", "tsc", "cr0", "cr2", "cr3", "cr4", "efer", "pat", "apic_base", "fs_base", "gs_base", "kernel_gs_base", "tsc_deadline", "cpuid_7", "user_start", "user_end", "daif", "cntvct_el0"]
+        if state.context.processor == "x86_64"
+            readable = of_x86.copy()
+        else if state.context.processor.is_empty()
+            readable.add_all(of_x86)
+        end
+        if not readable.contains(register) and state.context.processor == "x86_64"
+            refuse(change state, line: arguments[0].value.line, what: "the register `{register}` (a kernel for x86-64 has flags, tsc, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start and user_end)")
+            return -1
+        end
         if not readable.contains(register)
             refuse(change state, line: arguments[0].value.line, what: "the register `{register}` (the kernel has cntfrq_el0, cntvct_el0, cntv_tval_el0, cntv_ctl_el0, cntpct_el0, cntp_tval_el0, cntp_ctl_el0, daif, mair_el1, tcr_el1, ttbr0_el1, ttbr1_el1, sctlr_el1, sp_el0, elr_el1, spsr_el1, esr_el1, far_el1, vbar_el1, tpidr_el0, tpidrro_el0, tpidr_el1, mpidr_el1, currentel, id_aa64mmfr0_el1, ctr_el0, cpacr_el1 and contextidr_el1)")
             return -1

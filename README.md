@@ -153,7 +153,7 @@ the reference.
 - [Reference](docs/reference.md): every rule, built-in function, standard module and tool, and what is
   [not built yet](docs/reference.md#not-built-yet)
 - [The pages of the standard modules](docs/library/index.md)
-- [Bare-metal ARM64 kernels (`--kernel`, `--target user-arm64`)](docs/kernel.md)
+- [Bare-metal kernels for ARM64 and x86-64 (`--kernel`, `--target user-arm64`, `--target user-x86_64`)](docs/kernel.md)
 - [Hardware virtualization (`primer.hypervisor`)](docs/hypervisor.md)
 - [The GPU and the Neural Engine of a Mac (`primer.accelerator`)](docs/accelerator.md)
 - [Why Primer is the way it is](docs/design.md)
