@@ -60,6 +60,49 @@ Built the kernel high.elf. Boot it with: qemu-system-aarch64 -M virt,gic-version
 --- primer build main.primer --kernel --load-address 1075838976 -o decimal.elf
 --- prints
 Built the kernel decimal.elf. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel decimal.elf
+=== kernel: the register that says which timers EL0 may use, by its instructions
+--- file kern.primer
+module main
+
+import primer.hardware
+
+function main()
+    uses hardware
+    const before = hardware.read_system("cntkctl_el1")
+    hardware.write_system("cntkctl_el1", value: before.bit_and(0xfc))
+end
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+// How many times the kernel has this instruction, whichever register of x0 to x30 it uses.
+function count(code: Bytes, instruction: Integer) returns Integer
+    var found = 0
+    for at in range(0, below: code.length().divided_by(4))
+        var word = 0
+        for place in range(0, to: 3)
+            word = word + code[at * 4 + place].to_integer().shifted_left(8 * place)
+        end
+        if word - word.bit_and(31) == instruction
+            found = found + 1
+        end
+    end
+    return found
+end
+
+function main() fails FileError
+    uses console, files
+    const code = try files.read_bytes("kern.img")
+    console.print("mrs {count(code, instruction: 0xd538_e100)}, msr {count(code, instruction: 0xd518_e100)}")
+end
+--- primer build kern.primer --kernel --format image -o kern.img
+--- prints
+Built the ARM64 boot image kern.img. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel kern.img
+--- run
+--- prints
+mrs 1, msr 1
 === kernel: writing a read-only system register is rejected
 --- file main.primer
 module main
@@ -562,6 +605,15 @@ function main()
     uses hardware
     hardware.write_system("vbar_el1", value: 0)
 end
+--- file timers.primer
+module main
+
+import primer.hardware
+
+function main()
+    uses hardware
+    hardware.write_system("cntkctl_el1", value: 0)
+end
 --- file cr3.primer
 module main
 
@@ -595,10 +647,14 @@ main, line 7: `hardware.hvc` is for ARM64: a kernel for x86-64 reaches its host 
 --- status 1
 --- says
 main, line 7: the register `vbar_el1` (a kernel for x86-64 has flags, tsc, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start and user_end): the compiler cannot make this yet
+--- primer build timers.primer --kernel --target x86_64 -o x.elf
+--- status 1
+--- says
+main, line 7: the register `cntkctl_el1` (a kernel for x86-64 has flags, tsc, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start and user_end): the compiler cannot make this yet
 --- primer build cr3.primer --kernel -o x.elf
 --- status 1
 --- says
-main, line 7: the register `cr3` (the kernel has cntfrq_el0, cntvct_el0, cntv_tval_el0, cntv_ctl_el0, cntpct_el0, cntp_tval_el0, cntp_ctl_el0, daif, mair_el1, tcr_el1, ttbr0_el1, ttbr1_el1, sctlr_el1, sp_el0, elr_el1, spsr_el1, esr_el1, far_el1, vbar_el1, tpidr_el0, tpidrro_el0, tpidr_el1, mpidr_el1, currentel, id_aa64mmfr0_el1, ctr_el0, cpacr_el1 and contextidr_el1): the compiler cannot make this yet
+main, line 7: the register `cr3` (the kernel has cntfrq_el0, cntvct_el0, cntv_tval_el0, cntv_ctl_el0, cntpct_el0, cntp_tval_el0, cntp_ctl_el0, daif, mair_el1, tcr_el1, ttbr0_el1, ttbr1_el1, sctlr_el1, sp_el0, elr_el1, spsr_el1, esr_el1, far_el1, vbar_el1, tpidr_el0, tpidrro_el0, tpidr_el1, mpidr_el1, currentel, id_aa64mmfr0_el1, ctr_el0, cpacr_el1, contextidr_el1 and cntkctl_el1): the compiler cannot make this yet
 --- primer build cr2.primer --kernel --target x86_64 -o x.elf
 --- status 1
 --- says

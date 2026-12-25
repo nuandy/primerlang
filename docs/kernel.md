@@ -99,7 +99,7 @@ All calls require `uses hardware`.
 - `hardware.invalidate_instruction_cache()` (`ic iallu`), `hardware.invalidate_instruction_cache_at(address)` (`ic ivau`)
 
 ### System Registers (`read_system` / `write_system`)
-- **Read/Write**: `cntv_tval_el0`, `cntv_ctl_el0`, `cntp_tval_el0`, `cntp_ctl_el0`, `daif`, `mair_el1`, `tcr_el1`, `ttbr0_el1`, `ttbr1_el1`, `sctlr_el1`, `sp_el0`, `elr_el1`, `spsr_el1`, `esr_el1`, `far_el1`, `vbar_el1`, `tpidr_el0`, `tpidrro_el0`, `tpidr_el1`, `cpacr_el1`, `contextidr_el1`
+- **Read/Write**: `cntv_tval_el0`, `cntv_ctl_el0`, `cntp_tval_el0`, `cntp_ctl_el0`, `daif`, `mair_el1`, `tcr_el1`, `ttbr0_el1`, `ttbr1_el1`, `sctlr_el1`, `sp_el0`, `elr_el1`, `spsr_el1`, `esr_el1`, `far_el1`, `vbar_el1`, `tpidr_el0`, `tpidrro_el0`, `tpidr_el1`, `cpacr_el1`, `contextidr_el1`, `cntkctl_el1` (which timers and counters EL0 may use: a kernel that stops its programs with a timer writes 0 there before `enter_user`, as its value at the start is not defined)
 - **Read-Only** (writes rejected at compile time): `cntfrq_el0`, `cntvct_el0`, `cntpct_el0`, `mpidr_el1`, `currentel`, `id_aa64mmfr0_el1`, `ctr_el0`
 
 ## Kernels for x86-64
