@@ -119,6 +119,28 @@ end
 main.primer:7: error: writing the read-only system register `mpidr_el1`: the compiler cannot make this yet
 
 1 error(s). The program was not run.
+=== kernel: a function that `primer.hardware` does not have is refused, however it is called
+--- file main.primer
+module main
+
+import primer.hardware
+
+function main()
+    uses hardware
+    hardware.write_wrod(0x0900_0000, value: 65)
+    hardware.write_ports(1, value: 2)
+    const size = hardware.frame_sizes()
+    const word = hardware.read_wrod(size)
+    const port = hardware.read_ports(word)
+    hardware.wait()
+end
+--- check
+--- problems
+main.primer:7:14 Module `hardware` has no function `write_wrod`. It has: at, barrier, boot_info, clean_data_cache, code_end, copy_from_user, copy_to_user, disable_interrupts, enable_interrupts, enter_user, flush_data_cache, forget_all_translations, forget_asid, forget_translation, forget_translation_asid, forget_translations, frame_size, hvc, image_end, image_start, instruction_barrier, invalidate_data_cache, invalidate_instruction_cache, invalidate_instruction_cache_at, memory_barrier, read_byte, read_port, read_port32, read_system, read_word, read_word32, secondary_entry, send_event, smc, svc, svc6, wait, wait_event, write_byte, write_port, write_port32, write_system, write_word, write_word32, zero_cache_line.
+main.primer:8:14 Module `hardware` has no function `write_ports`. It has: at, barrier, boot_info, clean_data_cache, code_end, copy_from_user, copy_to_user, disable_interrupts, enable_interrupts, enter_user, flush_data_cache, forget_all_translations, forget_asid, forget_translation, forget_translation_asid, forget_translations, frame_size, hvc, image_end, image_start, instruction_barrier, invalidate_data_cache, invalidate_instruction_cache, invalidate_instruction_cache_at, memory_barrier, read_byte, read_port, read_port32, read_system, read_word, read_word32, secondary_entry, send_event, smc, svc, svc6, wait, wait_event, write_byte, write_port, write_port32, write_system, write_word, write_word32, zero_cache_line.
+main.primer:9:27 Module `hardware` has no function `frame_sizes`. It has: at, barrier, boot_info, clean_data_cache, code_end, copy_from_user, copy_to_user, disable_interrupts, enable_interrupts, enter_user, flush_data_cache, forget_all_translations, forget_asid, forget_translation, forget_translation_asid, forget_translations, frame_size, hvc, image_end, image_start, instruction_barrier, invalidate_data_cache, invalidate_instruction_cache, invalidate_instruction_cache_at, memory_barrier, read_byte, read_port, read_port32, read_system, read_word, read_word32, secondary_entry, send_event, smc, svc, svc6, wait, wait_event, write_byte, write_port, write_port32, write_system, write_word, write_word32, zero_cache_line.
+main.primer:10:27 Module `hardware` has no function `read_wrod`. It has: at, barrier, boot_info, clean_data_cache, code_end, copy_from_user, copy_to_user, disable_interrupts, enable_interrupts, enter_user, flush_data_cache, forget_all_translations, forget_asid, forget_translation, forget_translation_asid, forget_translations, frame_size, hvc, image_end, image_start, instruction_barrier, invalidate_data_cache, invalidate_instruction_cache, invalidate_instruction_cache_at, memory_barrier, read_byte, read_port, read_port32, read_system, read_word, read_word32, secondary_entry, send_event, smc, svc, svc6, wait, wait_event, write_byte, write_port, write_port32, write_system, write_word, write_word32, zero_cache_line.
+main.primer:11:27 Module `hardware` has no function `read_ports`. It has: at, barrier, boot_info, clean_data_cache, code_end, copy_from_user, copy_to_user, disable_interrupts, enable_interrupts, enter_user, flush_data_cache, forget_all_translations, forget_asid, forget_translation, forget_translation_asid, forget_translations, frame_size, hvc, image_end, image_start, instruction_barrier, invalidate_data_cache, invalidate_instruction_cache, invalidate_instruction_cache_at, memory_barrier, read_byte, read_port, read_port32, read_system, read_word, read_word32, secondary_entry, send_event, smc, svc, svc6, wait, wait_event, write_byte, write_port, write_port32, write_system, write_word, write_word32, zero_cache_line.
 === kernel: wrong trapped hook signature is rejected
 --- file main.primer
 module main

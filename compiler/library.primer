@@ -321,14 +321,16 @@ public function module_function(module_name: Text, name: Text) returns Signature
             return plain([takes("register", type: types.Type.text)], result: types.Type.integer)
         else if name == "write_system"
             return plain([takes("register", type: types.Type.text), takes("value", type: types.Type.integer)], result: types.Type.no_value)
-        else if name.starts_with("read_port")  // a port of an x86-64 machine
+        else if name == "read_port" or name == "read_port32"  // a port of an x86-64 machine
             return plain([takes("port", type: types.Type.integer)], result: types.Type.integer)
-        else if name.starts_with("write_port")
+        else if name == "write_port" or name == "write_port32"
             return plain([takes("port", type: types.Type.integer), takes("value", type: types.Type.integer)], result: types.Type.no_value)
-        else if name.starts_with("read_")
+        else if name == "read_byte" or name == "read_word" or name == "read_word32"
             return plain([takes("address", type: types.Type.integer)], result: types.Type.integer)
+        else if name == "write_byte" or name == "write_word" or name == "write_word32"
+            return plain([takes("address", type: types.Type.integer), takes("value", type: types.Type.integer)], result: types.Type.no_value)
         end
-        return plain([takes("address", type: types.Type.integer), takes("value", type: types.Type.integer)], result: types.Type.no_value)
+        return nothing  // also for `at`, which takes a record with a layout: the checker looks at it itself
     end
     if full == "console.print"
         return plain([takes("text", type: types.Type.text)], result: types.Type.no_value)
