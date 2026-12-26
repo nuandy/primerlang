@@ -2613,14 +2613,17 @@ function allocate_shared(power: Integer) returns Integer
         if power <= 9  // 16 KB of them, 128 at most: the others go to this thread's list
             count = 16384.shifted_right(power).minimum(128)
         end
-        block = state_word(8)
-        if block + size * count > state_word(16)
-            count = 1
-            if block + size > state_word(16)
-                stop_plainly("Out of memory.\n")
+        block = cut_off(size * count)
+        if block == 0
+            block = state_word(8)
+            if block + size * count > state_word(16)
+                count = 1
+                if block + size > state_word(16)
+                    stop_plainly("Out of memory.\n")
+                end
             end
+            set_state_word(8, value: block + size * count)
         end
-        set_state_word(8, value: block + size * count)
         var n = count - 1
         while n >= 1
             const other = memory.as_address(block + n * size)
@@ -2633,6 +2636,37 @@ function allocate_shared(power: Integer) returns Integer
     unlock(1032)
     memory.write_integer(memory.as_address(block), at: 0, value: mark_of(block, power: power))
     return block + 8
+end
+
+// The first `size` bytes, a power of 2, of the smallest block given back to all that has as many, or 0 if there is
+// none. What is left of it are blocks of each size between, which go to all. Without this a program that has let
+// go of its large blocks, such as files it has read, would take new memory for every small one. The lock is held.
+function cut_off(size: Integer) returns Integer
+    const least = 63 - memory.leading_zeros(size)
+    var power = least
+    while power <= 40 and state_word(24 + 8 * power) == 0
+        power = power + 1
+    end
+    if power > 40
+        return 0
+    end
+    const block = state_word(24 + 8 * power)
+    var after = memory.read_integer(memory.as_address(block), at: 24)  // the next list
+    const rest = memory.read_integer(memory.as_address(block), at: 8)  // the others of this one, now a list of their own
+    if rest != 0
+        memory.write_integer(memory.as_address(rest), at: 24, value: after)
+        after = rest
+    end
+    set_state_word(24 + 8 * power, value: after)
+    while power > least
+        power = power - 1
+        const half = block + 1.shifted_left(power)
+        memory.write_integer(memory.as_address(half), at: 0, value: 0 - mark_of(half, power: power))
+        memory.write_integer(memory.as_address(half), at: 8, value: 0)
+        memory.write_integer(memory.as_address(half), at: 24, value: state_word(24 + 8 * power))
+        set_state_word(24 + 8 * power, value: half)
+    end
+    return block
 end
 
 public function grow(address: Integer, size: Integer) returns Integer
@@ -8623,8 +8657,8 @@ public function hypervisor_create(memory_mb: Integer, line: Integer) returns Int
     uses hardware
     atomic_refuse(line, what: "`hypervisor.create`")
     checkpoint()
-    if memory_mb < 4 or memory_mb > 1024
-        fail HypervisorError(message: "VM memory must be between 4 and 1024 MB.")
+    if memory_mb < 4 or memory_mb > 2048
+        fail HypervisorError(message: "VM memory must be between 4 and 2048 MB.")
     end
     const lib = memory.system_call(1000009, first: path_bytes("/System/Library/Frameworks/Hypervisor.framework/Hypervisor"), second: 1, third: 0, fourth: 0, fifth: 0, sixth: 0)
     if lib == 0

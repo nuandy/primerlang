@@ -326,9 +326,9 @@ end
 // them, and returns to the kernel's `task_ended`. Its address comes back, for the kernel's `interrupted`.
 public function task_frame(stack: Integer, size: Integer, code: Integer, first: Integer, second: Integer, third: Integer) returns Integer
     uses hardware
-    const frame = stack + size - 528
+    const frame = stack + size - hardware.frame_size()
     var at = 0
-    while at < 528
+    while at < hardware.frame_size()
         hardware.write_word(frame + at, value: 0)
         at = at + 8
     end
@@ -347,9 +347,9 @@ end
 // `trapped`, or `hardware.enter_user`.
 public function user_frame(stack: Integer, size: Integer, code: Integer, user_stack: Integer, first: Integer, second: Integer, third: Integer) returns Integer
     uses hardware
-    const frame = stack + size - 528
+    const frame = stack + size - hardware.frame_size()
     var at = 0
-    while at < 528
+    while at < hardware.frame_size()
         hardware.write_word(frame + at, value: 0)
         at = at + 8
     end
