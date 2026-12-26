@@ -8214,6 +8214,17 @@ function memory_call(change state: Lowering, e: tree.Expr, fact: checker.CallFac
         step(change state, made: ir.Step.load(into: made, address: address, bits: 64))
         return made
     end
+    if name == "function_address"  // where its code is; the value of a function is a box, which `address_of` gives
+        match arguments[0].value.kind
+            case name(identifier, name_types)
+                const made = fresh(change state)
+                step(change state, made: ir.Step.function_address(into: made, name: symbol(state.module_name, name: identifier)))
+                return made
+            else
+                refuse(change state, line: e.line, what: "`memory.function_address` of what is not a function's name")
+                return whole(change state, number: 0)
+        end
+    end
     if name == "as_address" or name == "as_integer" or name == "address_of" or name == "text_view" or name == "owned_text" or name == "owned_bytes" or name == "float_bits" or name == "float_of_bits" or name == "as_word" or name == "from_word" or name == "as_int128" or name == "as_uint128"  // the same word
         return borrow(change state, e: arguments[0].value)
     else if name == "is_null"

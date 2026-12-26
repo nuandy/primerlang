@@ -427,6 +427,115 @@ VM memory must be between 4 and 2048 MB.
 65
 66
 kind 5
+=== hypervisor: a kernel's tasks end where the kernel says, when their functions return
+--- needs a hypervisor
+--- file kern.primer
+module main
+
+import primer.hardware
+import primer.kernel
+
+function tell(what: Integer)
+    uses hardware
+    hardware.write_word32(0x0900_0000, value: what)
+end
+
+public function allocate(size: Integer) returns Integer
+    return 0x4070_0000
+end
+
+public function free(address: Integer)
+end
+
+public function task_group() returns Integer
+    return 1
+end
+
+// The task runs at once, on a stack of its own: it does not come back here, but to `task_ended`.
+public function task_start(group: Integer, code: Integer, first: Integer, second: Integer, third: Integer)
+    uses hardware
+    const frame = kernel.task_frame(0x4060_0000, size: 65536, code: code, first: first, second: second, third: third)
+    hardware.enter_user(frame, stack: frame)
+end
+
+public function task_wait(group: Integer) returns Integer
+    uses hardware
+    tell(3)
+    return 0
+end
+
+public function task_ended()
+    uses hardware
+    tell(100)
+    while true
+        hardware.wait()
+    end
+end
+
+function work(first: Integer, second: Integer, third: Integer)
+    uses hardware
+    tell(first * 100 + second * 10 + third)
+end
+
+function main()
+    uses hardware
+    tell(1)
+    together
+        start work(4, second: 5, third: 6)
+    end
+    tell(2)
+end
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.hypervisor
+
+function main() returns Integer
+    uses console, files, hypervisor
+    const image = files.read_bytes("kern.img") else return 1
+    const vm = hypervisor.create(16) else return 1
+    vm.write_memory(0x4020_0000, data: image) else return 1
+    vm.set_reg(32, value: 0x4020_0000)
+    vm.set_reg(33, value: 0x3c5)
+    var left = 5
+    while left > 0
+        left = left - 1
+        const event = vm.run() else
+            console.print(error.message)
+            return 1
+        end
+        console.print("kind {event.kind} value {event.value}")
+        if event.kind != 2 or event.value == 100
+            break
+        end
+    end
+    vm.close()
+    return 0
+end
+--- file run.sh
+# A program that makes a virtual machine on macOS has to be signed with the entitlement for it.
+if [ "$(uname -s)" = Darwin ]; then
+    cat > e.plist <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>
+END
+    codesign --force --sign - --entitlements e.plist made 2> /dev/null || exit 1
+fi
+exec ./made
+--- primer build kern.primer --kernel --load-address 0x4020_0000 --format image -o kern.img
+--- prints
+Built the ARM64 boot image kern.img. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel kern.img
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh run.sh
+--- prints
+kind 2 value 1
+kind 2 value 456
+kind 2 value 100
 === hypervisor: for Linux on x86-64, with a timer and ports
 --- file hv.primer
 module main
