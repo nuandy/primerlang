@@ -6990,7 +6990,7 @@ function call_module(change state: State, world: World, e: tree.Expr, module_nam
         check_all(change state, world: world, arguments: arguments)
         return finish(change state, e: e, kind: "module", module_name: module_name, name: name, result: types.address_type(), failure: [], what: "`memory.{name}`", handled: handled)
     end
-    if module_name == "memory" and name == "function_address"  // the C function of a function of the runtime
+    if (module_name == "memory" or module_name == "hardware") and name == "function_address"  // where the code of a function is
         var named = false
         if arguments.length() == 1
             match arguments[0].value.kind
@@ -7001,9 +7001,13 @@ function call_module(change state: State, world: World, e: tree.Expr, module_nam
             end
         end
         if not named
-            report(change state, line: line, column: column, message: "`memory.function_address` takes the name of a function of this module.")
+            report(change state, line: line, column: column, message: "`{module_name}.function_address` takes the name of a function of this module.")
         end
-        return finish(change state, e: e, kind: "module", module_name: module_name, name: name, result: types.address_type(), failure: [], what: "`memory.function_address`", handled: handled)
+        var result = types.address_type()
+        if module_name == "hardware"  // a number, as every address is there
+            result = types.Type.integer
+        end
+        return finish(change state, e: e, kind: "module", module_name: module_name, name: name, result: move result, failure: [], what: "`{module_name}.function_address`", handled: handled)
     end
     if module_name == "hardware" and name == "at"  // `hardware.at(Pl011, address: 0x0900_0000)`
         var layout_name = ""
