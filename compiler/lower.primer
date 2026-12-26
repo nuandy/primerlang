@@ -7941,6 +7941,19 @@ function not_of_processor(state: Lowering, name: Text) returns Text
     return ""
 end
 
+// Where the code of a function is, which is named; its value is a box, which `memory.address_of` gives.
+function named_code(change state: Lowering, e: tree.Expr, line: Integer, what: Text) returns Integer
+    match e.kind
+        case name(identifier, name_types)
+            const made = fresh(change state)
+            step(change state, made: ir.Step.function_address(into: made, name: symbol(state.module_name, name: identifier)))
+            return made
+        else
+            refuse(change state, line: line, what: "`{what}.function_address` of what is not a function's name")
+            return whole(change state, number: 0)
+    end
+end
+
 function hardware_call(change state: Lowering, fact: checker.CallFact, arguments: List<tree.Argument>, line: Integer) returns Integer
     var bits = 64
     if fact.name.ends_with("byte")
@@ -8023,6 +8036,17 @@ function hardware_call(change state: Lowering, fact: checker.CallFact, arguments
             callee = "primer_user_copy_to"
         end
         step(change state, made: ir.Step.call(into: made, name: move callee, arguments: move given))
+        return made
+    else if fact.name == "function_address"
+        return named_code(change state, e: arguments[0].value, line: line, what: "hardware")
+    else if fact.name == "call"
+        const target = borrow(change state, e: arguments[0].value)
+        var given: List<Integer> = []
+        for argument in arguments.slice(1, length: 4)
+            given.add(borrow(change state, e: argument.value))
+        end
+        const made = fresh(change state)
+        step(change state, made: ir.Step.call_value(into: made, target: target, arguments: move given))
         return made
     else if fact.name == "hvc" or fact.name == "smc" or fact.name == "svc" or fact.name == "svc6"
         var given: List<Integer> = [-1, -1, -1, -1]
@@ -8214,16 +8238,8 @@ function memory_call(change state: Lowering, e: tree.Expr, fact: checker.CallFac
         step(change state, made: ir.Step.load(into: made, address: address, bits: 64))
         return made
     end
-    if name == "function_address"  // where its code is; the value of a function is a box, which `address_of` gives
-        match arguments[0].value.kind
-            case name(identifier, name_types)
-                const made = fresh(change state)
-                step(change state, made: ir.Step.function_address(into: made, name: symbol(state.module_name, name: identifier)))
-                return made
-            else
-                refuse(change state, line: e.line, what: "`memory.function_address` of what is not a function's name")
-                return whole(change state, number: 0)
-        end
+    if name == "function_address"
+        return named_code(change state, e: arguments[0].value, line: e.line, what: "memory")
     end
     if name == "as_address" or name == "as_integer" or name == "address_of" or name == "text_view" or name == "owned_text" or name == "owned_bytes" or name == "float_bits" or name == "float_of_bits" or name == "as_word" or name == "from_word" or name == "as_int128" or name == "as_uint128"  // the same word
         return borrow(change state, e: arguments[0].value)
