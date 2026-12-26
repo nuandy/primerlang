@@ -2529,14 +2529,17 @@ function allocate_shared(power: Integer) returns Integer
         if power <= 9  // 4 KB of them, 32 at most: the others go to this thread's list
             count = 4096.shifted_right(power).minimum(32)
         end
-        block = state_word(8)
-        if block + size * count > state_word(16)
-            count = 1
-            if block + size > state_word(16)
-                stop_plainly("Out of memory.\n")
+        block = cut_off(size * count)
+        if block == 0
+            block = state_word(8)
+            if block + size * count > state_word(16)
+                count = 1
+                if block + size > state_word(16)
+                    stop_plainly("Out of memory.\n")
+                end
             end
+            set_state_word(8, value: block + size * count)
         end
-        set_state_word(8, value: block + size * count)
         var n = count - 1
         while n >= 1
             const other = memory.as_address(block + n * size)
@@ -2549,6 +2552,37 @@ function allocate_shared(power: Integer) returns Integer
     unlock(1032)
     memory.write_integer(memory.as_address(block), at: 0, value: mark_of(block, power: power))
     return block + 8
+end
+
+// The first `size` bytes, a power of 2, of the smallest block given back to all that has as many, or 0 if there is
+// none. What is left of it are blocks of each size between, which go to all. Without this a program that has let
+// go of its large blocks, such as files it has read, would take new memory for every small one. The lock is held.
+function cut_off(size: Integer) returns Integer
+    const least = 63 - memory.leading_zeros(size)
+    var power = least
+    while power <= 40 and state_word(24 + 8 * power) == 0
+        power = power + 1
+    end
+    if power > 40
+        return 0
+    end
+    const block = state_word(24 + 8 * power)
+    var after = memory.read_integer(memory.as_address(block), at: 24)  // the next list
+    const rest = memory.read_integer(memory.as_address(block), at: 8)  // the others of this one, now a list of their own
+    if rest != 0
+        memory.write_integer(memory.as_address(rest), at: 24, value: after)
+        after = rest
+    end
+    set_state_word(24 + 8 * power, value: after)
+    while power > least
+        power = power - 1
+        const half = block + 1.shifted_left(power)
+        memory.write_integer(memory.as_address(half), at: 0, value: 0 - mark_of(half, power: power))
+        memory.write_integer(memory.as_address(half), at: 8, value: 0)
+        memory.write_integer(memory.as_address(half), at: 24, value: state_word(24 + 8 * power))
+        set_state_word(24 + 8 * power, value: half)
+    end
+    return block
 end
 
 public function grow(address: Integer, size: Integer) returns Integer
@@ -8504,8 +8538,8 @@ function vm_cleanup(vm: Integer)
     const ram = memory.read_integer(memory.as_address(vm), at: 48)
     const ram_size = memory.read_integer(memory.as_address(vm), at: 56)
     if ram != 0
-        const more = memory.read_integer(memory.as_address(vm), at: 128) * 0x4000  // the first tables of x86-64
-        const _ = call(215, first: ram, second: ram_size + more, third: 0)         // munmap guest RAM
+        const more = memory.read_integer(memory.as_address(vm), at: 128) * first_tables_size()  // the first tables of x86-64
+        const _ = call(215, first: ram, second: ram_size + more, third: 0)                      // munmap guest RAM
         memory.write_integer(memory.as_address(vm), at: 48, value: 0)
     end
     const vm_fd = memory.read_integer(memory.as_address(vm), at: 120)
@@ -8576,8 +8610,8 @@ public function hypervisor_create(memory_mb: Integer, line: Integer) returns Int
     uses hardware
     atomic_refuse(line, what: "`hypervisor.create`")
     checkpoint()
-    if memory_mb < 4 or memory_mb > 1024
-        fail HypervisorError(message: "VM memory must be between 4 and 1024 MB.")
+    if memory_mb < 4 or memory_mb > 2048
+        fail HypervisorError(message: "VM memory must be between 4 and 2048 MB.")
     end
     const kvm_fd = memory.system_call(56, first: -100, second: path_bytes("/dev/kvm"), third: 524290, fourth: 0, fifth: 0, sixth: 0)  // openat O_RDWR|O_CLOEXEC
     if kvm_fd < 0
@@ -8700,12 +8734,16 @@ end
 // ----- a VM on x86-64 -----
 //
 // Its memory is where an ARM64 guest has it, from 0x4000_0000, and it starts as compiler/x64.primer's `kernel`
-// wants: in 64-bit mode, interrupts off, with the first 2 GB mapped where they are. The tables for that are not
-// in the guest's memory but above it, in four pages of their own from 0xFFF0_0000. What a device is on ARM64
-// may be a port here.
+// wants: in 64-bit mode, interrupts off, with the first 3 GB mapped where they are, which is all the memory it
+// can have. The tables for that are not in the guest's memory but above it, in five pages of their own from
+// 0xFFF0_0000. What a device is on ARM64 may be a port here.
 
 function first_tables_x86() returns Integer
     return 0xFFF0_0000
+end
+
+function first_tables_size() returns Integer
+    return 0x5000
 end
 
 // A piece of the guest's memory: where the guest has it, and where this program does.
@@ -8769,15 +8807,15 @@ function kvm_long_mode(vcpu_fd: Integer) returns Integer
     return given
 end
 
-// The tables the guest starts with: the first 2 GB, in pages of 2 MB, written and run.
+// The tables the guest starts with: the first 3 GB, in pages of 2 MB, written and run.
 function first_tables_put(at: Integer)
     const base = first_tables_x86()
     memory.write_integer(memory.as_address(at), at: 0, value: base + 0x1023)
-    for one in range(0, to: 1)
+    for one in range(0, to: 2)
         memory.write_integer(memory.as_address(at), at: 0x1000 + one * 8, value: base + 0x2023 + one * 0x1000)
     end
     var page = 0
-    while page < 1024
+    while page < 1536
         memory.write_integer(memory.as_address(at), at: 0x2000 + page * 8, value: page * 0x20_0000 + 0xE3)
         page = page + 1
     end
@@ -8792,7 +8830,7 @@ function created_x86(kvm_fd: Integer, memory_mb: Integer) returns Integer fails 
     end
     const base = 0x4000_0000
     const size = memory_mb * 1048576
-    const whole = size + 0x4000                                                                              // with the first tables after it
+    const whole = size + first_tables_size()                                                                 // with the first tables after it
     const ram = memory.system_call(222, first: 0, second: whole, third: 3, fourth: 34, fifth: -1, sixth: 0)  // mmap PROT_RW MAP_PRIVATE|MAP_ANON
     if ram < 0 and ram > -4096
         const closed = close(vm_fd)
@@ -8804,7 +8842,7 @@ function created_x86(kvm_fd: Integer, memory_mb: Integer) returns Integer fails 
     var what = "KVM_SET_USER_MEMORY_REGION"
     var given = kvm_region(vm_fd, slot: 0, base: base, size: size, at: ram)
     if given >= 0
-        given = kvm_region(vm_fd, slot: 1, base: first_tables_x86(), size: 0x4000, at: ram + size)
+        given = kvm_region(vm_fd, slot: 1, base: first_tables_x86(), size: first_tables_size(), at: ram + size)
     end
     var vcpu_fd = -1
     if given >= 0

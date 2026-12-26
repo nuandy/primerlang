@@ -20,7 +20,7 @@ import primer.hypervisor
 
 | Function / Method | Signature | Description |
 |---|---|---|
-| `hypervisor.create` | `(memory_mb: Integer) returns hypervisor.Vm fails HypervisorError` | Allocates `memory_mb` (4–1024 MB) of guest RAM mapped at IPA `0x4000_0000`, creates 1 ARM64 vCPU in EL1h (`CPSR = 0x3c5`), and returns a single-owner `Vm` handle (auto-closed on drop). |
+| `hypervisor.create` | `(memory_mb: Integer) returns hypervisor.Vm fails HypervisorError` | Allocates `memory_mb` (4–2048 MB) of guest RAM mapped at IPA `0x4000_0000`, creates 1 ARM64 vCPU in EL1h (`CPSR = 0x3c5`), and returns a single-owner `Vm` handle (auto-closed on drop). |
 | `vm.write_memory` | `(address: Integer, data: Bytes) fails HypervisorError` | Bounds-checked copy into guest physical RAM (`[0x4000_0000, 0x4000_0000 + size)`). |
 | `vm.read_memory` | `(address: Integer, length: Integer) returns Bytes fails HypervisorError` | Bounds-checked read from guest physical RAM. |
 | `vm.set_reg` | `(reg: Integer, value: Integer)` | Sets `x0..x30` (`0..30`), `SP_EL1` (`31`), `PC` (`32`), or `CPSR`/`PSTATE` (`33`). |
@@ -58,7 +58,7 @@ import primer.hypervisor
 
 ## On x86-64
 
-The guest starts in 64-bit mode at its `PC` (register 32), with interrupts off, no descriptor tables or interrupt controller, and its memory at `0x4000_0000`, as on ARM64. The first 2 GB of addresses are mapped to themselves, by tables outside its memory, until it has its own.
+The guest starts in 64-bit mode at its `PC` (register 32), with interrupts off, no descriptor tables or interrupt controller, and its memory at `0x4000_0000`, as on ARM64. The first 3 GB of addresses, and so all of its memory, are mapped to themselves, by tables outside its memory, until it has its own.
 
 - **Registers** of `set_reg` and `get_reg`: 0 to 15 are `rax`, `rcx`, `rdx`, `rbx`, `rsp`, `rbp`, `rsi`, `rdi`, `r8` to `r15`; 31 is `rsp`, 32 `rip` and 33 `rflags`.
 - **`vm.set_irq(true)`** interrupts the guest with vector 32, as soon as it takes interrupts.
