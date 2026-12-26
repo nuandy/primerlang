@@ -609,7 +609,8 @@ function main()
     hardware.write_system("cr4", value: hardware.read_system("cr4").bit_or(4))
     hardware.write_system("user_start", value: 0x4040_0000)
     hardware.write_system("user_end", value: 0x4080_0000)
-    hardware.write_system("tsc_deadline", value: hardware.read_system("tsc") + hardware.read_system("cpuid_7"))
+    hardware.write_system("tsc_deadline", value: hardware.read_system("tsc") + hardware.read_system("tsc_khz") + hardware.read_system("cpuid_7"))
+    hardware.write_system("fs_base", value: hardware.read_system("tpidrro_el0"))
     hardware.forget_all_translations()
     hardware.forget_translation(0x4040_0000)
     hardware.write_port(0x3F8, value: hardware.read_port(0x3FD))
@@ -625,7 +626,7 @@ import primer.hardware
 function main() returns Integer
     uses hardware
     const c = hardware.svc(1, first: 1, second: 2, third: 3)
-    return hardware.svc6(4, first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: c)
+    return hardware.svc6(4, first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: c + hardware.read_system("tpidrro_el0"))
 end
 --- primer build k.primer --kernel --target x86_64 -o k.elf
 --- prints
@@ -712,11 +713,11 @@ main, line 7: `hardware.hvc` is for ARM64: a kernel for x86-64 reaches its host 
 --- primer build vbar.primer --kernel --target x86_64 -o x.elf
 --- status 1
 --- says
-main, line 7: the register `vbar_el1` (a kernel for x86-64 has flags, tsc, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start and user_end): the compiler cannot make this yet
+main, line 7: the register `vbar_el1` (a kernel for x86-64 has flags, tsc, tsc_khz, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start and user_end): the compiler cannot make this yet
 --- primer build timers.primer --kernel --target x86_64 -o x.elf
 --- status 1
 --- says
-main, line 7: the register `cntkctl_el1` (a kernel for x86-64 has flags, tsc, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start and user_end): the compiler cannot make this yet
+main, line 7: the register `cntkctl_el1` (a kernel for x86-64 has flags, tsc, tsc_khz, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start and user_end): the compiler cannot make this yet
 --- primer build cr3.primer --kernel -o x.elf
 --- status 1
 --- says

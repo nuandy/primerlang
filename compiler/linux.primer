@@ -8794,6 +8794,33 @@ function kvm_region(vm_fd: Integer, slot: Integer, base: Integer, size: Integer,
     return given
 end
 
+// Adds to the list of features how many thousand times a second the guest's `tsc` counts, in the leaf 0x4000_0010,
+// if KVM says so. An entry is 40 bytes: the leaf at 0 and eax at 12, 4 bytes each. Leaf 0x4000_0000 says the last one.
+function kvm_clock_said(vcpu_fd: Integer, list: Integer, most: Integer)
+    const khz = call(29, first: vcpu_fd, second: 0xAEA3, third: 0)  // KVM_GET_TSC_KHZ
+    const count = memory.read_integer(memory.as_address(list), at: 0).bit_and(0xFFFF_FFFF)
+    if khz <= 0 or count >= most
+        return
+    end
+    var one = 0
+    while one < count
+        const at = list + 8 + one * 40
+        const leaf = memory.read_integer(memory.as_address(at), at: 0).bit_and(0xFFFF_FFFF)
+        if leaf == 1  // ecx, the highest bit: there is a host
+            memory.write_integer(memory.as_address(at), at: 20, value: memory.read_integer(memory.as_address(at), at: 20).bit_or(0x8000_0000))
+        else if leaf == 0x4000_0010
+            return
+        else if leaf == 0x4000_0000
+            const ebx = memory.read_integer(memory.as_address(at), at: 16)
+            memory.write_integer(memory.as_address(at), at: 12, value: 0x4000_0010 + ebx.bit_and(0xFFFF_FFFF).shifted_left(32))
+        end
+        one = one + 1
+    end
+    memory.write_integer(memory.as_address(list + 8 + count * 40), at: 0, value: 0x4000_0010)
+    memory.write_integer(memory.as_address(list + 8 + count * 40), at: 8, value: khz.shifted_left(32))
+    memory.write_integer(memory.as_address(list), at: 0, value: count + 1)
+end
+
 // The guest gets the processor's features that KVM can give it.
 function kvm_features(kvm_fd: Integer, vcpu_fd: Integer) returns Integer
     uses hardware
@@ -8803,6 +8830,7 @@ function kvm_features(kvm_fd: Integer, vcpu_fd: Integer) returns Integer
     memory.write_integer(memory.as_address(list), at: 0, value: most)
     var given = call(29, first: kvm_fd, second: 0xC008_AE05, third: list)  // KVM_GET_SUPPORTED_CPUID
     if given >= 0
+        kvm_clock_said(vcpu_fd, list: list, most: most)
         given = call(29, first: vcpu_fd, second: 0x4008_AE90, third: list)  // KVM_SET_CPUID2
     end
     free(list)
