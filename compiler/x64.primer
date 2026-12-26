@@ -3658,12 +3658,12 @@ function upper_half(register: Integer, opcode: Integer, other: Integer, displace
 end
 
 // Turns AVX on where the processor has it, and says so at `primer_wide`: rax to rdx are used.
-function wide_turned_on(change ops: List<Op>)
+function wide_turned_on(change ops: List<Op>, name: Text)
     ops.add(number_into(0, number: 1))
     ops.add(plain([0x0F, 0xA2], text: "cpuid"))
     ops.add(operation_number("and", into: 1, number: 0x1400_0000))  // XSAVE and AVX
     ops.add(operation_number("cmp", into: 1, number: 0x1400_0000))
-    ops.add(jump_if("ne", target: "primer_not_wide"))
+    ops.add(jump_if("ne", target: "primer_not_wide_{name}"))
     ops.add(plain([0x0F, 0x20, 0xE0], text: "mov rax, cr4"))
     ops.add(operation_number("or", into: 0, number: 0x4_0000))      // OSXSAVE
     ops.add(plain([0x0F, 0x22, 0xE0], text: "mov cr4, rax"))
@@ -3673,7 +3673,7 @@ function wide_turned_on(change ops: List<Op>)
     ops.add(plain([0x0F, 0x01, 0xD1], text: "xsetbv"))
     ops.add(label_address(1, target: "primer_wide"))
     ops.add(store(32, from: 0, place: framed(1, displacement: 0)))
-    ops.add(Op.label(name: "primer_not_wide"))
+    ops.add(Op.label(name: "primer_not_wide_{name}"))
 end
 
 function rounding_kept(place: Place) returns Op
@@ -3779,6 +3779,10 @@ end
 // (`hardware.boot_info()`). It needs no stack, and none of the processor's tables. QEMU, and others that
 // start a kernel as Xen's PVH does, start it at `base` + 16 in 32-bit mode instead (`start_32`).
 public function kernel(unit: ir.Unit, base: Integer) returns List<Op>
+    var processors = 1  // how many it has room for
+    if unit.hooks.has("core_started")
+        processors = 16
+    end
     var ops = [Op.label(name: "_start"), Op.label(name: "primer_image_start"), jump("primer_start"), Op.align(to: 16)]
     start_32(change ops, base: base)
     ops.add(Op.label(name: "primer_start"))
@@ -3787,45 +3791,42 @@ public function kernel(unit: ir.Unit, base: Integer) returns List<Op>
     ops.add(label_address(4, target: "stack_top"))
     ops.add(label_address(0, target: "primer_boot_info"))
     ops.add(store(64, from: 7, place: framed(0, displacement: 0)))
-    processor_tables(change ops)
-    // what a Float's instructions need: they fault with cr0 and cr4 as the processor has them at first; and a
-    // page that may not be written may not be by the kernel either
-    ops.add(plain([0x0F, 0x20, 0xC0], text: "mov rax, cr0"))
-    ops.add(operation_number("and", into: 0, number: -13))   // not EM, not TS
-    ops.add(operation_number("or", into: 0, number: 65570))  // MP, NE and WP
-    ops.add(plain([0x0F, 0x22, 0xC0], text: "mov cr0, rax"))
-    ops.add(plain([0x0F, 0x20, 0xE0], text: "mov rax, cr4"))
-    ops.add(operation_number("or", into: 0, number: 0x600))  // OSFXSR and OSXMMEXCPT
-    ops.add(plain([0x0F, 0x22, 0xE0], text: "mov cr4, rax"))
-    ops.add(plain([0xDB, 0xE3], text: "fninit"))
-    wide_turned_on(change ops)
-    ops.add(number_into(0, number: 0x1F80))
-    ops.add(pushed(0))
-    ops.add(rounding_back(framed(4, displacement: 0)))
-    ops.add(popped(0))
-    ops.add(number_into(5, number: 0))                       // the first frame
+    interrupt_gates(change ops)
+    ops.add(number_into(12, number: 0))
+    processor_tables(change ops, processors: processors)
+    numbers_turned_on(change ops, name: "first")
+    ops.add(number_into(5, number: 0))  // the first frame
     ops.add(call(unit.main))
     ops.add(Op.label(name: "halt"))
     ops.add(plain([0xF4], text: "hlt"))
     ops.add(jump("halt"))
     bare_stops(change ops)
     exception_entry(change ops, unit: unit)
-    frame_restore(change ops)
+    frame_restore(change ops, several: processors > 1)
+    if processors > 1
+        secondary_start(change ops, core_started: unit.hooks.get("core_started") else "halt", processors: processors)
+    end
     user_copies(change ops)
     bare_parts(change ops, unit: unit, page: 4096)
     // The processor's tables: the segments, as 64-bit mode has them, the kernel's (8 and 16) and the
-    // program's (24 and 32), and the TSS, whose address `processor_tables` puts in.
+    // program's (24 and 32), and for each processor a TSS (from 40), whose address `processor_tables` puts in.
     ops.add(Op.align(to: 16))
     ops.add(Op.label(name: "primer_segments"))
     var segments: List<Integer> = []
-    for one in [0, 0x00AF_9B00_0000_FFFF, 0x00CF_9300_0000_FFFF, 0x00CF_F300_0000_FFFF, 0x00AF_FB00_0000_FFFF, 0, 0, 0]
+    for one in [0, 0x00AF_9B00_0000_FFFF, 0x00CF_9300_0000_FFFF, 0x00CF_F300_0000_FFFF, 0x00AF_FB00_0000_FFFF, 0]
         segments.add_all(eight_bytes(one))
     end
+    for _ in range(0, below: processors)
+        segments.add_all(eight_bytes(0))
+        segments.add_all(eight_bytes(0))
+    end
     ops.add(Op.data(values: move segments))
-    ops.add(Op.label(name: "primer_task_state"))  // the TSS: 104 bytes
-    ops.add(Op.space(count: 112))
-    ops.add(Op.label(name: "primer_table_place"))
-    ops.add(Op.space(count: 16))
+    ops.add(Op.align(to: 16))
+    ops.add(Op.label(name: "primer_task_state"))  // for each processor its TSS: 104 bytes, and 128 to the next
+    ops.add(Op.space(count: processors * 128))
+    ops.add(Op.label(name: "primer_processors"))  // how many have started
+    ops.add(Op.data(values: eight_bytes(1)))
+    ops.add(Op.space(count: 8))
     ops.add(Op.label(name: "primer_user_range"))  // the addresses that are a program's: `user_start` and `user_end`
     ops.add(Op.space(count: 16))
     ops.add(Op.label(name: "primer_wide"))        // whether AVX is on
@@ -3886,31 +3887,8 @@ function start_32(change ops: List<Op>, base: Integer)
     ops.add(Op.align(to: 16))
 end
 
-// Fills in the tables the processor reads, and tells it where they are: the TSS, with the stack for what may
-// come when the kernel's own stack is wrong; the 256 gates of the interrupts, each to its code in
-// `primer_vectors`; and the segments.
-function processor_tables(change ops: List<Op>)
-    ops.add(label_address(3, target: "primer_segments"))
-    ops.add(label_address(6, target: "primer_task_state"))
-    ops.add(label_address(0, target: "exception_stack_top"))
-    ops.add(store(64, from: 0, place: framed(6, displacement: 36)))   // IST1
-    ops.add(number_into(0, number: 104))
-    ops.add(store(16, from: 0, place: framed(6, displacement: 102)))  // no map of ports: a program has none
-    // the TSS's descriptor: its limit, 103, its address in three pieces, and its kind, 0x89
-    ops.add(moved(0, from: 6))
-    ops.add(shifted("shl", register: 0, by: 40))
-    ops.add(shifted("shr", register: 0, by: 24))
-    ops.add(operation_number("or", into: 0, number: 103))
-    ops.add(number_into(1, number: 0x8900_0000_0000))
-    ops.add(operation("or", into: 0, from: 1))
-    ops.add(moved(1, from: 6))
-    ops.add(shifted("shr", register: 1, by: 24))
-    ops.add(shifted("shl", register: 1, by: 56))
-    ops.add(operation("or", into: 0, from: 1))
-    ops.add(store(64, from: 0, place: framed(3, displacement: 40)))
-    ops.add(moved(0, from: 6))
-    ops.add(shifted("shr", register: 0, by: 32))
-    ops.add(store(64, from: 0, place: framed(3, displacement: 48)))
+// Fills in the 256 gates of the interrupts, each to its code in `primer_vectors`: all processors have the same.
+function interrupt_gates(change ops: List<Op>)
     // the gates: cs 8, and 0x8E00, an interrupt's gate, for the kernel's own use
     ops.add(label_address(7, target: "primer_interrupts"))
     ops.add(label_address(0, target: "primer_vectors"))
@@ -3939,22 +3917,56 @@ function processor_tables(change ops: List<Op>)
     end
     ops.add(number_into(0, number: 0xEE))  // the one gate a program may use
     ops.add(store(8, from: 0, place: framed(7, displacement: 128 * 16 + 5)))
+end
+
+// Fills in what each processor has for itself, by its number in r12, and tells it where its tables are: the TSS, with the
+// stack for what may come when the kernel's own stack is wrong. That stack is one for all, as what comes there ends the
+// kernel. Uses the stack.
+function processor_tables(change ops: List<Op>, processors: Integer)
+    ops.add(label_address(3, target: "primer_segments"))
+    ops.add(label_address(6, target: "primer_task_state"))
+    ops.add(moved(9, from: 12))
+    ops.add(shifted("shl", register: 9, by: 7))
+    ops.add(operation("add", into: 6, from: 9))
+    ops.add(moved(9, from: 12))
+    ops.add(shifted("shl", register: 9, by: 4))
+    ops.add(operation("add", into: 9, from: 3))
+    ops.add(label_address(0, target: "exception_stack_top"))
+    ops.add(store(64, from: 0, place: framed(6, displacement: 36)))   // IST1
+    ops.add(number_into(0, number: 104))
+    ops.add(store(16, from: 0, place: framed(6, displacement: 102)))  // no map of ports: a program has none
+    // the TSS's descriptor: its limit, 103, its address in three pieces, and its kind, 0x89
+    ops.add(moved(0, from: 6))
+    ops.add(shifted("shl", register: 0, by: 40))
+    ops.add(shifted("shr", register: 0, by: 24))
+    ops.add(operation_number("or", into: 0, number: 103))
+    ops.add(number_into(1, number: 0x8900_0000_0000))
+    ops.add(operation("or", into: 0, from: 1))
+    ops.add(moved(1, from: 6))
+    ops.add(shifted("shr", register: 1, by: 24))
+    ops.add(shifted("shl", register: 1, by: 56))
+    ops.add(operation("or", into: 0, from: 1))
+    ops.add(store(64, from: 0, place: framed(9, displacement: 40)))
+    ops.add(moved(0, from: 6))
+    ops.add(shifted("shr", register: 0, by: 32))
+    ops.add(store(64, from: 0, place: framed(9, displacement: 48)))
     // where they are: the limit is the two bytes before the address
-    ops.add(label_address(0, target: "primer_table_place"))
-    ops.add(number_into(1, number: 63))
-    ops.add(store(16, from: 1, place: framed(0, displacement: 6)))
-    ops.add(store(64, from: 3, place: framed(0, displacement: 8)))
-    ops.add(plain([0x0F, 0x01, 0x50, 0x06], text: "lgdt [rax + 6]"))
+    ops.add(label_address(7, target: "primer_interrupts"))
+    ops.add(operation_number("sub", into: 4, number: 16))
+    ops.add(number_into(1, number: 47 + processors * 16))
+    ops.add(store(16, from: 1, place: framed(4, displacement: 6)))
+    ops.add(store(64, from: 3, place: framed(4, displacement: 8)))
+    ops.add(plain([0x0F, 0x01, 0x54, 0x24, 0x06], text: "lgdt [rsp + 6]"))
     ops.add(number_into(1, number: 4095))
-    ops.add(store(16, from: 1, place: framed(0, displacement: 6)))
-    ops.add(store(64, from: 7, place: framed(0, displacement: 8)))
-    ops.add(plain([0x0F, 0x01, 0x58, 0x06], text: "lidt [rax + 6]"))
+    ops.add(store(16, from: 1, place: framed(4, displacement: 6)))
+    ops.add(store(64, from: 7, place: framed(4, displacement: 8)))
+    ops.add(plain([0x0F, 0x01, 0x5C, 0x24, 0x06], text: "lidt [rsp + 6]"))
+    ops.add(operation_number("add", into: 4, number: 16))
     ops.add(number_into(0, number: 8))  // cs, which only a far return changes, and the others
     ops.add(pushed(0))
-    ops.add(label_address(0, target: "primer_segments_used"))
+    ops.add(address_after(0, bytes: 3))
     ops.add(pushed(0))
     ops.add(plain([0x48, 0xCB], text: "retfq"))
-    ops.add(Op.label(name: "primer_segments_used"))
     ops.add(number_into(0, number: 16))
     ops.add(plain([0x8E, 0xD8], text: "mov ds, eax"))
     ops.add(plain([0x8E, 0xC0], text: "mov es, eax"))
@@ -3962,8 +3974,57 @@ function processor_tables(change ops: List<Op>)
     ops.add(number_into(0, number: 0))
     ops.add(plain([0x8E, 0xE0], text: "mov fs, eax"))
     ops.add(plain([0x8E, 0xE8], text: "mov gs, eax"))
-    ops.add(number_into(0, number: 40))
+    ops.add(moved(0, from: 12))
+    ops.add(shifted("shl", register: 0, by: 4))
+    ops.add(operation_number("add", into: 0, number: 40))
     ops.add(plain([0x0F, 0x00, 0xD8], text: "ltr ax"))
+end
+
+// lea into, [rip + bytes]
+function address_after(into: Integer, bytes: Integer) returns Op
+    var made = rex(true, field: into, index: 0, base: 0, byte_register: -1)
+    made.add_all([0x8D, into.bit_and(7) * 8 + 5, bytes, 0, 0, 0])
+    return plain(made, text: "lea {register_name(into, bits: 64)}, [rip + {bytes}]")
+end
+
+// What a Float's instructions need: they fault with cr0 and cr4 as the processor has them at first; and a page that may
+// not be written may not be by the kernel either.
+function numbers_turned_on(change ops: List<Op>, name: Text)
+    ops.add(plain([0x0F, 0x20, 0xC0], text: "mov rax, cr0"))
+    ops.add(operation_number("and", into: 0, number: -13))   // not EM, not TS
+    ops.add(operation_number("or", into: 0, number: 65570))  // MP, NE and WP
+    ops.add(plain([0x0F, 0x22, 0xC0], text: "mov cr0, rax"))
+    ops.add(plain([0x0F, 0x20, 0xE0], text: "mov rax, cr4"))
+    ops.add(operation_number("or", into: 0, number: 0x600))  // OSFXSR and OSXMMEXCPT
+    ops.add(plain([0x0F, 0x22, 0xE0], text: "mov cr4, rax"))
+    ops.add(plain([0xDB, 0xE3], text: "fninit"))
+    wide_turned_on(change ops, name: name)
+    ops.add(number_into(0, number: 0x1F80))
+    ops.add(pushed(0))
+    ops.add(rounding_back(framed(4, displacement: 0)))
+    ops.add(popped(0))
+end
+
+// Where another processor starts (`hardware.secondary_entry()`), once whoever started it has it in 64-bit mode, with
+// interrupts off and the kernel mapped where it was built for: with the address of two words in rdi, `[stack_top, context]`.
+// It gets tables of its own, and calls the kernel's `core_started(context)`.
+function secondary_start(change ops: List<Op>, core_started: Text, processors: Integer)
+    ops.add(Op.label(name: "primer_secondary_start"))
+    ops.add(plain([0xFA], text: "cli"))
+    ops.add(plain([0xFC], text: "cld"))
+    ops.add(load(64, into: 4, place: framed(7, displacement: 0)))
+    ops.add(load(64, into: 14, place: framed(7, displacement: 8)))
+    ops.add(label_address(1, target: "primer_processors"))
+    ops.add(number_into(12, number: 1))
+    ops.add(plain([0xF0, 0x4C, 0x0F, 0xC1, 0x21], text: "lock xadd qword ptr [rcx], r12"))
+    ops.add(operation_number("cmp", into: 12, number: processors))
+    ops.add(jump_if("ae", target: "halt"))
+    processor_tables(change ops, processors: processors)
+    numbers_turned_on(change ops, name: "other")
+    ops.add(moved(7, from: 14))
+    ops.add(number_into(5, number: 0))
+    ops.add(call(core_started))
+    ops.add(jump("halt"))
 end
 
 // Every exception, interrupt and system call: the code of its gate, 16 bytes each, puts its number (and a 0
@@ -4063,7 +4124,7 @@ function exception_entry(change ops: List<Op>, unit: ir.Unit)
 end
 
 // Goes on with the frame at rax, the kernel's stack ending where the frame does; or, for `enter_user`, at r10.
-function frame_restore(change ops: List<Op>)
+function frame_restore(change ops: List<Op>, several: Boolean)
     ops.add(Op.label(name: "primer_frame_restore"))
     ops.add(address_of(10, place: framed(0, displacement: 896)))
     ops.add(Op.label(name: "primer_enter_user"))
@@ -4091,6 +4152,12 @@ function frame_restore(change ops: List<Op>)
     ops.add(jump_if("e", target: "primer_frame_kernel"))
     ops.add(number_into(6, number: 27))
     ops.add(label_address(0, target: "primer_task_state"))
+    if several                                                       // the processor's own: its number comes from which TSS it has
+        ops.add(plain([0x41, 0x0F, 0x00, 0xC8], text: "str r8d"))
+        ops.add(operation_number("sub", into: 8, number: 40))
+        ops.add(shifted("shl", register: 8, by: 3))
+        ops.add(operation("add", into: 0, from: 8))
+    end
     ops.add(store(64, from: 10, place: framed(0, displacement: 4)))  // the stack the next trap takes: rsp0
     ops.add(Op.label(name: "primer_frame_kernel"))
     ops.add(load(64, into: 8, place: framed(4, displacement: 264)))
@@ -4202,6 +4269,13 @@ function model_register(name: Text) returns Integer
         return 0xC000_0102
     else if name == "tsc_deadline"
         return 0x6E0
+    end
+    // the processor's own interrupt controller, once `apic_base` has its bits 10 and 11 set (x2APIC)
+    const controller = ["x2apic_id", "x2apic_end", "x2apic_spurious", "x2apic_command", "x2apic_timer", "x2apic_timer_count", "x2apic_timer_now", "x2apic_timer_divide"]
+    for position, one in controller
+        if one == name
+            return [0x802, 0x80B, 0x80F, 0x830, 0x832, 0x838, 0x839, 0x83E][position]
+        end
     end
     return -1
 end

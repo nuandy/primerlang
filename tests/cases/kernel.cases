@@ -580,7 +580,7 @@ main, line 14: `files.read` needs an operating system, and a program built with 
 --- status 1
 --- says
 main, line 7: `clock.sleep` needs an operating system, and a program built with `--kernel` or `--target user-arm64` has none under it
-=== kernel: for x86-64, with ports, its registers, traps of a user program, and --target user-x86_64
+=== kernel: for x86-64, with ports, its registers, other processors, traps of a user program, and --target user-x86_64
 --- file k.primer
 module main
 
@@ -603,8 +603,20 @@ function interrupted(frame: Integer) returns Integer
     return frame
 end
 
+function core_started(context: Integer)
+    uses hardware
+    hardware.write_system("x2apic_timer_divide", value: 11)
+    hardware.write_system("x2apic_timer", value: 32)
+    hardware.write_system("x2apic_timer_count", value: hardware.read_system("x2apic_timer_now") + context)
+    hardware.write_system("x2apic_end", value: 0)
+end
+
 function main()
     uses hardware
+    hardware.write_system("apic_base", value: hardware.read_system("apic_base").bit_or(0xc00))
+    hardware.write_system("x2apic_spurious", value: 0x1ff)
+    hardware.write_word(0x80e0, value: hardware.secondary_entry())
+    hardware.write_system("x2apic_command", value: (hardware.read_system("x2apic_id") + 1).shifted_left(32) + 0x4500)
     hardware.write_system("cr3", value: 0x20_0000)
     hardware.write_system("cr4", value: hardware.read_system("cr4").bit_or(4))
     hardware.write_system("user_start", value: 0x4040_0000)
@@ -713,11 +725,11 @@ main, line 7: `hardware.hvc` is for ARM64: a kernel for x86-64 reaches its host 
 --- primer build vbar.primer --kernel --target x86_64 -o x.elf
 --- status 1
 --- says
-main, line 7: the register `vbar_el1` (a kernel for x86-64 has flags, tsc, tsc_khz, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start and user_end): the compiler cannot make this yet
+main, line 7: the register `vbar_el1` (a kernel for x86-64 has flags, tsc, tsc_khz, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start, user_end, x2apic_id, x2apic_end, x2apic_spurious, x2apic_command, x2apic_timer, x2apic_timer_count, x2apic_timer_now and x2apic_timer_divide): the compiler cannot make this yet
 --- primer build timers.primer --kernel --target x86_64 -o x.elf
 --- status 1
 --- says
-main, line 7: the register `cntkctl_el1` (a kernel for x86-64 has flags, tsc, tsc_khz, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start and user_end): the compiler cannot make this yet
+main, line 7: the register `cntkctl_el1` (a kernel for x86-64 has flags, tsc, tsc_khz, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start, user_end, x2apic_id, x2apic_end, x2apic_spurious, x2apic_command, x2apic_timer, x2apic_timer_count, x2apic_timer_now and x2apic_timer_divide): the compiler cannot make this yet
 --- primer build cr3.primer --kernel -o x.elf
 --- status 1
 --- says
