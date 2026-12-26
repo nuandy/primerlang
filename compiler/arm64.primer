@@ -3921,19 +3921,19 @@ function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, numb
     end
 end
 
-// Save a 528-byte exception frame on the current EL1 stack: x0..x30 at 0..240, ELR_EL1 at 248,
-// SPSR_EL1 at 256, SP_EL0 at 264, and d0..d31 from 272.
+// Save a 784-byte exception frame on the current EL1 stack: x0..x30 at 0..240, ELR_EL1 at 248,
+// SPSR_EL1 at 256, SP_EL0 at 264, and q0..q31 from 272.
 function save_frame(change ops: List<Op>)
-    ops.add(plain(3506438144 + 528 * 1024 + 31 * 32 + 31, text: "sub sp, sp, #528"))
+    ops.add(plain(3506438144 + 784 * 1024 + 31 * 32 + 31, text: "sub sp, sp, #784"))
     var register = 0
     while register < 30
         ops.add(pair(2835349504, first: register, second: register + 1, base: 31, offset: register * 8, form: "stp"))
         register = register + 2
     end
-    ops.add(add_immediate(9, from: 31, number: 272))  // d0 to d31 from 272
+    ops.add(add_immediate(9, from: 31, number: 272))  // q0 to q31 from 272
     register = 0
     while register < 32
-        ops.add(plain(1828716544 + register * 32768 + (register + 1) * 1024 + 9 * 32 + register, text: "stp d{register}, d{register + 1}, [x9, #{register * 8}]"))
+        ops.add(plain(2902458368 + register * 32768 + (register + 1) * 1024 + 9 * 32 + register, text: "stp q{register}, q{register + 1}, [x9, #{register * 16}]"))
         register = register + 2
     end
     ops.add(plain(3577233440, text: "mrs x0, elr_el1"))
@@ -3944,7 +3944,7 @@ function save_frame(change ops: List<Op>)
 end
 
 // An interrupt: every register of the code it came in, with where that code was (ELR_EL1), its state
-// (SPSR_EL1), and SP_EL0, is kept in a frame of 528 bytes on that code's stack, and the kernel's
+// (SPSR_EL1), and SP_EL0, is kept in a frame of 784 bytes on that code's stack, and the kernel's
 // `interrupted` is given where the frame is. It gives back the frame to go on with: the same one, or that
 // of another task or user process, which is how the kernel switches contexts.
 function interrupt_entry(change ops: List<Op>, interrupted: Text)
@@ -3962,7 +3962,7 @@ function interrupt_entry(change ops: List<Op>, interrupted: Text)
     ops.add(add_immediate(9, from: 31, number: 272))
     var register = 0
     while register < 32
-        ops.add(plain(1832910848 + register * 32768 + (register + 1) * 1024 + 9 * 32 + register, text: "ldp d{register}, d{register + 1}, [x9, #{register * 8}]"))
+        ops.add(plain(2906652672 + register * 32768 + (register + 1) * 1024 + 9 * 32 + register, text: "ldp q{register}, q{register + 1}, [x9, #{register * 16}]"))
         register = register + 2
     end
     register = 0
@@ -3970,11 +3970,11 @@ function interrupt_entry(change ops: List<Op>, interrupted: Text)
         ops.add(pair(2839543808, first: register, second: register + 1, base: 31, offset: register * 8, form: "ldp"))
         register = register + 2
     end
-    ops.add(add_immediate(31, from: 31, number: 528))
+    ops.add(add_immediate(31, from: 31, number: 784))
     ops.add(plain(3600745440, text: "eret"))
 end
 
-// A synchronous trap from EL0 (e.g. `svc` syscall or EL0 fault): saves the 528-byte frame on the EL1
+// A synchronous trap from EL0 (e.g. `svc` syscall or EL0 fault): saves the 784-byte frame on the EL1
 // kernel stack, calls `trapped(frame, entry: 8, syndrome: esr_el1, address: far_el1)`, and restores the
 // returned frame via `frame_restore`.
 function trap_entry(change ops: List<Op>, trapped: Text)
@@ -3989,7 +3989,7 @@ function trap_entry(change ops: List<Op>, trapped: Text)
 end
 
 // Direct transition to EL0 (or any exception state in SPSR_EL1) via `hardware.enter_user(frame, stack:)`:
-// x9 holds the 528-byte frame address, x10 holds the EL1 kernel stack top for future traps.
+// x9 holds the 784-byte frame address, x10 holds the EL1 kernel stack top for future traps.
 function enter_user_entry(change ops: List<Op>)
     ops.add(Op.label(name: "enter_user_entry"))
     ops.add(add_immediate(31, from: 10, number: 0))
@@ -4002,7 +4002,7 @@ function enter_user_entry(change ops: List<Op>)
     ops.add(add_immediate(10, from: 9, number: 272))
     var register = 0
     while register < 32
-        ops.add(plain(1832910848 + register * 32768 + (register + 1) * 1024 + 10 * 32 + register, text: "ldp d{register}, d{register + 1}, [x10, #{register * 8}]"))
+        ops.add(plain(2906652672 + register * 32768 + (register + 1) * 1024 + 10 * 32 + register, text: "ldp q{register}, q{register + 1}, [x10, #{register * 16}]"))
         register = register + 2
     end
     ops.add(load(8, register: 30, base: 9, offset: 240))

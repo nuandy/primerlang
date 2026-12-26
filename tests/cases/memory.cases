@@ -355,3 +355,47 @@ Built made
 --- start /bin/sh run.sh
 --- prints
 still there: 0, folders: 0
+=== memory: large blocks given back are used again for small ones
+--- needs memory that is kept when it is given back
+--- file main.primer
+module main
+import primer.clock
+import primer.console
+record Item
+    number: Integer
+    other: Integer
+end
+function large() returns Integer
+    var all: List<List<Integer>> = []
+    for n in range(0, below: 8)
+        var one: List<Integer> = []
+        for k in range(0, below: 2000000)
+            one.add(k + n)
+        end
+        all.add(move one)
+    end
+    return all.length()
+end
+function main()
+    uses console, clock
+    const count = large()
+    var items: List<Item> = []
+    for n in range(0, below: 2000000)
+        items.add(Item(number: n, other: count))
+    end
+    console.print("{items.length()} made")
+    clock.sleep(20.0)
+    console.print("{items[1999999].number}")
+end
+--- file run.sh
+./made > said &
+until grep -q made said; do sleep 0.1; done
+used=$(ps -o rss= -p $!)
+kill $!
+[ "$used" -lt 165000 ] && echo "used again" || echo "$used KB"
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh run.sh
+--- prints
+used again

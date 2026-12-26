@@ -42,12 +42,14 @@ A freestanding program defines hooks in its main module by exact signature:
 | `function hash_secret() returns Integer` | Optional: the secret that maps and sets of more than eight keys hash by. Without it, it is drawn from the timer's counter, which someone could guess |
 | `function stopped(line: Integer, message: Text)` | Runtime stop handler (overflow, out-of-bounds, etc.) |
 | `function faulted(entry: Integer, syndrome: Integer, address: Integer, at: Integer)` | Unhandled exception handler (`ESR_EL1`, `FAR_EL1`, `ELR_EL1`) on a dedicated 8 KB fault stack |
-| `function interrupted(frame: Integer) returns Integer` | IRQ handler (EL1 entry `5` and EL0 entry `9`); returns the 528-byte frame to resume |
+| `function interrupted(frame: Integer) returns Integer` | IRQ handler (EL1 entry `5` and EL0 entry `9`); returns the frame to resume |
 | `function trapped(frame: Integer, entry: Integer, syndrome: Integer, address: Integer) returns Integer` | EL0 synchronous trap handler (entry `8`: `svc` syscalls and EL0 faults); returns the frame to resume |
 | `function core_started(context: Integer)` | Secondary CPU core entry point invoked via PSCI `CPU_ON` + `hardware.secondary_entry()` |
 | `function exited(status: Integer)` | Optional exit handler for `--target user-arm64` programs |
 
-## 528-Byte Exception Frame Layout
+## Exception Frame Layout
+
+A frame has 784 bytes. `hardware.frame_size()` says so, and gives 528 in a kernel for x86-64, whose frames are [others](#kernels-for-x86-64).
 
 Used by `interrupted`, `trapped`, `kernel.task_frame`, `kernel.user_frame`, and `hardware.enter_user`:
 
@@ -57,7 +59,7 @@ Used by `interrupted`, `trapped`, `kernel.task_frame`, `kernel.user_frame`, and 
 | `248` | `ELR_EL1` (program counter) |
 | `256` | `SPSR_EL1` (`0` for EL0t with IRQs enabled, `5` for EL1h with IRQs enabled) |
 | `264` | `SP_EL0` (EL0 user stack pointer) |
-| `272..527` | `d0` through `d31` (floating-point/SIMD registers) |
+| `272..783` | `q0` through `q31` (floating-point/SIMD registers, 16 bytes each) |
 
 `primer.kernel` provides two frame constructors:
 - `kernel.task_frame(stack, size:, code:, first:, second:, third:) returns Integer`
@@ -81,7 +83,8 @@ All calls require `uses hardware`.
 - `hardware.code_end() returns Integer` — 4 KB-aligned end of executable code
 - `hardware.image_end() returns Integer` — 4 KB-aligned end of the image
 - `hardware.secondary_entry() returns Integer` — trampoline address for PSCI `CPU_ON` (expects `[stack_top, context]` in `x0`, sets up `VBAR_EL1`, `CPACR_EL1`, `SP_EL1`, and calls `core_started(context)`)
-- `hardware.enter_user(frame, stack:)` — sets `SP_EL1 = stack`, loads the 528-byte frame, and executes `eret`
+- `hardware.frame_size() returns Integer` — how many bytes a frame has: 784, or 528 for x86-64
+- `hardware.enter_user(frame, stack:)` — sets `SP_EL1 = stack`, loads the frame, and executes `eret`
 - `hardware.enable_interrupts()` / `hardware.disable_interrupts()` — `msr daifclr/daifset, #2`
 - `hardware.wait()` (`wfi`), `hardware.wait_event()` (`wfe`), `hardware.send_event()` (`sev`)
 
@@ -128,7 +131,7 @@ The kernel begins with its own descriptor tables, with an exception's stack of i
 
 For these but the page fault, `address` is where the program was. Vectors from 32 on, but for 128, come to `interrupted(frame)`. An exception in the kernel itself comes to `faulted`.
 
-**The frame** has 528 bytes, as on ARM64. A call's parameters are in the first six words, so `frame`, `frame + 8` and so on, and its answer goes into the first:
+**The frame** has 528 bytes. A call's parameters are in the first six words, so `frame`, `frame + 8` and so on, and its answer goes into the first:
 
 | Offset | Contents |
 | --- | --- |
