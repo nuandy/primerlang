@@ -763,7 +763,7 @@ kind 2 value 1
 kind 2 value 4321
 kind 2 value 456
 kind 2 value 100
-=== hypervisor: for Linux on x86-64, with a timer and ports
+=== hypervisor: for Linux on x86-64, with a timer and ports, and with several cores
 --- file hv.primer
 module main
 
@@ -783,6 +783,21 @@ function main() returns Integer
     end
     return ended.kind
 end
+--- file cores.primer
+module main
+
+import primer.hypervisor
+
+function main() returns Integer
+    uses hypervisor
+    const vm = hypervisor.create_cores(64, cores: 4) else return 1
+    vm.set_irq(true)
+    const ended = vm.run() else return 1
+    return ended.kind + vm.core()
+end
+--- primer build cores.primer --target linux-x86_64 -o cores
+--- prints
+Built cores, a program for Linux on x86-64.
 --- primer check hv.primer
 --- prints
 hv.primer: no errors.
