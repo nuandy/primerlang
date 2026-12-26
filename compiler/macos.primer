@@ -8622,6 +8622,7 @@ function hv_failed(code: Integer) returns Boolean
 end
 
 function vm_cleanup(vm: Integer)
+    uses hardware
     if vm == 0
         return
     end
@@ -8630,6 +8631,7 @@ function vm_cleanup(vm: Integer)
         return
     end
     memory.write_integer(memory.as_address(vm), at: 88, value: 0)
+    cores_gone(vm)
     const vcpu = memory.read_integer(memory.as_address(vm), at: 72)
     const fn_vcpu_destroy = memory.read_integer(memory.as_address(vm), at: 112)
     if fn_vcpu_destroy != 0 and vcpu != -1
@@ -8656,6 +8658,24 @@ end
 public function hypervisor_create(memory_mb: Integer, line: Integer) returns Integer fails HypervisorError
     uses hardware
     atomic_refuse(line, what: "`hypervisor.create`")
+    return try vm_made(memory_mb, cores: 0)
+end
+
+public function hypervisor_create_cores(memory_mb: Integer, cores: Integer, line: Integer) returns Integer fails HypervisorError
+    uses hardware
+    atomic_refuse(line, what: "`hypervisor.create_cores`")
+    if cores < 1 or cores > 16
+        fail HypervisorError(message: "A VM has 1 to 16 cores, and not {cores}.")
+    end
+    if stepping()
+        fail HypervisorError(message: "A VM of `hypervisor.create_cores` cannot be recorded.")
+    end
+    return try vm_made(memory_mb, cores: cores)
+end
+
+// A VM with that many cores, each with a thread; or, for 0, with one that the program's own thread runs.
+function vm_made(memory_mb: Integer, cores: Integer) returns Integer fails HypervisorError
+    uses hardware
     checkpoint()
     if memory_mb < 4 or memory_mb > 2048
         fail HypervisorError(message: "VM memory must be between 4 and 2048 MB.")
@@ -8701,9 +8721,9 @@ public function hypervisor_create(memory_mb: Integer, line: Integer) returns Int
         fail HypervisorError(message: "hv_vm_map failed (code {rc_map.bit_and(4294967295)}).")
     end
 
-    const vm = allocate(208)
+    const vm = allocate(240)
     var z = 0
-    while z < 208
+    while z < 240
         memory.write_integer(memory.as_address(vm), at: z, value: 0)
         z = z + 8
     end
@@ -8725,19 +8745,28 @@ public function hypervisor_create(memory_mb: Integer, line: Integer) returns Int
     memory.write_integer(memory.as_address(vm), at: 160, value: fn_vcpu_irq)
     memory.write_integer(memory.as_address(vm), at: 168, value: fn_vcpu_vtimer)
 
-    const rc_vcpu = hv_call3(fn_vcpu_create, a0: vm + 176, a1: vm + 184, a2: 0)
-    if hv_failed(rc_vcpu)
-        vm_cleanup(vm)
-        free(vm)
-        fail HypervisorError(message: "hv_vcpu_create failed (code {rc_vcpu.bit_and(4294967295)}).")
-    end
-    const vcpu = memory.read_integer(memory.as_address(vm), at: 176)
-    const exit_ptr = memory.read_integer(memory.as_address(vm), at: 184)
-    memory.write_integer(memory.as_address(vm), at: 72, value: vcpu)
-    memory.write_integer(memory.as_address(vm), at: 80, value: exit_ptr)
+    if cores > 0
+        const refused = cores_made(vm, lib: lib, count: cores)
+        if refused != 0
+            vm_cleanup(vm)
+            free(vm)
+            fail HypervisorError(message: "hv_vcpu_create failed (code {refused.bit_and(4294967295)}) for a core of {cores}.")
+        end
+    else
+        const rc_vcpu = hv_call3(fn_vcpu_create, a0: vm + 176, a1: vm + 184, a2: 0)
+        if hv_failed(rc_vcpu)
+            vm_cleanup(vm)
+            free(vm)
+            fail HypervisorError(message: "hv_vcpu_create failed (code {rc_vcpu.bit_and(4294967295)}).")
+        end
+        const vcpu = memory.read_integer(memory.as_address(vm), at: 176)
+        const exit_ptr = memory.read_integer(memory.as_address(vm), at: 184)
+        memory.write_integer(memory.as_address(vm), at: 72, value: vcpu)
+        memory.write_integer(memory.as_address(vm), at: 80, value: exit_ptr)
 
-    // Initialize ARM64 EL1h state (CPSR = 0x3c5, DAIF masked)
-    const _ = hv_call3(fn_vcpu_set_reg, a0: vcpu, a1: 34, a2: 965)
+        // Initialize ARM64 EL1h state (CPSR = 0x3c5, DAIF masked)
+        const _ = hv_call3(fn_vcpu_set_reg, a0: vcpu, a1: 34, a2: 965)
+    end
     const task = current_task()
     memory.write_integer(memory.as_address(vm), at: 24, value: task)
     if memory.read_integer(memory.as_address(task + 584), at: 0) == 0
@@ -8796,7 +8825,12 @@ public function vm_read_memory(vm: Integer, address: Integer, length: Integer, l
 end
 
 public function vm_set_reg(vm: Integer, reg: Integer, value: Integer)
+    uses hardware
     if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
+        return
+    end
+    if vm_word(vm, at: 208) != 0
+        const _ = core_asked(core_now(vm), what: 2, first: reg, second: value)
         return
     end
     const vcpu = memory.read_integer(memory.as_address(vm), at: 72)
@@ -8816,8 +8850,12 @@ public function vm_set_reg(vm: Integer, reg: Integer, value: Integer)
 end
 
 public function vm_get_reg(vm: Integer, reg: Integer) returns Integer
+    uses hardware
     if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
         return 0
+    end
+    if vm_word(vm, at: 208) != 0
+        return core_asked(core_now(vm), what: 1, first: reg, second: 0)
     end
     const vcpu = memory.read_integer(memory.as_address(vm), at: 72)
     memory.write_integer(memory.as_address(vm), at: 176, value: 0)
@@ -8838,7 +8876,16 @@ public function vm_get_reg(vm: Integer, reg: Integer) returns Integer
 end
 
 public function vm_set_irq(vm: Integer, pending: Boolean)
+    uses hardware
     if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
+        return
+    end
+    if vm_word(vm, at: 208) != 0  // its thread says so to the processor, before it goes on
+        var raised = 0
+        if pending
+            raised = 1
+        end
+        vm_put(core_now(vm), at: 320, value: raised)
         return
     end
     const vcpu = memory.read_integer(memory.as_address(vm), at: 72)
@@ -8856,7 +8903,12 @@ public function vm_set_timer(vm: Integer, microseconds: Integer, line: Integer) 
 end
 
 public function vm_unmask_vtimer(vm: Integer)
+    uses hardware
     if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
+        return
+    end
+    if vm_word(vm, at: 208) != 0
+        vm_put(core_now(vm), at: 368, value: 1)
         return
     end
     const vcpu = memory.read_integer(memory.as_address(vm), at: 72)
@@ -8865,7 +8917,12 @@ public function vm_unmask_vtimer(vm: Integer)
 end
 
 public function vm_mmio_reply(vm: Integer, value: Integer)
+    uses hardware
     if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
+        return
+    end
+    if vm_word(vm, at: 208) != 0
+        const _ = core_asked(core_now(vm), what: 3, first: value, second: 0)
         return
     end
     const srt = memory.read_integer(memory.as_address(vm), at: 192)
@@ -8877,6 +8934,7 @@ public function vm_mmio_reply(vm: Integer, value: Integer)
 end
 
 public function vm_close(vm: Integer)
+    uses hardware
     vm_cleanup(vm)
 end
 
@@ -8887,13 +8945,22 @@ public function vm_run(vm: Integer, line: Integer) returns VmExit fails Hypervis
     if vm == 0 or memory.read_integer(memory.as_address(vm), at: 88) == 0
         fail HypervisorError(message: "VM is closed.")
     end
+    if vm_word(vm, at: 208) != 0
+        return try cores_run(vm)
+    end
     const vcpu = memory.read_integer(memory.as_address(vm), at: 72)
-    const exit_ptr = memory.read_integer(memory.as_address(vm), at: 80)
     const fn_run = memory.read_integer(memory.as_address(vm), at: 120)
     const rc = hv_call1(fn_run, a0: vcpu)
     if hv_failed(rc)
         fail HypervisorError(message: "hv_vcpu_run failed (code {rc.bit_and(4294967295)}).")
     end
+    return vm_exit(vm)
+end
+
+// Why the guest stopped, from what Apple's library says of it: for a VM, or for one of its cores.
+function vm_exit(vm: Integer) returns VmExit
+    uses hardware
+    const exit_ptr = memory.read_integer(memory.as_address(vm), at: 80)
     const reason = memory.read_integer(memory.as_address(exit_ptr), at: 0).bit_and(4294967295)
     const pc = vm_get_reg(vm, reg: 32)
     if reason == 2  // HV_EXIT_REASON_VTIMER_ACTIVATED
@@ -8937,6 +9004,383 @@ public function vm_run(vm: Integer, line: Integer) returns VmExit fails Hypervis
         return VmExit(kind: 6, address: ipa, size: ec, reg: 0, value: syndrome, pc: pc)
     end
     return VmExit(kind: 6, address: 0, size: reason, reg: 0, value: 0, pc: pc)
+end
+
+// ----- a VM with cores of its own (`hypervisor.create_cores`) -----
+//
+// Each core has a thread of its own here, for Apple's library lets only the thread that made a processor run it, or
+// read its registers. The program still sees one thing at a time: a core that needs the program stands still with
+// what happened, `vm.run` gives that, and the core goes on at the next `vm.run`. The others run meanwhile.
+//
+// The cores see to three things among themselves, without the program: one starts another (PSCI's CPU_ON, by
+// `hvc`), rings another (a write of its number to 0x3FFF_F000, which interrupts it until it writes to 0x3FFF_F004),
+// and sleeps (`wfi`) until it is rung or its timer comes.
+//
+// The VM has at 208 the list of its cores and at 216 how many; at 224 a count that moves on with each thing that
+// happens, which `vm.run` waits for; and at 232 the core whose turn it was last. A core's place begins as a VM's, so
+// what works on the one works on the other, and has 0 at 208. Then:
+//
+//   216  whose turn it is: 0 the core's, 1 the program's. Both wait on this word
+//   224  what the program asks of the core's thread: 1 a register, 2 to change one, 3 to answer a read; 232 and 240 with what
+//   248  whether something happened that `vm.run` has not yet given, and from 256 what: the words of a VmExit
+//   304  1 while it sleeps            312  whether it was rung           320  whether `vm.set_irq` interrupts it
+//   328  where it is to start, and 336 with what             344  0 off, 1 to start, 2 on, 3 never again
+//   352  its VM     360  its number   368  whether its timer is wanted again
+//   376  0 being made, 1 there, 2 refused, and 384 why       392  whether it is to end      400  its thread's place
+//   408  and on, functions of Apple's: to stir processors, to set a clock, the time, what a tick is, to make a processor
+
+// A word that several threads read and write: whole, and in the same order for all of them.
+function vm_word(place: Integer, at: Integer) returns Integer
+    uses hardware
+    return memory.as_integer(memory.from_word(hardware.at(Counter, address: place + at).value.load()))
+end
+
+function vm_put(place: Integer, at: Integer, value: Integer)
+    uses hardware
+    hardware.at(Counter, address: place + at).value.store(memory.as_word(memory.as_address(value)))
+end
+
+function core_place(vm: Integer, number: Integer) returns Integer
+    uses hardware
+    return vm_word(vm, at: 208) + number * 448
+end
+
+function core_now(vm: Integer) returns Integer
+    uses hardware
+    return core_place(vm, number: vm_word(vm, at: 232))
+end
+
+function core_bell() returns Integer
+    return 0x3FFF_F000
+end
+
+// Makes the cores, each with its thread. 0, or what Apple's library said.
+function cores_made(vm: Integer, lib: Integer, count: Integer) returns Integer
+    uses hardware
+    const all = allocate(count * 448)
+    var at = 0
+    while at < count * 448
+        vm_put(all, at: at, value: 0)
+        at = at + 8
+    end
+    vm_put(vm, at: 216, value: count)
+    vm_put(vm, at: 208, value: all)
+    const code = memory.as_integer(memory.function_address(core_runs))
+    var number = 0
+    while number < count
+        const core = core_place(vm, number: number)
+        at = 72
+        while at < 176
+            vm_put(core, at: at, value: vm_word(vm, at: at))
+            at = at + 8
+        end
+        vm_put(core, at: 352, value: vm)
+        vm_put(core, at: 360, value: number)
+        vm_put(core, at: 408, value: hv_sym(lib, name: "hv_vcpus_exit"))
+        vm_put(core, at: 416, value: hv_sym(lib, name: "hv_vcpu_set_vtimer_offset"))
+        vm_put(core, at: 424, value: hv_sym(lib, name: "mach_absolute_time"))
+        vm_put(core, at: 432, value: hv_sym(lib, name: "mach_timebase_info"))
+        vm_put(core, at: 440, value: hv_sym(lib, name: "hv_vcpu_create"))
+        if number == 0  // it is on, and the program has the first turn
+            vm_put(core, at: 216, value: 1)
+            vm_put(core, at: 344, value: 2)
+        end
+        vm_put(core, at: 400, value: thread_alone(code, first: core))
+        number = number + 1
+    end
+    var refused = 0
+    number = 0
+    while number < count
+        const core = core_place(vm, number: number)
+        while vm_word(core, at: 376) == 0
+            word_wait(core + 376, value: 0)
+        end
+        if vm_word(core, at: 376) == 2
+            refused = vm_word(core, at: 384)
+        end
+        number = number + 1
+    end
+    return refused
+end
+
+// A thread that is no task of the program's: of no group, and nobody stops it. What it runs has to end by itself.
+function thread_alone(code: Integer, first: Integer) returns Integer
+    uses hardware
+    const node = allocate(600)
+    var at = 0
+    while at < 600
+        memory.write_integer(memory.as_address(node), at: at, value: 0)
+        at = at + 8
+    end
+    hardware.at(Task, address: node).write(Task(next: 0, word: 0, started: 1, stack: 0, size: 0, code: code.to_uint64() else 0, first: first.to_uint64() else 0, group: 0, open: 0))
+    begin(node)
+    return node
+end
+
+// Every core ends, with its processor and its thread.
+function cores_gone(vm: Integer)
+    uses hardware
+    const all = vm_word(vm, at: 208)
+    if all == 0
+        return
+    end
+    const count = vm_word(vm, at: 216)
+    var number = 0
+    while number < count
+        const core = core_place(vm, number: number)
+        vm_put(core, at: 392, value: 1)
+        vm_put(core, at: 224, value: 0)
+        vm_put(core, at: 216, value: 0)
+        wake_word(core + 216)
+        if hardware.at(Word, address: core + 344).value.swap_if(0, now: 3)
+            wake_word(core + 344)
+        end
+        core_stirred(core)
+        number = number + 1
+    end
+    number = 0
+    while number < count
+        const node = vm_word(core_place(vm, number: number), at: 400)
+        while hardware.at(Task, address: node).word.load() != 0
+            word_wait(node + 8, value: 1)
+        end
+        free(node)
+        number = number + 1
+    end
+    vm_put(vm, at: 208, value: 0)
+    free(all)
+end
+
+// The thread of a core.
+function core_runs(core: Integer)
+    uses hardware
+    const refused = hv_call3(vm_word(core, at: 440), a0: core + 176, a1: core + 184, a2: 0)
+    if hv_failed(refused)
+        vm_put(core, at: 72, value: -1)
+        vm_put(core, at: 384, value: refused)
+        vm_put(core, at: 376, value: 2)
+        wake_word(core + 376)
+        return
+    end
+    const vcpu = memory.read_integer(memory.as_address(core), at: 176)
+    vm_put(core, at: 72, value: vcpu)
+    vm_put(core, at: 80, value: memory.read_integer(memory.as_address(core), at: 184))
+    vm_put(core, at: 88, value: 1)
+    const _state = hv_call3(vm_word(core, at: 136), a0: vcpu, a1: 34, a2: 965)
+    const _number = hv_call3(vm_word(core, at: 152), a0: vcpu, a1: 49157, a2: 2147483648 + vm_word(core, at: 360))  // MPIDR_EL1, by which it knows its number
+    const _clock = hv_call2(vm_word(core, at: 416), a0: vcpu, a1: 0)                                                // every core's clock says the same
+    vm_put(core, at: 376, value: 1)
+    wake_word(core + 376)
+    core_waits(core)
+    while vm_word(core, at: 392) == 0
+        const power = vm_word(core, at: 344)
+        if power == 0
+            word_wait(core + 344, value: 0)
+        else
+            if power == 1
+                vm_set_reg(core, reg: 32, value: vm_word(core, at: 328))
+                vm_set_reg(core, reg: 0, value: vm_word(core, at: 336))
+                vm_put(core, at: 344, value: 2)
+            end
+            core_goes(core, vcpu: vcpu)
+        end
+    end
+    const _gone = hv_call1(vm_word(core, at: 112), a0: vcpu)
+end
+
+// The core runs until something happens, and that is seen to.
+function core_goes(core: Integer, vcpu: Integer)
+    uses hardware
+    if vm_word(core, at: 368) != 0
+        vm_put(core, at: 368, value: 0)
+        const _ = hv_call2(vm_word(core, at: 168), a0: vcpu, a1: 0)
+    end
+    if vm_word(core, at: 312) != 0 or vm_word(core, at: 320) != 0  // Apple's library forgets it after each run
+        const _ = hv_call3(vm_word(core, at: 160), a0: vcpu, a1: 0, a2: 1)
+    end
+    const refused = hv_call1(vm_word(core, at: 120), a0: vcpu)
+    if hv_failed(refused)
+        core_tells(core, event: VmExit(kind: -1, address: 0, size: 0, reg: 0, value: refused.bit_and(4294967295), pc: 0))
+        return
+    end
+    if memory.read_integer(memory.as_address(vm_word(core, at: 80)), at: 0).bit_and(4294967295) == 0  // another thread stirred it
+        return
+    end
+    const event = vm_exit(core)
+    const vm = vm_word(core, at: 352)
+    if event.kind == 6 and event.size == 1  // `wfi`, or `wfe`
+        vm_set_reg(core, reg: 32, value: event.pc + 4)
+        if event.value.bit_and(1) == 0
+            core_sleeps(core, vcpu: vcpu)
+        end
+    else if event.kind == 2 and event.address == core_bell()
+        const other = event.value.bit_and(4294967295)
+        if other < vm_word(vm, at: 216)
+            const place = core_place(vm, number: other)
+            vm_put(place, at: 312, value: 1)
+            core_stirred(place)
+        end
+    else if event.kind == 2 and event.address == core_bell() + 4
+        vm_put(core, at: 312, value: 0)
+    else if event.kind == 1 and event.address == core_bell()
+        vm_mmio_reply(core, value: vm_word(vm, at: 216))
+    else if event.kind == 3 and event.value == 0xC400_0003
+        vm_set_reg(core, reg: 0, value: core_begun(vm, number: vm_get_reg(core, reg: 1), entry: vm_get_reg(core, reg: 2), context: vm_get_reg(core, reg: 3)))
+    else
+        core_tells(core, event: event)
+    end
+end
+
+// PSCI's CPU_ON: 0, or -2 for a core that is not there, or -4 for one that is on.
+function core_begun(vm: Integer, number: Integer, entry: Integer, context: Integer) returns Integer
+    uses hardware
+    if number < 0 or number >= vm_word(vm, at: 216)
+        return -2
+    end
+    const core = core_place(vm, number: number)
+    if vm_word(core, at: 344) != 0
+        return -4
+    end
+    vm_put(core, at: 328, value: entry)
+    vm_put(core, at: 336, value: context)
+    if not hardware.at(Word, address: core + 344).value.swap_if(0, now: 1)
+        return -4
+    end
+    wake_word(core + 344)
+    return 0
+end
+
+// A core that sleeps wakes, and one that runs stops for a moment, to look at what is new.
+function core_stirred(core: Integer)
+    uses hardware
+    if hardware.at(Word, address: core + 304).value.swap_if(1, now: 0)
+        wake_word(core + 304)
+        return
+    end
+    if vm_word(core, at: 376) == 1
+        const _ = hv_call2(vm_word(core, at: 408), a0: core + 72, a1: 1)
+    end
+end
+
+// Sleeps until it is rung, or interrupted, or its own timer comes, whether or not it takes interrupts now.
+function core_sleeps(core: Integer, vcpu: Integer)
+    uses hardware
+    while true
+        vm_put(core, at: 304, value: 1)
+        if vm_word(core, at: 312) != 0 or vm_word(core, at: 320) != 0 or vm_word(core, at: 392) != 0
+            break
+        end
+        var microseconds = 0                                                        // for ever
+        const fn_get_sys = vm_word(core, at: 144)
+        const _control = hv_call3(fn_get_sys, a0: vcpu, a1: 57113, a2: core + 176)  // CNTV_CTL_EL0
+        if memory.read_integer(memory.as_address(core), at: 176).bit_and(3) == 1    // on, and not masked
+            const _until = hv_call3(fn_get_sys, a0: vcpu, a1: 57114, a2: core + 176)  // CNTV_CVAL_EL0
+            const left = memory.read_integer(memory.as_address(core), at: 176) - hv_call0(vm_word(core, at: 424))
+            if left <= 0
+                break
+            end
+            const _rate = hv_call1(vm_word(core, at: 432), a0: core + 176)  // nanoseconds of a tick, as two halves of a word
+            const rate = memory.read_integer(memory.as_address(core), at: 176)
+            microseconds = (left.minimum(1_000_000_000_000) * rate.bit_and(4294967295)).divided_by(rate.shifted_right(32) * 1000).minimum(1_000_000) + 1
+        end
+        const _slept = memory.system_call(515, first: 1, second: core + 304, third: 1, fourth: microseconds, fifth: 0, sixth: 0)
+    end
+    vm_put(core, at: 304, value: 0)
+end
+
+// Something happened that the program has to see to. The core stands still until it did.
+function core_tells(core: Integer, event: VmExit)
+    uses hardware
+    vm_put(core, at: 256, value: event.kind)
+    vm_put(core, at: 264, value: event.address)
+    vm_put(core, at: 272, value: event.size)
+    vm_put(core, at: 280, value: event.reg)
+    vm_put(core, at: 288, value: event.value)
+    vm_put(core, at: 296, value: event.pc)
+    vm_put(core, at: 216, value: 1)
+    vm_put(core, at: 248, value: 1)
+    const vm = vm_word(core, at: 352)
+    const _ = hardware.at(Counter, address: vm + 224).value.add(1)
+    wake_word(vm + 224)
+    core_waits(core)
+end
+
+// While it is the program's turn, the core's thread does what the program asks of it.
+function core_waits(core: Integer)
+    uses hardware
+    while vm_word(core, at: 392) == 0
+        if vm_word(core, at: 216) == 1
+            word_wait(core + 216, value: 1)
+        else
+            const what = vm_word(core, at: 224)
+            if what == 0
+                return
+            end
+            const first = vm_word(core, at: 232)
+            if what == 1
+                vm_put(core, at: 240, value: vm_get_reg(core, reg: first))
+            else if what == 2
+                vm_set_reg(core, reg: first, value: vm_word(core, at: 240))
+            else
+                vm_mmio_reply(core, value: first)
+            end
+            vm_put(core, at: 216, value: 1)
+            wake_word(core + 216)
+        end
+    end
+end
+
+// Has the core's thread do something, while it is the program's turn.
+function core_asked(core: Integer, what: Integer, first: Integer, second: Integer) returns Integer
+    uses hardware
+    vm_put(core, at: 224, value: what)
+    vm_put(core, at: 232, value: first)
+    vm_put(core, at: 240, value: second)
+    vm_put(core, at: 216, value: 0)
+    wake_word(core + 216)
+    while vm_word(core, at: 216) == 0
+        word_wait(core + 216, value: 0)
+    end
+    return vm_word(core, at: 240)
+end
+
+// `vm.run`: the core whose turn it was goes on, and the next thing that any of them needs the program for comes back.
+function cores_run(vm: Integer) returns VmExit fails HypervisorError
+    uses hardware
+    const last = core_now(vm)
+    vm_put(last, at: 224, value: 0)
+    vm_put(last, at: 216, value: 0)
+    wake_word(last + 216)
+    const count = vm_word(vm, at: 216)
+    while true
+        const before = vm_word(vm, at: 224)
+        var step = 1
+        while step <= count
+            const number = (vm_word(vm, at: 232) + step) % count
+            const core = core_place(vm, number: number)
+            if vm_word(core, at: 248) == 1
+                vm_put(core, at: 248, value: 0)
+                vm_put(vm, at: 232, value: number)
+                if vm_word(core, at: 256) == -1
+                    fail HypervisorError(message: "hv_vcpu_run failed (code {vm_word(core, at: 288)}).")
+                end
+                return VmExit(kind: vm_word(core, at: 256), address: vm_word(core, at: 264), size: vm_word(core, at: 272), reg: vm_word(core, at: 280), value: vm_word(core, at: 288), pc: vm_word(core, at: 296))
+            end
+            step = step + 1
+        end
+        const _waited = memory.system_call(515, first: 1, second: vm + 224, third: before.bit_and(4294967295), fourth: 10000, fifth: 0, sixth: 0)
+        checkpoint()
+    end
+    return VmExit(kind: 6, address: 0, size: 0, reg: 0, value: 0, pc: 0)
+end
+
+// The core of the last thing that happened: `vm.set_reg` and the others are of it.
+public function vm_core(vm: Integer) returns Integer
+    uses hardware
+    if vm == 0 or vm_word(vm, at: 88) == 0 or vm_word(vm, at: 208) == 0
+        return 0
+    end
+    return vm_word(vm, at: 232)
 end
 
 // ----- the GPU and the Neural Engine (`primer.accelerator`, via Apple's Metal and Core ML) -----

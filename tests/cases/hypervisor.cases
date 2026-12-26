@@ -427,6 +427,336 @@ VM memory must be between 4 and 2048 MB.
 65
 66
 kind 5
+=== hypervisor: a VM with four cores, which run at once, start and wake each other, and each ask the program
+--- file kernel.primer
+module kernel_of_guest
+
+import primer.hardware
+
+record Shared layout little_endian
+    sum: UInt64
+    done: UInt64
+    asked: UInt64
+end
+
+function allocate(size: Integer) returns Integer
+    return 0x40F0_0000
+end
+
+function free(address: Integer)
+end
+
+function shared() returns hardware.Place<Shared>
+    uses hardware
+    return hardware.at(Shared, address: 0x4080_0000)
+end
+
+function tables_on()
+    uses hardware
+    hardware.write_system("mair_el1", value: 0xFF00)
+    hardware.write_system("tcr_el1", value: 0x2_0080_3519)
+    hardware.write_system("ttbr0_el1", value: 0x40B0_0000)
+    hardware.instruction_barrier()
+    hardware.forget_translations()
+    hardware.barrier()
+    hardware.instruction_barrier()
+    const control = hardware.read_system("sctlr_el1")
+    hardware.write_system("sctlr_el1", value: control.bit_or(0x1005))
+    hardware.instruction_barrier()
+end
+
+function told(number: Integer)
+    uses hardware
+    hardware.write_word32(0x0900_0000, value: number)
+end
+
+function own_number() returns Integer
+    uses hardware
+    return hardware.read_system("mpidr_el1").bit_and(255)
+end
+
+function core_started(context: Integer)
+    uses hardware
+    tables_on()
+    var n = 0
+    while n < 100_000
+        const _ = shared().sum.add(context.to_uint64() else 0)
+        n = n + 1
+    end
+    if own_number() != context
+        told(1000 + own_number())
+    end
+    const _counted = shared().done.add(1)
+    hardware.write_word32(0x3FFF_F000, value: 0)
+    n = 1
+    while n <= 100  // each asks the program for something, at the same time as the others
+        if hardware.read_word32(0x0A00_0000) != n * 1000 + context
+            told(2000 + context)
+        end
+        n = n + 1
+    end
+    const _asked = shared().asked.add(1)
+    while true  // still at it when the VM is closed
+        n = 1
+    end
+end
+
+function main()
+    uses hardware
+    var entry = 0
+    while entry < 4096
+        hardware.write_word(0x40B0_0000 + entry, value: 0)
+        entry = entry + 8
+    end
+    hardware.write_word(0x40B0_0000, value: 0x60_0000_0000_0401)
+    hardware.write_word(0x40B0_0008, value: 0x4000_0705)
+    hardware.barrier()
+    tables_on()
+    const cores = hardware.read_word32(0x3FFF_F000)
+    told(cores)
+    shared().sum.store(0)
+    shared().done.store(0)
+    shared().asked.store(0)
+    var core = 1
+    while core <= cores
+        const given = 0x4090_0000 + core * 64
+        hardware.write_word(given, value: 0x40A0_0000 + core * 65536)
+        hardware.write_word(given + 8, value: core)
+        hardware.flush_data_cache(given)
+        hardware.barrier()
+        const answer = hardware.hvc(0xC400_0003, first: core, second: hardware.secondary_entry(), third: given)
+        if answer != 0
+            told(-answer)
+        end
+        core = core + 1
+    end
+    told(-hardware.hvc(0xC400_0003, first: 1, second: hardware.secondary_entry(), third: 0))
+    while (shared().done.load().to_integer() else 0) < cores - 1
+        hardware.wait()
+        hardware.write_word32(0x3FFF_F004, value: 0)
+    end
+    told(shared().sum.load().to_integer() else 0)
+    const from = hardware.read_system("cntvct_el0")
+    const rate = hardware.read_system("cntfrq_el0")
+    hardware.write_system("cntv_tval_el0", value: rate.divided_by(50))
+    hardware.write_system("cntv_ctl_el0", value: 1)
+    var sleeps = 0
+    while hardware.read_system("cntvct_el0") - from < rate.divided_by(50)
+        hardware.wait()
+        hardware.write_word32(0x3FFF_F004, value: 0)  // the last ring may come this late
+        sleeps = sleeps + 1
+    end
+    if sleeps < 1000
+        told(77)
+    end
+    while (shared().asked.load().to_integer() else 0) < 3
+        hardware.memory_barrier()
+    end
+    const _ = hardware.hvc(0x8400_0008, first: 0, second: 0, third: 0)
+end
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.hypervisor
+
+function run() returns Integer
+    uses console, files, hypervisor
+    const vm = hypervisor.create_cores(64, cores: 4) else
+        console.print(error.message)
+        return 1
+    end
+    const kernel = files.read_bytes("kernel.img") else return 1
+    vm.write_memory(0x4020_0000, data: kernel) else return 1
+    vm.set_reg(32, value: 0x4020_0000)
+    vm.set_reg(33, value: 0x3c5)
+    var asked = [0, 0, 0, 0]
+    var ended = 0
+    while ended < 1
+        const event = vm.run() else
+            console.print(error.message)
+            return 1
+        end
+        if event.kind == 1  // each core gets its own answer
+            asked[vm.core()] = asked[vm.core()] + 1
+            vm.mmio_reply(asked[vm.core()] * 1000 + vm.core())
+        else if event.kind == 5
+            ended = ended + 1
+        else if event.kind == 2
+            console.print("core {vm.core()}: {event.value}")
+        else if event.kind != 4  // the timer's: the core wakes by itself
+            console.print("kind {event.kind} at {event.pc}")
+            return 1
+        end
+    end
+    console.print("asked {asked}")
+    vm.close()
+    return 0
+end
+
+function main() returns Integer
+    uses console, files, hypervisor
+    const none = hypervisor.create_cores(16, cores: 17) else
+        console.print(error.message)
+        var turn = 0
+        while turn < 3
+            if run() != 0
+                return 1
+            end
+            turn = turn + 1
+        end
+        return 0
+    end
+    return none.core() + 1
+end
+--- file run.sh
+# A program that makes a virtual machine on macOS has to be signed with the entitlement for it.
+if [ "$(uname -s)" = Darwin ]; then
+    cat > e.plist <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>
+END
+    codesign --force --sign - --entitlements e.plist made 2> /dev/null || exit 1
+fi
+exec ./made
+--- primer build kernel.primer --kernel --load-address 0x4020_0000 --format image -o kernel.img
+--- prints
+Built the ARM64 boot image kernel.img. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel kernel.img
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh run.sh
+--- prints
+A VM has 1 to 16 cores, and not 17.
+core 0: 4
+core 0: 2
+core 0: 4
+core 0: 600000
+core 0: 77
+asked [0, 100, 100, 100]
+core 0: 4
+core 0: 2
+core 0: 4
+core 0: 600000
+core 0: 77
+asked [0, 100, 100, 100]
+core 0: 4
+core 0: 2
+core 0: 4
+core 0: 600000
+core 0: 77
+asked [0, 100, 100, 100]
+=== hypervisor: a kernel's tasks end where the kernel says, when their functions return
+--- needs a hypervisor
+--- file kern.primer
+module main
+
+import primer.hardware
+import primer.kernel
+
+function tell(what: Integer)
+    uses hardware
+    hardware.write_word32(0x0900_0000, value: what)
+end
+
+public function allocate(size: Integer) returns Integer
+    return 0x4070_0000
+end
+
+public function free(address: Integer)
+end
+
+public function task_group() returns Integer
+    return 1
+end
+
+// The task runs at once, on a stack of its own: it does not come back here, but to `task_ended`.
+public function task_start(group: Integer, code: Integer, first: Integer, second: Integer, third: Integer)
+    uses hardware
+    const frame = kernel.task_frame(0x4060_0000, size: 65536, code: code, first: first, second: second, third: third)
+    hardware.enter_user(frame, stack: frame)
+end
+
+public function task_wait(group: Integer) returns Integer
+    uses hardware
+    tell(3)
+    return 0
+end
+
+public function task_ended()
+    uses hardware
+    tell(100)
+    while true
+        hardware.wait()
+    end
+end
+
+function work(first: Integer, second: Integer, third: Integer)
+    uses hardware
+    tell(first * 100 + second * 10 + third)
+end
+
+function main()
+    uses hardware
+    tell(1)
+    together
+        start work(4, second: 5, third: 6)
+    end
+    tell(2)
+end
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.hypervisor
+
+function main() returns Integer
+    uses console, files, hypervisor
+    const image = files.read_bytes("kern.img") else return 1
+    const vm = hypervisor.create(16) else return 1
+    vm.write_memory(0x4020_0000, data: image) else return 1
+    vm.set_reg(32, value: 0x4020_0000)
+    vm.set_reg(33, value: 0x3c5)
+    var left = 5
+    while left > 0
+        left = left - 1
+        const event = vm.run() else
+            console.print(error.message)
+            return 1
+        end
+        console.print("kind {event.kind} value {event.value}")
+        if event.kind != 2 or event.value == 100
+            break
+        end
+    end
+    vm.close()
+    return 0
+end
+--- file run.sh
+# A program that makes a virtual machine on macOS has to be signed with the entitlement for it.
+if [ "$(uname -s)" = Darwin ]; then
+    cat > e.plist <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>
+END
+    codesign --force --sign - --entitlements e.plist made 2> /dev/null || exit 1
+fi
+exec ./made
+--- primer build kern.primer --kernel --load-address 0x4020_0000 --format image -o kern.img
+--- prints
+Built the ARM64 boot image kern.img. Boot it with: qemu-system-aarch64 -M virt,gic-version=2 -cpu cortex-a72 -nographic -kernel kern.img
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh run.sh
+--- prints
+kind 2 value 1
+kind 2 value 456
+kind 2 value 100
 === hypervisor: for Linux on x86-64, with a timer and ports
 --- file hv.primer
 module main
