@@ -128,7 +128,7 @@ public function module_functions(module_name: Text) returns List<Text>
     else if module_name == "accelerator"
         return ["answer", "build", "finish", "free", "name", "read", "read_floats", "run", "run_groups", "table", "write", "write_floats"]
     else if module_name == "hardware"
-        return ["at", "barrier", "boot_info", "clean_data_cache", "code_end", "copy_from_user", "copy_to_user", "disable_interrupts", "enable_interrupts", "enter_user", "flush_data_cache", "forget_all_translations", "forget_asid", "forget_translation", "forget_translation_asid", "forget_translations", "frame_size", "hvc", "image_end", "image_start", "instruction_barrier", "invalidate_data_cache", "invalidate_instruction_cache", "invalidate_instruction_cache_at", "memory_barrier", "read_byte", "read_port", "read_port32", "read_system", "read_word", "read_word32", "secondary_entry", "send_event", "smc", "svc", "svc6", "wait", "wait_event", "write_byte", "write_port", "write_port32", "write_system", "write_word", "write_word32", "zero_cache_line"]
+        return ["at", "barrier", "boot_info", "call", "clean_data_cache", "code_end", "copy_from_user", "copy_to_user", "disable_interrupts", "enable_interrupts", "enter_user", "flush_data_cache", "forget_all_translations", "forget_asid", "forget_translation", "forget_translation_asid", "forget_translations", "frame_size", "function_address", "hvc", "image_end", "image_start", "instruction_barrier", "invalidate_data_cache", "invalidate_instruction_cache", "invalidate_instruction_cache_at", "memory_barrier", "read_byte", "read_port", "read_port32", "read_system", "read_word", "read_word32", "secondary_entry", "send_event", "smc", "svc", "svc6", "wait", "wait_event", "write_byte", "write_port", "write_port32", "write_system", "write_word", "write_word32", "zero_cache_line"]
     else if module_name == "memory"
         return ["address_of", "allocate", "as_address", "as_integer", "atomic_add", "atomic_read", "atomic_swap_if", "atomic_write", "as_float", "as_word", "buffer_add", "from_word", "call_0", "change_wiping", "drop_channel", "call_1", "call_2", "call_closure", "copy", "copy_value", "description_of", "drop_value", "float_bits", "float_of_bits", "frame", "constants", "product_error", "free", "function_address", "is_null", "list_add", "new_box", "new_bytes", "new_list", "new_text", "nothing_of", "offset", "offset_words", "outside", "written_text", "leading_zeros", "product_high", "owned_bytes", "owned_text", "read_address", "read_byte", "read_int32", "read_integer", "json_float", "scratch", "text_view", "trace_store", "trace_connection", "recorded_connection", "read_word", "read_half", "write_half", "words_anywhere", "read_uint128", "write_uint128", "as_int128", "as_uint128", "regrow", "hash_of", "show_float", "shut_connection", "state", "stop", "system_call", "text_from", "thread", "wipe", "write_address", "write_byte", "write_integer"]
     end
@@ -317,6 +317,8 @@ public function module_function(module_name: Text, name: Text) returns Signature
             return plain([takes("call", type: types.Type.integer), takes("first", type: types.Type.integer), takes("second", type: types.Type.integer), takes("third", type: types.Type.integer)], result: types.Type.integer)
         else if name == "svc6"
             return plain([takes("call", type: types.Type.integer), takes("first", type: types.Type.integer), takes("second", type: types.Type.integer), takes("third", type: types.Type.integer), takes("fourth", type: types.Type.integer), takes("fifth", type: types.Type.integer), takes("sixth", type: types.Type.integer)], result: types.Type.integer)
+        else if name == "call"  // the code at an address, as a function of up to four words
+            return plain([takes("code", type: types.Type.integer), takes("first", type: types.Type.integer), takes("second", type: types.Type.integer), takes("third", type: types.Type.integer), takes("fourth", type: types.Type.integer)], result: types.Type.integer)
         else if name == "read_system"  // a register of the processor, by its name, as `"cntfrq_el0"`
             return plain([takes("register", type: types.Type.text)], result: types.Type.integer)
         else if name == "write_system"
@@ -330,7 +332,7 @@ public function module_function(module_name: Text, name: Text) returns Signature
         else if name == "write_byte" or name == "write_word" or name == "write_word32"
             return plain([takes("address", type: types.Type.integer), takes("value", type: types.Type.integer)], result: types.Type.no_value)
         end
-        return nothing  // also for `at`, which takes a record with a layout: the checker looks at it itself
+        return nothing  // also for `at` and `function_address`, which the checker looks at itself
     end
     if full == "console.print"
         return plain([takes("text", type: types.Type.text)], result: types.Type.no_value)
