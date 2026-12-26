@@ -7934,8 +7934,6 @@ function not_of_processor(state: Lowering, name: Text) returns Text
             return "!`hardware.{name}` is for ARM64: a kernel for x86-64 reaches its host with a port (`hardware.write_port32`) or an address."
         else if name == "forget_asid" or name == "forget_translation_asid"
             return "!`hardware.{name}` is for ARM64: for x86-64, `hardware.forget_translation` and `hardware.forget_all_translations` are there."
-        else if name == "secondary_entry"
-            return "!`hardware.{name}` is for ARM64: a kernel for x86-64 runs on one processor."
         end
     end
     return ""
@@ -8099,16 +8097,16 @@ function hardware_call(change state: Lowering, fact: checker.CallFact, arguments
     else if fact.name == "read_system" or fact.name == "write_system"
         const register = literal_of(arguments[0].value)
         var readable = ["cntfrq_el0", "cntvct_el0", "cntv_tval_el0", "cntv_ctl_el0", "cntpct_el0", "cntp_tval_el0", "cntp_ctl_el0", "daif", "mair_el1", "tcr_el1", "ttbr0_el1", "ttbr1_el1", "sctlr_el1", "sp_el0", "elr_el1", "spsr_el1", "esr_el1", "far_el1", "vbar_el1", "tpidr_el0", "tpidrro_el0", "tpidr_el1", "mpidr_el1", "currentel", "id_aa64mmfr0_el1", "ctr_el0", "cpacr_el1", "contextidr_el1", "cntkctl_el1", "task_slot"]
-        const read_only = ["cntfrq_el0", "cntvct_el0", "cntpct_el0", "mpidr_el1", "currentel", "id_aa64mmfr0_el1", "ctr_el0", "task_slot", "tsc", "tsc_khz", "cr2", "cpuid_7"]
+        const read_only = ["cntfrq_el0", "cntvct_el0", "cntpct_el0", "mpidr_el1", "currentel", "id_aa64mmfr0_el1", "ctr_el0", "task_slot", "tsc", "tsc_khz", "cr2", "cpuid_7", "x2apic_id", "x2apic_timer_now"]
         // of x86-64 (compiler/x64.primer, `register_read`), with two of ARM64's names that mean the same there
-        const of_x86 = ["flags", "tsc", "tsc_khz", "cr0", "cr2", "cr3", "cr4", "efer", "pat", "apic_base", "fs_base", "gs_base", "kernel_gs_base", "tsc_deadline", "cpuid_7", "user_start", "user_end", "daif", "cntvct_el0", "tpidrro_el0"]
+        const of_x86 = ["flags", "tsc", "tsc_khz", "cr0", "cr2", "cr3", "cr4", "efer", "pat", "apic_base", "fs_base", "gs_base", "kernel_gs_base", "tsc_deadline", "cpuid_7", "user_start", "user_end", "daif", "cntvct_el0", "tpidrro_el0", "x2apic_id", "x2apic_end", "x2apic_spurious", "x2apic_command", "x2apic_timer", "x2apic_timer_count", "x2apic_timer_now", "x2apic_timer_divide"]
         if state.context.processor == "x86_64"
             readable = of_x86.copy()
         else if state.context.processor.is_empty()
             readable.add_all(of_x86)
         end
         if not readable.contains(register) and state.context.processor == "x86_64"
-            refuse(change state, line: arguments[0].value.line, what: "the register `{register}` (a kernel for x86-64 has flags, tsc, tsc_khz, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start and user_end)")
+            refuse(change state, line: arguments[0].value.line, what: "the register `{register}` (a kernel for x86-64 has flags, tsc, tsc_khz, cr0, cr2, cr3, cr4, efer, pat, apic_base, fs_base, gs_base, kernel_gs_base, tsc_deadline, cpuid_7, user_start, user_end, x2apic_id, x2apic_end, x2apic_spurious, x2apic_command, x2apic_timer, x2apic_timer_count, x2apic_timer_now and x2apic_timer_divide)")
             return -1
         end
         if not readable.contains(register)

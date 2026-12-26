@@ -21,7 +21,7 @@ import primer.hypervisor
 | Function / Method | Signature | Description |
 |---|---|---|
 | `hypervisor.create` | `(memory_mb: Integer) returns hypervisor.Vm fails HypervisorError` | Allocates `memory_mb` (4–2048 MB) of guest RAM mapped at IPA `0x4000_0000`, creates 1 ARM64 vCPU in EL1h (`CPSR = 0x3c5`), and returns a single-owner `Vm` handle (auto-closed on drop). |
-| `hypervisor.create_cores` | `(memory_mb: Integer, cores: Integer) returns hypervisor.Vm fails HypervisorError` | The same, on ARM64, with 1 to 16 cores that run at the same time: see [Several cores](#several-cores). |
+| `hypervisor.create_cores` | `(memory_mb: Integer, cores: Integer) returns hypervisor.Vm fails HypervisorError` | The same, with 1 to 16 cores that run at the same time: see [Several cores](#several-cores). |
 | `vm.write_memory` | `(address: Integer, data: Bytes) fails HypervisorError` | Bounds-checked copy into guest physical RAM (`[0x4000_0000, 0x4000_0000 + size)`). |
 | `vm.read_memory` | `(address: Integer, length: Integer) returns Bytes fails HypervisorError` | Bounds-checked read from guest physical RAM. |
 | `vm.set_reg` | `(reg: Integer, value: Integer)` | Sets `x0..x30` (`0..30`), `SP_EL1` (`31`), `PC` (`32`), or `CPSR`/`PSTATE` (`33`). |
@@ -60,7 +60,7 @@ if event.kind == 1            // a core reads from a device
 end
 ```
 
-Before the first `vm.run()`, `set_reg` is for core 0, the only one that is on. What the cores do among themselves does not come to your program:
+Before the first `vm.run()`, `set_reg` is for core 0, the only one that is on. What the cores do among themselves does not come to your program. On ARM64 (for x86-64 see [below](#several-cores-on-x86-64)):
 
 | In the guest | What it does |
 |---|---|
@@ -73,7 +73,7 @@ Before the first `vm.run()`, `set_reg` is for core 0, the only one that is on. W
 
 A core begins with its interrupts, caches and page tables off, so it has to turn on the tables before it shares anything by atomic operations. Once started, a core stays on.
 
-A core's timer comes as `kind == 4`, as in a VM with one core. `vm.set_timer` is not there for these VMs, and they are not on x86-64. A program that is recorded or replayed cannot make one. A task that waits in `vm.run` of such a VM can be stopped.
+A core's timer comes as `kind == 4`, as in a VM with one core. `vm.set_timer` is not there for these VMs. A program that is recorded or replayed cannot make one. A task that waits in `vm.run` of such a VM can be stopped.
 
 ### Limits
 
@@ -86,13 +86,22 @@ A core's timer comes as `kind == 4`, as in a VM with one core. `vm.set_timer` is
 
 ## On x86-64
 
-The guest starts in 64-bit mode at its `PC` (register 32), with interrupts off, no descriptor tables or interrupt controller, and its memory at `0x4000_0000`, as on ARM64. The first 3 GB of addresses, and so all of its memory, are mapped to themselves, by tables outside its memory, until it has its own.
+The guest starts in 64-bit mode at its `PC` (register 32), with interrupts off, no descriptor tables or interrupt controller (but for [several cores](#several-cores-on-x86-64)), and its memory at `0x4000_0000`, as on ARM64. The first 3 GB of addresses, and so all of its memory, are mapped to themselves, by tables outside its memory, until it has its own.
 
 - **Registers** of `set_reg` and `get_reg`: 0 to 15 are `rax`, `rcx`, `rdx`, `rbx`, `rsp`, `rbp`, `rsi`, `rdi`, `r8` to `r15`; 31 is `rsp`, 32 `rip` and 33 `rflags`.
 - **`vm.set_irq(true)`** interrupts the guest with vector 32, as soon as it takes interrupts.
 - **Its clock:** the guest is told how fast its `tsc` counts, where KVM says it. A kernel of Primer reads that with `hardware.read_system("tsc_khz")`.
 - There is no `hvc` and no timer of the guest's own: a port is how it reaches its host, and `vm.set_timer` ends one that goes on for too long.
 - A guest that cannot take its own exception (a triple fault) ends with `kind == 6` and `size == 8`.
+
+### Several cores on x86-64
+
+Each core of `hypervisor.create_cores` has its own interrupt controller (a local APIC, also as x2APIC), as the processors of every PC have, and there is no other. So the cores do among themselves what they do there, and none of it comes to your program:
+
+- **Starting a core:** `INIT` and then `SIPI`, sent to the core's number. It begins in 16-bit mode at one of the pages from `0x1000` to `0xF000`, which are memory in such a VM, for the guest alone: `vm.write_memory` does not reach it. [Kernels for x86-64](kernel.md#kernels-for-x86-64) says where it goes from there.
+- **Interrupting one, and its timer:** by the controller, too. So there is no `kind == 4`.
+- **`hlt`:** the core sleeps, and takes no time of the host's, until an interrupt comes.
+- **`vm.set_irq(true)`** interrupts the core of the last event once, with vector 32. `false` does nothing.
 
 `primer build kernel.primer --kernel --target x86_64 --load-address 0x4020_0000 --format bin` makes a kernel for it: write it to `0x4020_0000`, and set register 32 to that. See [Kernels for x86-64](kernel.md#kernels-for-x86-64).
 
