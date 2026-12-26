@@ -91,6 +91,8 @@ All calls require `uses hardware`.
 ### Firmware, Hypervisor, and Syscall Traps
 - `hardware.hvc(call, first:, second:, third:) returns Integer` — `hvc #0` (`x0..x3 -> x0`, e.g. PSCI)
 - `hardware.smc(call, first:, second:, third:) returns Integer` — `smc #0` (`x0..x3 -> x0`)
+- `hardware.function_address(name) returns Integer` — where the code of a function of the same module begins, for a table of a kernel or for other code to call
+- `hardware.call(code, first:, second:, third:, fourth:) returns Integer` — calls the code at an address, as a function of up to four words. Nothing checks that there is one
 - `hardware.svc(call, first:, second:, third:) returns Integer` — `svc #0` (`x8, x0..x2 -> x0`)
 - `hardware.svc6(call, first:, second:, third:, fourth:, fifth:, sixth:) returns Integer` — `svc #0` (`x8, x0..x5 -> x0`)
 
