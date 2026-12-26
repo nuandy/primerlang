@@ -90,6 +90,7 @@ The guest starts in 64-bit mode at its `PC` (register 32), with interrupts off, 
 
 - **Registers** of `set_reg` and `get_reg`: 0 to 15 are `rax`, `rcx`, `rdx`, `rbx`, `rsp`, `rbp`, `rsi`, `rdi`, `r8` to `r15`; 31 is `rsp`, 32 `rip` and 33 `rflags`.
 - **`vm.set_irq(true)`** interrupts the guest with vector 32, as soon as it takes interrupts.
+- **Its clock:** the guest is told how fast its `tsc` counts, where KVM says it. A kernel of Primer reads that with `hardware.read_system("tsc_khz")`.
 - There is no `hvc` and no timer of the guest's own: a port is how it reaches its host, and `vm.set_timer` ends one that goes on for too long.
 - A guest that cannot take its own exception (a triple fault) ends with `kind == 6` and `size == 8`.
 

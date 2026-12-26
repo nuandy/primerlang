@@ -49,7 +49,7 @@ A freestanding program defines hooks in its main module by exact signature:
 
 ## Exception Frame Layout
 
-A frame has 784 bytes. `hardware.frame_size()` says so, and gives 528 in a kernel for x86-64, whose frames are [others](#kernels-for-x86-64).
+A frame has 784 bytes. `hardware.frame_size()` says so, and gives 896 in a kernel for x86-64, whose frames are [others](#kernels-for-x86-64).
 
 Used by `interrupted`, `trapped`, `kernel.task_frame`, `kernel.user_frame`, and `hardware.enter_user`:
 
@@ -83,7 +83,7 @@ All calls require `uses hardware`.
 - `hardware.code_end() returns Integer` — 4 KB-aligned end of executable code
 - `hardware.image_end() returns Integer` — 4 KB-aligned end of the image
 - `hardware.secondary_entry() returns Integer` — trampoline address for PSCI `CPU_ON` (expects `[stack_top, context]` in `x0`, sets up `VBAR_EL1`, `CPACR_EL1`, `SP_EL1`, and calls `core_started(context)`)
-- `hardware.frame_size() returns Integer` — how many bytes a frame has: 784, or 528 for x86-64
+- `hardware.frame_size() returns Integer` — how many bytes a frame has: 784, or 896 for x86-64
 - `hardware.enter_user(frame, stack:)` — sets `SP_EL1 = stack`, loads the frame, and executes `eret`
 - `hardware.enable_interrupts()` / `hardware.disable_interrupts()` — `msr daifclr/daifset, #2`
 - `hardware.wait()` (`wfi`), `hardware.wait_event()` (`wfe`), `hardware.send_event()` (`sev`)
@@ -133,7 +133,7 @@ The kernel begins with its own descriptor tables, with an exception's stack of i
 
 For these but the page fault, `address` is where the program was. Vectors from 32 on, but for 128, come to `interrupted(frame)`. An exception in the kernel itself comes to `faulted`.
 
-**The frame** has 528 bytes. A call's parameters are in the first six words, so `frame`, `frame + 8` and so on, and its answer goes into the first:
+**The frame** has 896 bytes. A call's parameters are in the first six words, so `frame`, `frame + 8` and so on, and its answer goes into the first:
 
 | Offset | Contents |
 | --- | --- |
@@ -147,11 +147,13 @@ For these but the page fault, `address` is where the program was. Vectors from 3
 | `256` | `rflags`, with `cs` in the upper 32 bits (a new frame has `0` for a user program and `5` for a kernel task) |
 | `264` | `rsp` |
 | `272..527` | `xmm0` through `xmm15` |
+| `528..783` | the upper halves of `ymm0` through `ymm15`, on a processor with AVX, which the kernel turns on; zeros on another |
+| `784..891` | the registers of the old floating-point unit (x87, MMX), as `fnsave` writes them |
 
-The registers of the old floating-point unit (x87, MMX) and the upper halves of AVX's are not kept: programs that Primer makes do not use them.
+So a program can use whatever a processor with AVX2 has. AVX-512 stays off.
 
 **User memory.** `copy_from_user` and `copy_to_user` reach only addresses from the register `user_start` to `user_end`, which are the kernel's own and which it sets first; before that they copy nothing. A page that is missing ends the copy there. The kernel must have no pages of its own in that range, since the copy would reach them. With SMAP on, the copy is what may reach a program's memory.
 
 **What is there for x86-64 alone:** `hardware.read_port(port)`, `read_port32(port)`, `write_port(port, value:)` and `write_port32(port, value:)`, for a byte or for 32 bits. **What is not:** `hvc`, `smc`, `secondary_entry`, `forget_asid` and `forget_translation_asid`. The operations on the data and instruction caches are there and do what x86-64 needs, which is little.
 
-**Registers** of `read_system` and `write_system`: `cr0`, `cr3`, `cr4`, `efer`, `pat`, `apic_base`, `fs_base`, `gs_base`, `kernel_gs_base`, `tsc_deadline`, `user_start` and `user_end`, and to read alone `flags`, `cr2`, `tsc` and `cpuid_7`: which of the newer protections there are (`EBX` of CPUID's leaf 7: SMEP is bit 7, SMAP bit 20).
+**Registers** of `read_system` and `write_system`: `cr0`, `cr3`, `cr4`, `efer`, `pat`, `apic_base`, `fs_base`, `gs_base`, `kernel_gs_base`, `tsc_deadline`, `user_start` and `user_end`, and to read alone `flags`, `cr2`, `tsc`, `tsc_khz` (how many thousand times a second `tsc` counts, as the host of a virtual machine says it, or `0`; VMs of `primer.hypervisor` are told), `cpuid_7`, and `tpidrro_el0`: what is in `fs_base`, which a program can read too, once the kernel has set `cr4`'s bit 16 (FSGSBASE): which of the newer protections there are (`EBX` of CPUID's leaf 7: SMEP is bit 7, SMAP bit 20).
