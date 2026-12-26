@@ -21,6 +21,7 @@ import primer.hypervisor
 | Function / Method | Signature | Description |
 |---|---|---|
 | `hypervisor.create` | `(memory_mb: Integer) returns hypervisor.Vm fails HypervisorError` | Allocates `memory_mb` (4–2048 MB) of guest RAM mapped at IPA `0x4000_0000`, creates 1 ARM64 vCPU in EL1h (`CPSR = 0x3c5`), and returns a single-owner `Vm` handle (auto-closed on drop). |
+| `hypervisor.create_cores` | `(memory_mb: Integer, cores: Integer) returns hypervisor.Vm fails HypervisorError` | The same, on ARM64, with 1 to 16 cores that run at the same time: see [Several cores](#several-cores). |
 | `vm.write_memory` | `(address: Integer, data: Bytes) fails HypervisorError` | Bounds-checked copy into guest physical RAM (`[0x4000_0000, 0x4000_0000 + size)`). |
 | `vm.read_memory` | `(address: Integer, length: Integer) returns Bytes fails HypervisorError` | Bounds-checked read from guest physical RAM. |
 | `vm.set_reg` | `(reg: Integer, value: Integer)` | Sets `x0..x30` (`0..30`), `SP_EL1` (`31`), `PC` (`32`), or `CPSR`/`PSTATE` (`33`). |
@@ -28,6 +29,7 @@ import primer.hypervisor
 | `vm.set_irq` | `(pending: Boolean)` | Asserts or clears a pending virtual IRQ on the vCPU. |
 | `vm.unmask_vtimer` | `()` | Unmasks the ARM generic virtual timer after servicing IRQ `#27` (until then, `vm.run` does not return for the timer again). |
 | `vm.run` | `() returns VmExit fails HypervisorError` | Runs the vCPU natively until the next MMIO access, `HVC`, virtual timer activation, or shutdown. |
+| `vm.core` | `() returns Integer` | Which core the last `vm.run` was about, from 0. `set_reg`, `get_reg`, `set_irq`, `unmask_vtimer` and `mmio_reply` are for that core. |
 | `vm.set_timer` | `(microseconds: Integer) fails HypervisorError` | Linux only: `vm.run` returns after that time with `kind == 4` and `value == 0`, whatever the guest does. `0` takes the timer back. It counts the clock's time, also between two calls of `vm.run`. |
 | `vm.mmio_reply` | `(value: Integer)` | Supplies the read result for an `mmio_read` (`kind == 1`) exit and advances `PC` transparently across macOS and Linux. |
 | `vm.close` | `()` | Destroys the vCPU, unmaps and frees guest RAM, and tears down the VM immediately (also called automatically when `vm` leaves scope). |
@@ -46,6 +48,32 @@ import primer.hypervisor
 | `7` | `port_read` | x86-64: `address` (the port), `size` (1/2/4 bytes), `pc`. Complete with `vm.mmio_reply(value)`. |
 | `8` | `port_write` | x86-64: `address` (the port), `size`, `value`, `pc`. |
 | `6` | `other` | Unhandled trap/exit (`size` holds EC/reason, `value` holds syndrome). |
+
+### Several cores
+
+`hypervisor.create_cores(2048, cores: 4)` makes a VM whose cores run at the same time, each on a thread that Primer makes for it. Your program stays as it is, one thing after the other: `vm.run()` gives the next thing that any core needs it for, and `vm.core()` says which core that is. That core stands still until the next `vm.run()`; the others go on meanwhile.
+
+```primer
+const event = vm.run() else return 1
+if event.kind == 1            // a core reads from a device
+    vm.mmio_reply(vm.core())  // and it is that core that gets the answer
+end
+```
+
+Before the first `vm.run()`, `set_reg` is for core 0, the only one that is on. What the cores do among themselves does not come to your program:
+
+| In the guest | What it does |
+|---|---|
+| `hvc` with `x0 = 0xC400_0003`, `x1` a core's number, `x2` where it begins and `x3` what it gets in `x0` | Starts that core (PSCI's `CPU_ON`): `0`, or `-2` when there is no such core, or `-4` when it is on. In a kernel of Primer's, `x2` is `hardware.secondary_entry()`. |
+| `MPIDR_EL1`, its lowest 8 bits | The core's own number |
+| A write of a core's number, 32 bits, to `0x3FFF_F000` | Interrupts that core, and wakes it if it sleeps |
+| A write to `0x3FFF_F004` | Ends the interrupt of this core: until then it has it |
+| A read from `0x3FFF_F000` | How many cores there are |
+| `wfi` | The core sleeps, and takes no time of the host's, until it is interrupted or its own timer comes, also with interrupts off |
+
+A core begins with its interrupts, caches and page tables off, so it has to turn on the tables before it shares anything by atomic operations. Once started, a core stays on.
+
+A core's timer comes as `kind == 4`, as in a VM with one core. `vm.set_timer` is not there for these VMs, and they are not on x86-64. A program that is recorded or replayed cannot make one. A task that waits in `vm.run` of such a VM can be stopped.
 
 ### Limits
 

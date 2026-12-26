@@ -124,7 +124,7 @@ public function module_functions(module_name: Text) returns List<Text>
     else if module_name == "log"
         return ["debug", "error", "info", "warning"]
     else if module_name == "hypervisor"
-        return ["create"]
+        return ["create", "create_cores"]
     else if module_name == "accelerator"
         return ["answer", "build", "finish", "free", "name", "read", "read_floats", "run", "run_groups", "table", "write", "write_floats"]
     else if module_name == "hardware"
@@ -432,6 +432,8 @@ public function module_function(module_name: Text, name: Text) returns Signature
         return plain([takes("name", type: types.Type.text)], result: types.Type.optional(inner: types.Type.text))
     else if full == "hypervisor.create"
         return failing([takes("memory_mb", type: types.Type.integer)], result: types.vm_type(), problem: "HypervisorError")
+    else if full == "hypervisor.create_cores"
+        return failing([takes("memory_mb", type: types.Type.integer), takes("cores", type: types.Type.integer)], result: types.vm_type(), problem: "HypervisorError")
     else if module_name == "accelerator"
         return accelerator_function(name)
     end
@@ -947,7 +949,7 @@ public function method_names(receiver: types.Type) returns List<Text>
     example not method_names(types.Type.list(item: types.Type.boolean)).contains("sum")
 
     const known = ["absolute", "accept", "acos", "asin", "atan", "cos", "exp", "gcd", "lcm", "log", "log10", "log2", "power", "sin", "tan", "add", "add_all", "add_text", "all", "any", "at", "bit_and", "bit_not", "bit_or", "bit_xor", "bytes", "ceiling",
-        "add_to", "characters", "clear", "close", "close_input", "close_write", "contains", "difference", "divided_by", "ends_with", "filter", "find", "first", "floor", "flush", "get", "get_or_set", "get_reg", "has", "index_of", "insert", "intersection",
+        "add_to", "characters", "clear", "close", "close_input", "close_write", "contains", "core", "difference", "divided_by", "ends_with", "filter", "find", "first", "floor", "flush", "get", "get_or_set", "get_reg", "has", "index_of", "insert", "intersection",
         "is_digit", "is_empty", "is_letter", "is_subset_of", "is_whitespace", "join", "keys", "kill", "last", "last_index_of", "length", "lines", "map", "maximum", "minimum", "mmio_reply", "pop", "port", "position", "read", "read_errors", "read_memory", "read_output",
         "receive", "receive_from", "remove", "remove_at", "repeat", "replace", "reverse", "reverse_in_place", "round", "round_with", "run", "seek", "send", "send_to", "set", "set_irq", "set_reg", "set_timer", "shifted_left", "shifted_right", "size", "slice", "sort", "sort_by", "sort_in_place",
         "split", "square_root", "starts_with", "sum", "take", "take_at", "to_bits", "to_byte", "to_bytes", "to_decimal", "to_float", "to_int128", "to_int16", "to_int32", "to_int8",
@@ -1029,6 +1031,8 @@ function opened_method(receiver: types.Type, name: Text) returns Signature?
         return failing([], result: types.plain("VmExit"), problem: "HypervisorError")
     else if word == "vm" and name == "mmio_reply"
         return plain([takes("value", type: types.Type.integer)], result: types.Type.no_value)
+    else if word == "vm" and name == "core"
+        return plain([], result: types.Type.integer)
     else if word == "vm" and name == "close"
         return plain([], result: types.Type.no_value)
     end

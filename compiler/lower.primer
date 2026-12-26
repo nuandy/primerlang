@@ -9799,6 +9799,9 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
         const reg_v = borrow(change state, e: arguments[0].value)
         return plain(called(change state, name: platform_function(change state, name: "vm_get_reg", line: e.line), arguments: [borrow(change state, e: receiver), reg_v]))
     end
+    if opened_kind == "vm" and name == "core"
+        return plain(called(change state, name: platform_function(change state, name: "vm_core", line: e.line), arguments: [borrow(change state, e: receiver)]))
+    end
     if opened_kind == "vm" and name == "set_irq"
         const pend_v = borrow(change state, e: arguments[0].value)
         step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "vm_set_irq", line: e.line), arguments: [borrow(change state, e: receiver), pend_v]))
