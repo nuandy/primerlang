@@ -7971,6 +7971,11 @@ function hardware_call(change state: Lowering, fact: checker.CallFact, arguments
     else if ["forget_all_translations", "invalidate_instruction_cache", "wait_event", "send_event", "memory_barrier"].contains(fact.name)
         step(change state, made: ir.Step.hardware_op(name: fact.name.copy()))
         return -1
+    else if fact.name == "frame_size"
+        if state.context.processor == "x86_64"
+            return whole(change state, number: 528)
+        end
+        return whole(change state, number: 784)
     else if ["boot_info", "image_start", "code_end", "image_end", "secondary_entry"].contains(fact.name)
         const made = fresh(change state)
         if fact.name == "boot_info"
