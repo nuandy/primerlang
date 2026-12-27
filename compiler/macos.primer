@@ -8658,7 +8658,7 @@ end
 public function hypervisor_create(memory_mb: Integer, line: Integer) returns Integer fails HypervisorError
     uses hardware
     atomic_refuse(line, what: "`hypervisor.create`")
-    return try vm_made(memory_mb, cores: 0)
+    return try vm_made(memory_mb, cores: 0, from: -1)
 end
 
 public function hypervisor_create_cores(memory_mb: Integer, cores: Integer, line: Integer) returns Integer fails HypervisorError
@@ -8670,15 +8670,16 @@ public function hypervisor_create_cores(memory_mb: Integer, cores: Integer, line
     if stepping()
         fail HypervisorError(message: "A VM of `hypervisor.create_cores` cannot be recorded.")
     end
-    return try vm_made(memory_mb, cores: cores)
+    return try vm_made(memory_mb, cores: cores, from: -1)
 end
 
-// A VM with that many cores, each with a thread; or, for 0, with one that the program's own thread runs.
-function vm_made(memory_mb: Integer, cores: Integer) returns Integer fails HypervisorError
+// A VM with that many cores, each with a thread; or, for 0, with one that the program's own thread runs. Its memory is
+// empty, or what the open file `from` has: what the guest writes is its own then, and the file stays as it is.
+function vm_made(memory_mb: Integer, cores: Integer, from: Integer) returns Integer fails HypervisorError
     uses hardware
     checkpoint()
-    if memory_mb < 4 or memory_mb > 2048
-        fail HypervisorError(message: "VM memory must be between 4 and 2048 MB.")
+    if memory_mb < 4 or memory_mb > 4096
+        fail HypervisorError(message: "VM memory must be between 4 and 4096 MB.")
     end
     const lib = memory.system_call(1000009, first: path_bytes("/System/Library/Frameworks/Hypervisor.framework/Hypervisor"), second: 1, third: 0, fourth: 0, fifth: 0, sixth: 0)
     if lib == 0
@@ -8712,6 +8713,15 @@ function vm_made(memory_mb: Integer, cores: Integer) returns Integer fails Hyper
     if ram < 0 and ram > -4096
         const r_d1 = hv_call0(fn_vm_destroy)
         fail HypervisorError(message: "Cannot allocate {memory_mb} MB guest RAM.")
+    end
+
+    if from >= 0
+        const placed = memory.system_call(197, first: ram, second: ram_size, third: 3, fourth: 18, fifth: from, sixth: 0)  // MAP_PRIVATE|MAP_FIXED
+        if placed != ram
+            const r_u = call(73, first: ram, second: ram_size, third: 0)
+            const r_d = hv_call0(fn_vm_destroy)
+            fail HypervisorError(message: "Cannot use the file as the memory of a VM (errno {-placed}).")
+        end
     end
 
     const rc_map = hv_call4(fn_vm_map, a0: ram, a1: ram_base, a2: ram_size, a3: 7)
@@ -8800,6 +8810,89 @@ public function vm_write_memory(vm: Integer, address: Integer, data: Bytes, line
         memory.write_byte(memory.as_address(dst), at: i, value: memory.read_byte(memory.as_address(src), at: i))
         i = i + 1
     end
+end
+
+// Writes the first `length` bytes of the guest's memory to a file, which then is as long as all of it: the rest reads as
+// zeros. What is only zeros is not written, and takes no room where the file system can leave it out.
+public function vm_save_memory(vm: Integer, file: Integer, length: Integer, line: Integer) fails HypervisorError
+    uses hardware
+    atomic_refuse(line, what: "`vm.save_memory`")
+    checkpoint()
+    const ram = memory.read_integer(memory.as_address(vm), at: 48)
+    const ram_size = memory.read_integer(memory.as_address(vm), at: 56)
+    const fd = socket_of(file)
+    if ram == 0
+        fail HypervisorError(message: "VM is closed.")
+    end
+    if fd < 0
+        fail HypervisorError(message: "This file is already closed.")
+    end
+    if length < 0 or length > ram_size
+        fail HypervisorError(message: "The VM has {ram_size} bytes of memory, and not {length}.")
+    end
+    var given = call(201, first: fd, second: 0, third: 0)  // ftruncate: nothing of before is left
+    if given >= 0
+        given = call(201, first: fd, second: ram_size, third: 0)
+    end
+    var at = 0
+    while given >= 0 and at < length
+        while at < length and is_empty_part(ram + at, length: 65536.minimum(length - at))
+            at = at + 65536
+        end
+        const first = at
+        while at < length and at - first < 0x100_0000 and not is_empty_part(ram + at, length: 65536.minimum(length - at))
+            at = at + 65536
+        end
+        const to = at.minimum(length)
+        var done = first
+        while given >= 0 and done < to
+            given = memory.system_call(154, first: fd, second: ram + done, third: to - done, fourth: done, fifth: 0, sixth: 0)  // pwrite
+            if given == -4  // interrupted
+                given = 0
+            else if given == 0
+                given = -5
+            else if given > 0
+                done = done + given
+            end
+        end
+    end
+    if given < 0
+        fail HypervisorError(message: "Cannot write the memory of the VM to the file (errno {-given}).")
+    end
+end
+
+function is_empty_part(at: Integer, length: Integer) returns Boolean
+    var here = 0
+    while here + 8 <= length
+        if memory.read_integer(memory.as_address(at), at: here) != 0
+            return false
+        end
+        here = here + 8
+    end
+    return true
+end
+
+// How many MB a file has that `vm.save_memory` wrote
+function saved_mb(file: Integer, line: Integer) returns Integer fails HypervisorError
+    uses hardware
+    const size = file_size(file, line: line) else fail HypervisorError(message: error.message.copy())
+    if size % 1048576 != 0
+        fail HypervisorError(message: "This file is not the memory of a VM: it has {size} bytes, which is no whole number of MB.")
+    end
+    return size.divided_by(1048576)
+end
+
+public function hypervisor_create_from(file: Integer, cores: Integer, line: Integer) returns Integer fails HypervisorError
+    uses hardware
+    atomic_refuse(line, what: "`hypervisor.create_from`")
+    if cores < 1 or cores > 16
+        fail HypervisorError(message: "A VM has 1 to 16 cores, and not {cores}.")
+    end
+    if stepping()
+        fail HypervisorError(message: "A VM of `hypervisor.create_from` cannot be recorded.")
+    end
+    const size = try saved_mb(file, line: line)
+    return try vm_made(size, cores: cores, from: socket_of(file))
 end
 
 public function vm_read_memory(vm: Integer, address: Integer, length: Integer, line: Integer) returns Bytes fails HypervisorError
