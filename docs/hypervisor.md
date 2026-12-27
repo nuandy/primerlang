@@ -20,10 +20,12 @@ import primer.hypervisor
 
 | Function / Method | Signature | Description |
 |---|---|---|
-| `hypervisor.create` | `(memory_mb: Integer) returns hypervisor.Vm fails HypervisorError` | Allocates `memory_mb` (4–2048 MB) of guest RAM mapped at IPA `0x4000_0000`, creates 1 ARM64 vCPU in EL1h (`CPSR = 0x3c5`), and returns a single-owner `Vm` handle (auto-closed on drop). |
+| `hypervisor.create` | `(memory_mb: Integer) returns hypervisor.Vm fails HypervisorError` | Allocates `memory_mb` (4–4096 MB; on x86-64 up to 2048) of guest RAM mapped at IPA `0x4000_0000`, creates 1 ARM64 vCPU in EL1h (`CPSR = 0x3c5`), and returns a single-owner `Vm` handle (auto-closed on drop). |
 | `hypervisor.create_cores` | `(memory_mb: Integer, cores: Integer) returns hypervisor.Vm fails HypervisorError` | The same, with 1 to 16 cores that run at the same time: see [Several cores](#several-cores). |
+| `hypervisor.create_from` | `(file: File, cores: Integer) returns hypervisor.Vm fails HypervisorError` | A VM of `create_cores` that begins with the memory that `vm.save_memory` wrote to a file: see [Saved memory](#saved-memory). |
 | `vm.write_memory` | `(address: Integer, data: Bytes) fails HypervisorError` | Bounds-checked copy into guest physical RAM (`[0x4000_0000, 0x4000_0000 + size)`). |
 | `vm.read_memory` | `(address: Integer, length: Integer) returns Bytes fails HypervisorError` | Bounds-checked read from guest physical RAM. |
+| `vm.save_memory` | `(file: File, length: Integer) fails HypervisorError` | Writes the first `length` bytes of guest RAM to a file: see [Saved memory](#saved-memory). |
 | `vm.set_reg` | `(reg: Integer, value: Integer)` | Sets `x0..x30` (`0..30`), `SP_EL1` (`31`), `PC` (`32`), or `CPSR`/`PSTATE` (`33`). |
 | `vm.get_reg` | `(reg: Integer) returns Integer` | Reads `x0..x30` (`0..30`), `SP_EL1` (`31`), `PC` (`32`), or `CPSR`/`PSTATE` (`33`). |
 | `vm.set_irq` | `(pending: Boolean)` | Asserts or clears a pending virtual IRQ on the vCPU. |
@@ -74,6 +76,20 @@ Before the first `vm.run()`, `set_reg` is for core 0, the only one that is on. W
 A core begins with its interrupts, caches and page tables off, so it has to turn on the tables before it shares anything by atomic operations. Once started, a core stays on.
 
 A core's timer comes as `kind == 4`, as in a VM with one core. `vm.set_timer` is not there for these VMs. A program that is recorded or replayed cannot make one. A task that waits in `vm.run` of such a VM can be stopped.
+
+### Saved memory
+
+`vm.save_memory(file, length:)` writes the guest's memory to an open file, and `hypervisor.create_from(file, cores:)` makes any number of VMs that begin with it. Nothing is read beforehand: the file is the memory, and each VM has its own copy of only what it writes, so one starts as fast as an empty one, and several share what none of them changes. The file itself stays as it is. It must not be changed while a VM uses it.
+
+```primer
+const kept = files.create("ready.memory") else return 1
+vm.save_memory(kept, length: used) else return 1   // the rest of the memory is zeros
+...
+const from = files.open("ready.memory") else return 1
+const next = hypervisor.create_from(from, cores: 4) else return 1
+```
+
+Only the memory is kept, not the registers of the cores, their timers or their caches. So the guest has to be ready for that: it brings what its cores are doing into memory, says so (by a device or a hypercall, while no other core changes anything), and goes on from there when core 0 is started again by `set_reg`. The file is as long as the VM's memory, but what is only zeros takes no room in it.
 
 ### Limits
 
