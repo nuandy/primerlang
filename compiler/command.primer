@@ -717,7 +717,7 @@ function written_with(setting: Setting, unit: ir.Unit, system: Text, foreign: Fo
         ops = arm64.linux_program_with(unit, linked: false, prebuilt: prebuilt)
     end
     const code = encoded(setting, ops: ops, check: check, said: change said) else return false
-    var image = elf.kernel_image(code, base: 4194304)  // 0x40_0000
+    var image = elf.linux_image(code)
     if not sources.is_empty() and system == "linux"    // `--debug`: what a debugger reads, in the file
         image = with_debug_sections(image, unit: unit, places: arm64.label_places(ops), code: code, sources: sources, output: output, processor: "arm64")
     end
@@ -778,11 +778,15 @@ function debug_symbols_written(unit: ir.Unit, places: Map<Text, Integer>, code: 
 end
 
 // `primer build --debug` on Linux: the image, with what a debugger reads in sections after it. The code is
-// at 0x40_0000, from 4,096 bytes into the file.
+// from 4,096 bytes into the file, and on x86-64 at 0x40_0000.
 function with_debug_sections(image: Bytes, unit: ir.Unit, places: Map<Text, Integer>, code: Bytes, sources: Map<Text, Text>, output: Text, processor: Text) returns Bytes
     const size = places.get("primer_writable") else code.length()
-    const made = debug_sections(unit, places: places, sources: sources, processor: processor, base: 4194304, size: size, name: paths.name(output))
-    return elf.with_sections(image, code_at: 4096, base: 4194304, text_size: size, names: [".debug_line", ".debug_info", ".debug_abbrev", ".debug_frame", ".debug_aranges"], sections: [move made.line, move made.info, move made.abbrev, move made.frame, move made.aranges])
+    var base = 4194304
+    if processor == "arm64"
+        base = elf.linux_base()
+    end
+    const made = debug_sections(unit, places: places, sources: sources, processor: processor, base: base, size: size, name: paths.name(output))
+    return elf.with_sections(image, code_at: 4096, base: base, text_size: size, names: [".debug_line", ".debug_info", ".debug_abbrev", ".debug_frame", ".debug_aranges"], sections: [move made.line, move made.info, move made.abbrev, move made.frame, move made.aranges])
 end
 
 // What compiler/dwarf.primer makes of where the backend's labels are (`places`, from the start of the

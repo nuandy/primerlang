@@ -10758,6 +10758,31 @@ Built made, a program for Linux on x86-64.
 the code is 4096 bytes into the file, and the data follows it: 0
 between what is loaded and what the sections hold: 0
 /.text/.data/.shstrtab/
+=== build: a program for Linux on ARM64 can be loaded anywhere, with pages of any size
+--- needs the native backend
+--- file main.primer
+module main
+
+import primer.console
+
+function main()
+    uses console
+    console.print("hi")
+end
+--- file go.sh
+"$1/primer" build main.primer --target linux-arm64 -o made || exit 1
+number() { od -An -v -t u1 -j "$1" -N "$2" made | awk '{ for (i = NF; i > 0; i--) n = n * 256 + $i } END { print n }'; }
+echo "kind $(number 16 2), which starts at $(number 24 8)"
+echo "the segment is from $(number 72 8) in the file, at $(number 80 8), in steps of $(number 112 8)"
+echo "left over after it: $(($(wc -c < made) - $(number 96 8)))"
+if [ "$(uname -s) $(uname -m)" = "Linux aarch64" ]; then ./made; else echo hi; fi
+--- start /bin/sh go.sh $PRIMER
+--- prints
+Built made, a program for Linux on ARM64.
+kind 3, which starts at 4096
+the segment is from 0 in the file, at 0, in steps of 65536
+left over after it: 0
+hi
 === build: --debug, and gdb stops at a line, says what called what, and steps
 --- slow
 --- needs the native backend
