@@ -202,6 +202,101 @@ kind 2 address 150994944 size 4 value 5
 kind 4 address 0 size 0 value 27
 x3 42, memory [42, 0, 0, 0, 0, 0, 0, 0]
 VM is closed.
+=== hypervisor: VMs begin with the memory that another one had, and each writes its own
+--- needs a hypervisor
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.hypervisor
+
+// The bytes of instructions, each a number of 32 bits, the lowest byte first.
+function code(instructions: List<Integer>) returns Bytes
+    var made: Bytes = []
+    for one in instructions
+        for place in [0, 8, 16, 24]
+            made.add(one.shifted_right(place).bit_and(255).to_byte() else 0)
+        end
+    end
+    return made
+end
+
+// Runs what is at the start of the memory: it adds 1 to a word, and says what that is now.
+function counted(vm: hypervisor.Vm)
+    uses console
+    vm.set_reg(32, value: 0x4000_0000)
+    const event = vm.run() else
+        console.print(error.message)
+        return
+    end
+    console.print("kind {event.kind}, {event.value}")
+end
+
+function main() returns Integer
+    uses console, files, hypervisor
+    const vm = hypervisor.create(16) else return 1
+    vm.write_memory(0x4000_0000, data: code([
+        0xd2a1_2001,  // movz x1,#0x0900,lsl #16
+        0xd2a8_0202,  // movz x2,#0x4010,lsl #16
+        0xf940_0040,  // ldr x0,[x2]
+        0x9100_0400,  // add x0,x0,#1
+        0xf900_0040,  // str x0,[x2]
+        0xf900_0020,  // str x0,[x1]
+        0x1400_0000   // b .
+    ])) else return 1
+    vm.write_memory(0x4010_0000, data: [7, 0, 0, 0, 0, 0, 0, 0]) else return 1
+    vm.write_memory(0x4080_0000, data: [1]) else return 1
+    counted(vm)
+    const kept = files.create("ready.memory") else return 1
+    vm.save_memory(kept, length: 0x80_0000) else
+        console.print(error.message)
+        return 1
+    end
+    kept.close()
+    vm.close()
+    console.print("{files.size("ready.memory") else 0} bytes")
+    for one in range(0, below: 2)
+        const from = files.open("ready.memory") else return 1
+        const next = hypervisor.create_from(from, cores: 2) else
+            console.print(error.message)
+            return 1
+        end
+        from.close()
+        console.print("{next.read_memory(0x4080_0000, length: 1) else []}")
+        counted(next)
+    end
+    files.write("other", contents: "short") else return 1
+    const other = files.open("other") else return 1
+    const no = hypervisor.create_from(other, cores: 1) else
+        console.print(error.message)
+        return 0
+    end
+    return 1
+end
+--- file run.sh
+# A program that makes a virtual machine on macOS has to be signed with the entitlement for it.
+if [ "$(uname -s)" = Darwin ]; then
+    cat > e.plist <<END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.hypervisor</key><true/></dict></plist>
+END
+    codesign --force --sign - --entitlements e.plist made 2> /dev/null || exit 1
+fi
+exec ./made
+--- primer build main.primer -o made
+--- prints
+Built made
+--- start /bin/sh run.sh
+--- prints
+kind 2, 8
+16777216 bytes
+[0]
+kind 2, 9
+[0]
+kind 2, 9
+This file is not the memory of a VM: it has 5 bytes, which is no whole number of MB.
 === hypervisor: a guest is interrupted by its timer, again and again, and turns itself off
 --- needs a hypervisor that interrupts its guests
 --- file main.primer
@@ -304,7 +399,7 @@ interrupt 2
 timer 27
 interrupt 3
 kind 5 value 2214592520
-=== hypervisor: a guest of 2 GB, whose kernel keeps all of a program's vector registers
+=== hypervisor: a guest of 4 GB, whose kernel keeps all of a program's vector registers
 --- needs a hypervisor
 --- file kernel.primer
 module kernel_of_guest
@@ -332,7 +427,7 @@ end
 function main()
     uses hardware
     // The last word of the memory.
-    told(hardware.read_word(0xBFFF_FFF8))
+    told(hardware.read_word(0x1_3FFF_FFF8))
     told(hardware.frame_size())
     const frame = kernel.user_frame(0x7000_0000, size: 65536, code: 0x6000_0000, user_stack: 0x6010_0000, first: 0, second: 0, third: 0)
     hardware.enter_user(frame, stack: 0x7001_0000)
@@ -357,7 +452,7 @@ end
 
 function main() returns Integer
     uses console, files, hypervisor
-    const no = hypervisor.create(2049) else
+    const no = hypervisor.create(4097) else
         console.print(error.message)
         return run()
     end
@@ -366,13 +461,13 @@ end
 
 function run() returns Integer
     uses console, files, hypervisor
-    const vm = hypervisor.create(2048) else
+    const vm = hypervisor.create(4096) else
         console.print(error.message)
         return 1
     end
     const kernel = files.read_bytes("kernel.img") else return 1
     vm.write_memory(0x4020_0000, data: kernel) else return 1
-    vm.write_memory(0xBFFF_FFF8, data: [99, 0, 0, 0, 0, 0, 0, 0]) else return 1
+    vm.write_memory(0x1_3FFF_FFF8, data: [99, 0, 0, 0, 0, 0, 0, 0]) else return 1
     const program = code([
         0xd280_0822,  // movz x2,#65
         0x4e18_1c40,  // mov v0.d[1],x2
@@ -421,7 +516,7 @@ Built the ARM64 boot image kernel.img. Boot it with: qemu-system-aarch64 -M virt
 Built made
 --- start /bin/sh run.sh
 --- prints
-VM memory must be between 4 and 2048 MB.
+VM memory must be between 4 and 4096 MB.
 99
 784
 65
