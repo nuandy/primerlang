@@ -85,11 +85,17 @@ case "$next" in
     test)
         "$work/program"
         status=$?
-        # Every example tried held: the keys of them all are kept, for the next `primer test` to leave out
-        # those whose code is the same (compiler/command.primer, `program_lowered`).
+        # Every example tried held: the keys of them all are kept, for the next `primer test` of this program,
+        # or of a copy of it, to leave out those whose code is the same (compiler/command.primer,
+        # `program_lowered`). One file for every program: these keys first, then those kept before, each
+        # once, the latest 10,000. Two runs at once may lose some of each other's, which only tries them again.
         if [ "$status" -eq 0 ] && [ -f "$work/examples.at" ]; then
             read -r kept < "$work/examples.at"
-            { mkdir -p "${kept%/*}" && cp "$work/examples.keys" "$kept.$$" && mv -f "$kept.$$" "$kept"; } 2> /dev/null
+            {
+                mkdir -p "${kept%/*}" &&
+                    { cat "$work/examples.keys"; [ -f "$kept" ] && cat "$kept"; } | awk 'NF && !seen[$0]++' | head -n 10000 > "$kept.$$" &&
+                    mv -f "$kept.$$" "$kept"
+            } 2> /dev/null
         fi
         exit "$status"
         ;;
