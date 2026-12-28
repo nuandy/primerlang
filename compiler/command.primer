@@ -1044,7 +1044,7 @@ function program_lowered(setting: Setting, programs: List<tree.Program>, context
     if not examples
         return try lower.with_runtime(programs, context: context, platform: "primer.{system}", traced: traced, examples: false, cached: cached)
     end
-    const kept = examples_kept(path)
+    const kept = examples_kept()
     var held: List<Text> = []
     if not kept.is_empty() and not setting.every
         for line in (files.read(kept) else "").lines()
@@ -1067,11 +1067,12 @@ function program_lowered(setting: Setting, programs: List<tree.Program>, context
     return move tried.unit
 end
 
-// The file where `primer test` keeps the keys of the examples of the program at `path` that held: in
-// `~/.cache/primer/examples`, named by the hash of the program's whole path. Empty with
-// PRIMER_EXAMPLE_CACHE=0, which keeps none, or where there is no home.
-function examples_kept(path: Text) returns Text
-    uses environment, files
+// The file where `primer test` keeps the keys of the examples that held: `~/.cache/primer/examples/held`,
+// one for every program, and for every copy of one, such as another worktree of it, since a key says what
+// an example is and not where it is (`lower.example_keys`). Empty with PRIMER_EXAMPLE_CACHE=0, which keeps
+// none, or where there is no home.
+function examples_kept() returns Text
+    uses environment
 
     if (environment.variable("PRIMER_EXAMPLE_CACHE") else "") == "0"
         return ""
@@ -1080,8 +1081,7 @@ function examples_kept(path: Text) returns Text
     if home.is_empty()
         return ""
     end
-    const whole = files.absolute(path) else path.copy()
-    return "{home}/.cache/primer/examples/{encoding.to_hex(crypto.sha256(whole.to_bytes()))}"
+    return "{home}/.cache/primer/examples/held"
 end
 
 // What the native backend refuses, as `primer build` says it (its module and line), or as `primer run` does.
