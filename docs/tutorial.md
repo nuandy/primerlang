@@ -304,6 +304,9 @@ example try read_note("a.txt") == "hi" with files ["notes/a.txt": "hi"]
 example try save_note("a.txt", text: "hi") leaves files ["notes/a.txt": "hi"]
 ```
 
+An example sees no environment variables but those written after it, as in
+`example greeting() == "Hello, ada" with environment ["USER": "ada"]`.
+
 ## 5. Lists and maps
 
 A `List<T>` holds values of one type in order. A `Map<K, V>` looks values up by key.

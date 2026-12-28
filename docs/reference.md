@@ -1161,6 +1161,25 @@ end
 | Every function of `files` | They are the real ones, on the files of the example's folder: `list`, `remove`, `rename`, `make_folder` and the others work as in a program. |
 | `with environment` | A `Map<Text, Text>` of the variables the example sees: `example greeting() == "Hello, ada" with environment ["USER": "ada"]`. No other variable is set in an example, whatever the machine has, and a scope such as `environment only "USER"` still hides the others. It is written with `with files`, in either order, before `leaves files`. |
 | The other effects | An example still cannot call a function that uses `network`, `process`, `console` or `random`. |
+| Several steps | An example is one expression, and each runs in a folder of its own. Steps that build on each other go in a function of their own, whose example tries them all: see below. |
+
+**Several steps.** A private function can do the steps one after the other, and its own example tries them
+in its folder:
+
+```
+// Several steps: save two notes, change one, and read both back.
+function notes_round_trip() returns Boolean fails FileError
+    uses files under "notes/"
+    example try notes_round_trip() leaves files ["notes/a.txt": "hi again", "notes/b.txt": "bye"]
+    try save_note("a.txt", text: "hi")
+    try save_note("b.txt", text: "bye")
+    try save_note("a.txt", text: "hi again")
+    return try read_note("a.txt") == "hi again" and try read_note("b.txt") == "bye"
+end
+```
+
+It is checked as every function is, and `primer doc` does not show it, as it is not `public`. A built program
+leaves it out, as nothing calls it.
 
 ### Secrets
 
@@ -3265,7 +3284,8 @@ base 1.1.0, in place of 1.0.0, can use:
 | Which version | A program has one version of each package: the highest that the program or one of its packages asks for, and never a higher one. So the same `primer.toml` gives the same versions on every machine and on every day, whatever has been published since. |
 | Two that do not go together | If one package asks for `base 1.1.0` and another for `base 2.0.0`, nothing is fetched, and the message names both. |
 | Inside a package | Its modules import each other with one name, `import names`, as the modules of a program do, and the modules of the packages that its own `primer.toml` names with two. |
-| `primer test main.primer` | Tries the examples of the program, and not those of its packages. |
+| `primer test main.primer` | Tries the examples of the program, and not those of its packages: those whose code changed since they last held. |
+| `primer test --all main.primer` | Tries every example of the program, also those that held before. |
 | `primer format .` | Leaves `packages` alone. |
 
 **A shelf** is where packages come from: a folder, or an `https://` address. It is named with
