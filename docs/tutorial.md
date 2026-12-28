@@ -295,6 +295,15 @@ trusted as a description of what it does. An example that held is not tried agai
 reaches changes, so `primer test` after a small change only tries what the change can affect;
 `primer test --all` tries every one.
 
+An example can also try a function that uses files. It runs in an empty folder of its own, the files it
+needs are written after it, and so are the files it must leave. `try` in an example means that a failure
+makes it not hold:
+
+```
+example try read_note("a.txt") == "hi" with files ["notes/a.txt": "hi"]
+example try save_note("a.txt", text: "hi") leaves files ["notes/a.txt": "hi"]
+```
+
 ## 5. Lists and maps
 
 A `List<T>` holds values of one type in order. A `Map<K, V>` looks values up by key.
