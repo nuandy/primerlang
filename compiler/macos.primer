@@ -208,6 +208,12 @@ end
 public function print(text: Text)
     uses hardware
     checkpoint()
+    if state_word(2040) != 0  // in an example: kept for `prints`, with its line end
+        example_print(text_data(text), length: text_size(text))
+        const line_end = buffer() + 1024
+        example_print(line_end, length: put_written(line_end, text: "\n") - line_end)
+        return
+    end
     if held_print(text_data(text), length: text_size(text))  // inside a block: kept, with its line end
         const end_of_line = buffer() + 1024
         const kept = held_print(end_of_line, length: put_written(end_of_line, text: "\n") - end_of_line)
@@ -2101,8 +2107,12 @@ public function run_examples(places: List<Text>, holds: function(Integer) return
         const folder = temporary(true, noted: false) else ""
         if not here.is_empty() and not folder.is_empty() and change_folder(folder)
             scope_carry(inside, function_name: example_name)
-            set_state_word(2032, value: memory.as_integer(kernel.list_new(4)))  // no variable, until `with environment` names some
+            set_state_word(2032, value: memory.as_integer(kernel.list_new(4)))    // no variable, until `with environment` names some
+            set_state_word(2040, value: memory.as_integer(kernel.bytes_new(64)))  // what it prints, kept for `prints`
+            random_from_start()
             outcome = example_tried(holds, number: number)
+            kernel.bytes_free(memory.as_address(state_word(2040)))
+            set_state_word(2040, value: 0)
             environment_dropped()
             scope_uncarry()
             const back = change_folder(here)
@@ -2181,14 +2191,14 @@ public function example_failed(move failure: Failure)
     example_said("failed: {failure.message}")
 end
 
-// What is said of the example being tried, after it: kept at 2024 until `example_tried` takes it.
+// What is said of the example being tried, after it: kept at 1944 until `example_tried` takes it.
 function example_said(message: Text)
     uses hardware
-    const kept = state_word(2024)
+    const kept = state_word(1944)
     if kept != 0
         const before = memory.owned_text(memory.as_address(kept))
     end
-    set_state_word(2024, value: memory.as_integer(kernel.text_copy(memory.address_of(message))))
+    set_state_word(1944, value: memory.as_integer(kernel.text_copy(memory.address_of(message))))
 end
 
 // The variables an example sees (`with environment`): while it runs, a list at 2032 of their names and values,
@@ -2228,6 +2238,43 @@ function environment_dropped()
     set_state_word(2032, value: 0)
 end
 
+// The random numbers of an example: the same each time it is tried, so that whether it holds does not
+// change from one try to the next. The state of `next_random`, at 1088, from a start of its own, and marked
+// as begun (at 1120).
+function random_from_start()
+    const at = memory.as_address(memory.as_integer(memory.state()) + 1088)
+    memory.write_integer(at, at: 0, value: 6364136223846793005)
+    memory.write_integer(at, at: 8, value: 1442695040888963407)
+    memory.write_integer(at, at: 16, value: 7046029254386353131)
+    memory.write_integer(at, at: 24, value: 3935559000370003845)
+    memory.write_integer(at, at: 32, value: 1)
+end
+
+// What an example prints, kept at 2040 while it runs (`run_examples`), in place of being written out.
+function example_print(data: Integer, length: Integer)
+    uses hardware
+    const more = kernel.bytes_of(memory.as_address(data), length: length)
+    kernel.bytes_add_all(memory.as_address(state_word(2040)), more: more)
+    kernel.bytes_free(more)
+end
+
+// Whether the example printed what `prints` says, with the line end after its last line left out. If not,
+// what it printed is said with it.
+public function examples_printed(wanted: Text) returns Boolean
+    uses hardware
+    const kept = memory.as_address(state_word(2040))
+    const length = memory.read_integer(kept, at: 0)
+    var printed = memory.owned_text(kernel.text_from(memory.read_address(kept, at: 16), length: length))
+    if printed.ends_with("\n")
+        printed = printed.slice(0, length: printed.length() - 1)
+    end
+    if printed == wanted
+        return true
+    end
+    example_said("printed \"{printed.replace("\n", with: "\\n")}\", and `prints` says \"{wanted.replace("\n", with: "\\n")}\"")
+    return false
+end
+
 function change_folder(path: Text) returns Boolean
     return call(12, first: path_bytes(path), second: 0, third: 0) >= 0  // chdir
 end
@@ -2254,9 +2301,9 @@ function example_tried(holds: function(Integer) returns Boolean, number: Integer
         return " (stopped: {error.message})"
     end
     var said = ""  // what the example's runner or `examples_left` said of it
-    if state_word(2024) != 0
-        said = " ({memory.owned_text(memory.as_address(state_word(2024)))})"
-        set_state_word(2024, value: 0)
+    if state_word(1944) != 0
+        said = " ({memory.owned_text(memory.as_address(state_word(1944)))})"
+        set_state_word(1944, value: 0)
     end
     if answers[0]
         return "holds"
@@ -4814,6 +4861,9 @@ end
 public function console_print_error(text: Text)
     uses hardware
     checkpoint()
+    if state_word(2040) != 0  // in an example, which writes nothing out
+        return
+    end
     lock(1036)
     write_text(2, text: text)
     const at = buffer() + 1024
@@ -4825,6 +4875,10 @@ end
 public function console_write(text: Text)
     uses hardware
     checkpoint()
+    if state_word(2040) != 0  // in an example: kept for `prints`
+        example_print(text_data(text), length: text_size(text))
+        return
+    end
     if held_print(text_data(text), length: text_size(text))  // inside a block: kept
         return
     end
@@ -4836,6 +4890,10 @@ end
 public function console_write_bytes(data: Bytes)
     uses hardware
     checkpoint()
+    if state_word(2040) != 0  // in an example: kept for `prints`
+        example_print(bytes_data(data), length: bytes_size(data))
+        return
+    end
     if held_print(bytes_data(data), length: bytes_size(data))  // inside a block: kept
         return
     end
@@ -4849,6 +4907,9 @@ end
 public function console_read_bytes(count: Integer, line: Integer) returns Bytes?
     uses hardware
     checkpoint()
+    if state_word(2040) != 0  // an example has nothing typed to it: its input has ended
+        return nothing
+    end
     if count < 0
         stopped(line, message: "console.read_bytes needs a count that is not negative, and got {count}.")
     end
@@ -4877,6 +4938,9 @@ end
 public function console_read_line() returns Text?
     uses hardware
     checkpoint()
+    if state_word(2040) != 0  // an example has nothing typed to it: its input has ended
+        return nothing
+    end
     const made = kernel.bytes_new(64)
     const one = own_scratch() + 168
     var any = false
@@ -4917,6 +4981,14 @@ public function random_secure_bytes(count: Integer, line: Integer) returns Bytes
         stopped(line, message: "random.secure_bytes needs `count` ({count}) to be 0 or more.")
     end
     const made = kernel.bytes_new(count + 1)
+    if state_word(2040) != 0  // in an example: from the same start each time (`random_from_start`), as its numbers are
+        var position = 0
+        while position < count
+            kernel.bytes_add(made, byte: integer_of(next_random(line)).bit_and(255))
+            position = position + 1
+        end
+        return memory.owned_bytes(made)
+    end
     const problem = fill_random(memory.as_integer(memory.read_address(made, at: 16)), count: count)
     if problem != 0
         stopped(line, message: "random.secure_bytes could not get random bytes from the system: {system_text(problem)}.")

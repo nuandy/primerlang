@@ -1129,7 +1129,8 @@ their folder.
 An example can try a function that reads and writes files. It runs in a folder of its own, made empty
 for it, as the folder the program runs in. The files it needs are written after it with `with files`, and
 what it must leave there with `leaves files`: each a map from a path in that folder to what the file holds.
-An example can also read environment variables, and sees only those it is given with `with environment`.
+An example can also read environment variables, and sees only those it is given with `with environment`; say what it
+prints, with `prints`; and use random numbers, which are the same each time it is tried.
 
 ```
 function read_note(name: Text) returns Text fails FileError
@@ -1160,7 +1161,9 @@ end
 | `try` | An example can pass a failure on with `try`: then it does not hold, and is said with what it failed with, such as `(failed: Cannot read notes/b.txt: No such file or directory)`. This is for any example, also one that uses no files. |
 | Every function of `files` | They are the real ones, on the files of the example's folder: `list`, `remove`, `rename`, `make_folder` and the others work as in a program. |
 | `with environment` | A `Map<Text, Text>` of the variables the example sees: `example greeting() == "Hello, ada" with environment ["USER": "ada"]`. No other variable is set in an example, whatever the machine has, and a scope such as `environment only "USER"` still hides the others. It is written with `with files`, in either order, before `leaves files`. |
-| The other effects | An example still cannot call a function that uses `network`, `process`, `console` or `random`. |
+| `prints` | A `Text` after the example, with `leaves files` in either order: what it must print, with the line end after its last line left out, as `example greet("ada") prints "Hello, ada"`. What an example prints is kept and compared, and not written out, also when it has no `prints`; what it says on the error output is not written out either, and it has nothing typed to it, so `console.read_line` gives `nothing`. An example that prints something else is said with what it printed, such as ``(printed "Hello, ada", and `prints` says "Hello, bob")``. |
+| Random numbers | An example can call a function that uses `random`. Its numbers, and the bytes of `random.secure_bytes`, are the same each time it is tried, from a start of their own, so that whether it holds does not change from one try to the next. They are not secure in an example. |
+| The other effects | An example still cannot call a function that uses `network` or `process`. |
 | Several steps | An example is one expression, and each runs in a folder of its own. Steps that build on each other go in a function of their own, whose example tries them all: see below. |
 
 **Several steps.** A private function can do the steps one after the other, and its own example tries them
@@ -3170,6 +3173,9 @@ Language Server Protocol, which most editors do, so one program serves them all.
 | Find every use | Every place where the name under the cursor is used, in the file and in the modules it imports, and where it is declared if the editor asks for that. |
 | Rename | Every use of the name under the cursor, and its declaration, changed to the new name, in every file it is in. The new name must be made of letters, digits and `_`, and not begin with a digit. It is not checked against the keywords or the names already in use: `primer check` says so afterwards. |
 | Format | The file in the layout of [`primer format`](#the-layout). |
+| Outline | The functions, records, variants and interfaces of the file, each from its first line to its `end`, as the editor's outline shows them. |
+| Folding | Every block, from its first line to its last before its `end`, and every run of two or more comment lines. |
+| Find a declaration by name | The functions, records, variants and interfaces of the open programs, and of the modules they import, whose name has what is typed, whatever the case of its letters: at most 200. |
 
 The editor has to be told once that files ending in `.primer` are Primer, and to start
 `primer language-server` for them. In Neovim that is these lines in `init.lua`:
@@ -3360,6 +3366,9 @@ already built.
 |---|---|
 | `primer check` | Reads the program and the modules it imports, checks them, and shows each problem with its file, its line and a mark under the place. |
 | `primer check --effects` | The report of what the program can touch (`compiler/permissions.primer`). |
+| Briefly, for an agent | With `PRIMER_BRIEF=1`, or where `CLAUDECODE` or `OPENCODE` is set and `PRIMER_BRIEF` is not `0`, each problem is one line: its file, line and column, and what it is, without the line of the program and the mark under it. An agent reads every line it is given, and can read the file itself. The tests run with `PRIMER_BRIEF=0`. |
+| `primer test -k NAME FILE` | Tries only the examples of the functions whose name has `NAME`, with those that held before left out as always, unless `--all` is written too. If no function whose name has `NAME` has an example, it says so and ends with 1. |
+| `primer guide` | Prints [the one-page guide to Primer for a language model](ai-guide.md), from the Primer it is, in a checkout or a release. |
 | `primer build` | Makes the program with the native backend for this machine, as `--target` below does for the machine it names. |
 | `primer build --debug` | Also writes what a debugger reads, as DWARF has it: where the code of each statement is, each function with its name and where its code is, and how to find the caller from any place in a function. On macOS it is `OUTPUT.dSYM` beside the program, which `lldb` finds by itself; on Linux it is in the program's file, for `gdb`. A breakpoint can then be put on a line, the program stepped a line at a time, and a backtrace shown. A function put in its caller is of the caller's line. The values of variables are not described yet. |
 | `primer run --check-memory`, and `test` and `build` | Makes the program with the memory checker: every block of memory, the program's and the runtime's, is pages of its own that end where the block ends, with a page after it that cannot be touched, and a block that is given back cannot be touched either, for the next 4,096 blocks given back. A use after that, or past a block's end, stops the program and says so (status 2), and a program that ends well with blocks never given back says how many (status 3). It is several times slower, and needs no other tool. `PRIMER_CHECK_MEMORY=1` does the same for every program that is made. With `PRIMER_LEAKS=show`, a program that ends with blocks never given back also shows the last 20 of them, with their size and their first bytes. |
