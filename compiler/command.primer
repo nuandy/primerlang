@@ -555,7 +555,7 @@ function x64_code(setting: Setting, ops: List<x64.Op>, check: Boolean, change sa
             return nothing
         end
         const object = "{setting.work}/program.o"
-        const made = process.run(setting.compiler, arguments: ["--target=x86_64-none-elf", "-c", assembly.copy(), "-o", object.copy()]) else
+        const made = process.run(assembler_of(setting.compiler), arguments: ["--target=x86_64-none-elf", "-c", assembly.copy(), "-o", object.copy()]) else
             said = said + "{error.message}.\n"
             return nothing
         end
@@ -718,7 +718,7 @@ function written_with(setting: Setting, unit: ir.Unit, system: Text, foreign: Fo
     end
     const code = encoded(setting, ops: ops, check: check, said: change said) else return false
     var image = elf.linux_image(code)
-    if not sources.is_empty() and system == "linux"    // `--debug`: what a debugger reads, in the file
+    if not sources.is_empty() and system == "linux"  // `--debug`: what a debugger reads, in the file
         image = with_debug_sections(image, unit: unit, places: arm64.label_places(ops), code: code, sources: sources, output: output, processor: "arm64")
     end
     if system == "macos"
@@ -967,6 +967,19 @@ function made_natively(setting: Setting, move loaded: Loaded, path: Text, system
     if foreign.sources.is_empty() and not setting.debug and not check    // made whole: a program linked with C code, one for a debugger, one whose encoding is checked
         runtime = runtime_of(setting, sources: loaded.sources, programs: loaded.programs, context: context, system: system, processor: processor)
     end
+    if output.is_empty()  // `primer check`: lowered as it would be made, but neither optimized nor written
+        const checked = lower.checked(loaded.programs, context: context, platform: "primer.{system}", cached: runtime.cached) else
+            said = said + refused_as(loaded.sources, problem: error, path: path, built: built)
+            return false
+        end
+        if not checked.foreign.is_empty() and not runtime.compiled.is_empty()  // it calls C: made whole, as it is linked
+            const whole = lower.checked(loaded.programs, context: context, platform: "primer.{system}", cached: lower.no_cache()) else
+                said = said + refused_as(loaded.sources, problem: error, path: path, built: built)
+                return false
+            end
+        end
+        return true
+    end
     var unit = lower.with_runtime(loaded.programs, context: context, platform: "primer.{system}", traced: traced, examples: examples, cached: runtime.cached) else
         said = said + refused_as(loaded.sources, problem: error, path: path, built: built)
         return false
@@ -977,9 +990,6 @@ function made_natively(setting: Setting, move loaded: Loaded, path: Text, system
             said = said + refused_as(loaded.sources, problem: error, path: path, built: built)
             return false
         end
-    end
-    if output.is_empty()  // `primer check`: lowered as it would be made, and not written
-        return true
     end
     var sources: Map<Text, Text> = [:]  // `--debug`: each module's file, as a debugger shows it
     if setting.debug
@@ -1287,6 +1297,19 @@ function unescaped(text: Text) returns Text
     return made
 end
 
+// What assembles a listing for `--check-encoding`: clang, which assembles for any processor with `--target`.
+// The C compiler is used when it is a clang itself (`CC=clang-18`), but not `cc`, which on Linux is often GCC,
+// which takes no `--target` and assembles only for its own processor.
+function assembler_of(compiler: Text) returns Text
+    example assembler_of("/usr/bin/clang-18") == "/usr/bin/clang-18"
+    example assembler_of("cc") == "clang"
+
+    if paths.name(compiler).starts_with("clang")
+        return compiler.copy()
+    end
+    return "clang"
+end
+
 // The bytes of the code, and with `check` the same bytes from an assembler given its listing: the encoder is
 // trusted only as far as they agree.
 function encoded(setting: Setting, ops: List<arm64.Op>, check: Boolean, change said: Text) returns Bytes?
@@ -1305,7 +1328,7 @@ function encoded(setting: Setting, ops: List<arm64.Op>, check: Boolean, change s
         const object = "{setting.work}/program.o"
         // with the instructions for SHA-256 that every processor of Apple's has (arm64.sha256_blocks): the
         // bytes are compared all the same
-        const made = process.run(setting.compiler, arguments: ["--target=aarch64-none-elf", "-march=armv8-a+sha2", "-c", assembly.copy(), "-o", object.copy()]) else
+        const made = process.run(assembler_of(setting.compiler), arguments: ["--target=aarch64-none-elf", "-march=armv8-a+sha2", "-c", assembly.copy(), "-o", object.copy()]) else
             said = said + "{error.message}.\n"
             return nothing
         end
@@ -1364,7 +1387,7 @@ function kernel_build(setting: Setting, move loaded: Loaded, output: Text, base:
             return false
         end
         const object = "{setting.work}/kernel.o"
-        const made = process.run(setting.compiler, arguments: ["--target=aarch64-none-elf", "-c", assembly.copy(), "-o", object.copy()]) else
+        const made = process.run(assembler_of(setting.compiler), arguments: ["--target=aarch64-none-elf", "-c", assembly.copy(), "-o", object.copy()]) else
             said = said + "{error.message}.\n"
             return false
         end
@@ -2783,7 +2806,7 @@ function perform(setting: Setting, arguments: List<Text>, change said: Text) ret
     if command == "check" and is_kernel(loaded) and has_main(loaded)  // checked as a kernel is built: by the native backend
         var where = path.copy()  // read and checked once, with `primer.kernel` (`kernel_if_hardware` above)
         const context = lower.Context(world: move loaded.checked.world, facts: move loaded.checked.facts, answered: false, later: move loaded.checked.later, checked: setting.checked, debug: setting.debug, processor: "")
-        const unit = lower.kernel(loaded.programs, context: context, platform: "", traced: false, examples: false) else
+        const unit = lower.checked(loaded.programs, context: context, platform: "", cached: lower.no_cache()) else
             for source in loaded.sources
                 if source.program.name == error.module
                     where = source.path.copy()

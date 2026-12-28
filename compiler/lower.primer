@@ -190,13 +190,20 @@ end
 
 // A kernel's functions, from the modules of the program: the first is the one with `main`.
 public function kernel(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean) returns ir.Unit fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: no_cache(), runtime_only: false, user_mode: false)).unit
+    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: no_cache(), runtime_only: false, user_mode: false, optimized: true)).unit
 end
 
 // The functions of a program for the user mode of a processor with no system that Primer knows
 // (`--target user-arm64`): a kernel's, but for what only a kernel may do (`user_halt`, `user_hash_secret`).
 public function user_program(programs: List<tree.Program>, context: Context) returns ir.Unit fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: "", traced: false, examples: false, cached: no_cache(), runtime_only: false, user_mode: true)).unit
+    return (try lowered_unit(programs, context: context, platform: "", traced: false, examples: false, cached: no_cache(), runtime_only: false, user_mode: true, optimized: true)).unit
+end
+
+// As `kernel`, or as `with_runtime` with a cache, for `primer check`: lowered to find what the native
+// backend refuses, and not optimized, since nothing is made of it. The optimizer cannot fail, so it
+// refuses nothing that this does not.
+public function checked(programs: List<tree.Program>, context: Context, platform: Text, cached: Cached) returns ir.Unit fails Unsupported
+    return (try lowered_unit(programs, context: context, platform: platform, traced: false, examples: false, cached: cached, runtime_only: false, user_mode: false, optimized: false)).unit
 end
 
 // The functions of `primer.kernel` and of the platform, made before and kept (compiler/command.primer,
@@ -219,16 +226,16 @@ end
 // The program made with a cache of its system's runtime: its own functions alone, which call those of the
 // cache.
 public function with_runtime(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached) returns ir.Unit fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: cached, runtime_only: false, user_mode: false)).unit
+    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: cached, runtime_only: false, user_mode: false, optimized: true)).unit
 end
 
 // The runtime of a system, for a cache: every function of `primer.kernel` and of the platform, and none
 // of the program's, with the small ones as they are put in their callers.
 public function runtime(programs: List<tree.Program>, context: Context, platform: Text) returns ir.Inlined fails Unsupported
-    return try lowered_unit(programs, context: context, platform: platform, traced: false, examples: false, cached: no_cache(), runtime_only: true, user_mode: false)
+    return try lowered_unit(programs, context: context, platform: platform, traced: false, examples: false, cached: no_cache(), runtime_only: true, user_mode: false, optimized: true)
 end
 
-function lowered_unit(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached, runtime_only: Boolean, user_mode: Boolean) returns ir.Inlined fails Unsupported
+function lowered_unit(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached, runtime_only: Boolean, user_mode: Boolean, optimized: Boolean) returns ir.Inlined fails Unsupported
     var state = Lowering(context: context.copy(), module: 0, module_name: "", steps: [], values: 0, labels: 0, rooms: 0, scopes: [], temps: [], flying: [], unwinding: false, exits: [], exit_keys: [:], open_blocks: [], loops: [], marks: [], texts: [], tables: [], needed: [], needed_by_name: [:], needed_modules: [], needed_lines: [], shower_modules: [], shower_lines: [], origin_module: "", origin_line: 0, groups: [], line: 0, memory_line: 0, print_line: 0, tasks_line: 0, failing: false, out_slot: -1, fail_slot: -1, errors: [], expected: types.Type.unknown, equalities: [], current_returns: types.Type.no_value, current_fails: [], subst: [:], copies: [], pending: [], hashes: [], showers: [], json_puts: [], json_takes: [], traced: traced, trace_puts: [], trace_takes: [], foreign: [], libraries: [], problem_module: "", lifted: [], current_name: "", layouts: [], platform: platform.copy(), task_envs: [], collecting: false, unboxed: [], adapters: 0, within_line: 0, task_wrappers: 0, failing_tasks_line: 0, limit_line: 0, problem: "", problem_line: 0, hoisted_lists: [:], fast_lists: [:], type_tags: [:])
     var functions: List<ir.Function> = []
     var main = ""
@@ -588,7 +595,11 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
     for one in cached.tables
         tables.add(one.copy())
     end
-    return ir.inlined_with(ir.Unit(functions: move renamed, texts: move texts, tables: move tables, endless: [], stopping: unwound.stopping.copy(), main: move main, main_gives: main_gives, hooks: move hooks, named: move named, foreign: move called_c), extra_small: small, extra_endless: cached.endless)
+    var made_unit = ir.Unit(functions: move renamed, texts: move texts, tables: move tables, endless: [], stopping: unwound.stopping.copy(), main: move main, main_gives: main_gives, hooks: move hooks, named: move named, foreign: move called_c)
+    if not optimized  // `checked`: nothing is made of it, and what `ir.inlined_with` does cannot fail
+        return ir.Inlined(unit: move made_unit, small: [])
+    end
+    return ir.inlined_with(made_unit, extra_small: small, extra_endless: cached.endless)
 end
 
 record Unwound
