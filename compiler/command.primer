@@ -58,6 +58,7 @@ record Setting
     host: Text               // `linux-arm64` where the native backend makes programs for this machine, or empty
     checked: Boolean         // `--check-memory`: programs are made with the checked allocator (the platform's `checked_allocate`)
     debug: Boolean           // `primer build --debug`: where each statement is, for a debugger (compiler/dwarf.primer)
+    every: Boolean           // `primer test --all`: every example is tried, also those that held before
 end
 
 // A program that has been read and checked, and has no problems.
@@ -530,14 +531,16 @@ end
 // linker or libc.
 function native_build(setting: Setting, move loaded: Loaded, system: Text, output: Text, check: Boolean, change said: Text) returns Boolean
     uses console, environment, files, process, random
-    return made_natively(setting, loaded: move loaded, path: "", system: system, processor: "arm64", output: output, check: check, traced: false, replaying: false, examples: false, built: true, said: change said)
+    var all_held = false
+    return made_natively(setting, loaded: move loaded, path: "", system: system, processor: "arm64", output: output, check: check, traced: false, replaying: false, examples: false, built: true, all_held: change all_held, said: change said)
 end
 
 // A program for macOS on x86-64 (compiler/x64.primer), which a Mac with Apple's processors runs by way of
 // Rosetta: `primer build program.primer --target macos-x86_64`. It calls no C yet.
 function x64_build(setting: Setting, move loaded: Loaded, system: Text, output: Text, check: Boolean, change said: Text) returns Boolean
     uses console, environment, files, process, random
-    return made_natively(setting, loaded: move loaded, path: "", system: system, processor: "x86_64", output: output, check: check, traced: false, replaying: false, examples: false, built: true, said: change said)
+    var all_held = false
+    return made_natively(setting, loaded: move loaded, path: "", system: system, processor: "x86_64", output: output, check: check, traced: false, replaying: false, examples: false, built: true, all_held: change all_held, said: change said)
 end
 
 // The bytes of the code, compared with what an assembler makes of its listing when asked (`--check-encoding`).
@@ -945,7 +948,11 @@ function native_run(setting: Setting, path: Text, output: Text, traced: Boolean,
     if setting.host.ends_with("-x86_64")
         processor = "x86_64"
     end
-    if made_natively(setting, loaded: move loaded, path: path, system: system, processor: processor, output: output, check: false, traced: traced, replaying: replaying, examples: examples, built: false, said: change said)
+    var all_held = false  // `primer test`: every example held before, with the same key, so there is nothing to try
+    if made_natively(setting, loaded: move loaded, path: path, system: system, processor: processor, output: output, check: false, traced: traced, replaying: replaying, examples: examples, built: false, all_held: change all_held, said: change said)
+        if all_held
+            return "held"
+        end
         return "run"
     end
     return "failed"
@@ -958,7 +965,7 @@ end
 // which are made whole.
 // `built`: `primer build`, which says what the native backend refuses as its module and line. False after
 // adding to `said` why it cannot be made.
-function made_natively(setting: Setting, move loaded: Loaded, path: Text, system: Text, processor: Text, output: Text, check: Boolean, traced: Boolean, replaying: Boolean, examples: Boolean, built: Boolean, change said: Text) returns Boolean
+function made_natively(setting: Setting, move loaded: Loaded, path: Text, system: Text, processor: Text, output: Text, check: Boolean, traced: Boolean, replaying: Boolean, examples: Boolean, built: Boolean, change all_held: Boolean, change said: Text) returns Boolean
     uses console, environment, files, process, random
 
     const foreign = foreign_of(loaded, examples: replaying or examples)  // a replay is built without C code, as a test is
@@ -980,9 +987,12 @@ function made_natively(setting: Setting, move loaded: Loaded, path: Text, system
         end
         return true
     end
-    var unit = lower.with_runtime(loaded.programs, context: context, platform: "primer.{system}", traced: traced, examples: examples, cached: runtime.cached) else
+    var unit = program_lowered(setting, programs: loaded.programs, context: context, path: path, system: system, processor: processor, traced: traced, examples: examples, cached: runtime.cached, all_held: change all_held) else
         said = said + refused_as(loaded.sources, problem: error, path: path, built: built)
         return false
+    end
+    if all_held  // nothing to make
+        return true
     end
     if not unit.foreign.is_empty() and not runtime.compiled.is_empty()  // it calls C: made whole, as it is linked
         runtime = no_runtime()
@@ -1001,6 +1011,56 @@ function made_natively(setting: Setting, move loaded: Loaded, path: Text, system
         return x64_written(setting, unit: unit, system: system, foreign: foreign, output: output, check: check, runtime: runtime, sources: sources, said: change said)
     end
     return written_with(setting, unit: unit, system: system, foreign: foreign, output: output, check: check, runtime: runtime, sources: sources, said: change said)
+end
+
+// The program lowered with the cache of its system's runtime. For `primer test`, an example that held when
+// it was last tried, with the same key (`lower.example_keys`), is not tried again, unless with `--all`. The
+// keys of them all are left in the work folder for the `primer` script, which keeps them once every example
+// that is tried holds.
+function program_lowered(setting: Setting, programs: List<tree.Program>, context: lower.Context, path: Text, system: Text, processor: Text, traced: Boolean, examples: Boolean, cached: lower.Cached, change all_held: Boolean) returns ir.Unit fails lower.Unsupported
+    uses console, environment, files
+
+    if not examples
+        return try lower.with_runtime(programs, context: context, platform: "primer.{system}", traced: traced, examples: false, cached: cached)
+    end
+    const kept = examples_kept(path)
+    var held: List<Text> = []
+    if not kept.is_empty() and not setting.every
+        for line in (files.read(kept) else "").lines()
+            held.add(line.copy())
+        end
+    end
+    const id = files.read("{setting.home}/primerc.id") else ""
+    var tried = try lower.tried_examples(programs, context: context, platform: "primer.{system}", cached: cached, held: held, salt: "{id.trim()} {system} {processor} {setting.checked}")
+    if tried.skipped > 0 and tried.skipped == tried.keys.length()
+        all_held = true
+        console.print("All {tried.skipped} example(s) held when they were last tried, and nothing they reach has changed since: `primer test --all` tries them again.")
+        return move tried.unit
+    else if tried.skipped > 0
+        console.print("{tried.skipped} example(s) held when they were last tried, and nothing they reach has changed since, so they are not tried again: `primer test --all` tries them all.")
+    end
+    if not kept.is_empty()
+        files.write("{setting.work}/examples.keys", contents: tried.keys.join("\n") + "\n") else return move tried.unit
+        files.write("{setting.work}/examples.at", contents: kept + "\n") else return move tried.unit
+    end
+    return move tried.unit
+end
+
+// The file where `primer test` keeps the keys of the examples of the program at `path` that held: in
+// `~/.cache/primer/examples`, named by the hash of the program's whole path. Empty with
+// PRIMER_EXAMPLE_CACHE=0, which keeps none, or where there is no home.
+function examples_kept(path: Text) returns Text
+    uses environment, files
+
+    if (environment.variable("PRIMER_EXAMPLE_CACHE") else "") == "0"
+        return ""
+    end
+    const home = environment.variable("HOME") else ""
+    if home.is_empty()
+        return ""
+    end
+    const whole = files.absolute(path) else path.copy()
+    return "{home}/.cache/primer/examples/{encoding.to_hex(crypto.sha256(whole.to_bytes()))}"
 end
 
 // What the native backend refuses, as `primer build` says it (its module and line), or as `primer run` does.
@@ -2786,6 +2846,8 @@ function perform(setting: Setting, arguments: List<Text>, change said: Text) ret
         const native = native_run(setting, path: path, output: program, traced: false, replaying: false, examples: true, said: change said)
         if native == "run"
             return "test"
+        else if native == "held"
+            return "0"
         end
         return "1"
     end
@@ -2988,6 +3050,7 @@ public function start(arguments: List<Text>) returns Integer
     // (`sh tests/run.sh --check-memory`)
     var checked = (environment.variable("PRIMER_CHECK_MEMORY") else "") == "1"
     var debug = false  // `primer build --debug FILE`
+    var every = false  // `primer test --all FILE`
     var flagged = true
     while flagged and given.length() > 1
         flagged = false
@@ -2999,9 +3062,13 @@ public function start(arguments: List<Text>) returns Integer
             debug = true
             given.remove_at(1)
             flagged = true
+        else if given[0] == "test" and given[1] == "--all"
+            every = true
+            given.remove_at(1)
+            flagged = true
         end
     end
-    const setting = Setting(home: arguments[0].copy(), work: arguments[1].copy(), compiler: arguments[2].copy(), shelf: environment.variable("PRIMER_SHELF") else "", signing_key: signing_key_file(), own_key_folder: (environment.variable("PRIMER_SIGNING_KEY") else "").is_empty(), host: environment.variable("PRIMER_HOST") else "", checked: checked, debug: debug)
+    const setting = Setting(home: arguments[0].copy(), work: arguments[1].copy(), compiler: arguments[2].copy(), shelf: environment.variable("PRIMER_SHELF") else "", signing_key: signing_key_file(), own_key_folder: (environment.variable("PRIMER_SIGNING_KEY") else "").is_empty(), host: environment.variable("PRIMER_HOST") else "", checked: checked, debug: debug, every: every)
     var said = ""
     const next = perform(setting, arguments: given, said: change said)
     said = plainly(said)

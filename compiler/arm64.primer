@@ -3328,6 +3328,8 @@ function step_ops(change ops: List<Op>, one: ir.Step, routine: ir.Function, numb
         return
     end
     match one
+        case line_number(into, value)  // which lowering makes a `whole` (lower.as_wholes)
+            step_ops(change ops, one: ir.Step.whole(into: into, number: value), routine: routine, number: number, position: position, stops: change stops, homes: homes, constants: change constants, macos: macos)
         case source(module_name, line)  // no code: where it is, for a debugger
             ops.add(Op.label(name: ir.source_label(number, position: position, module_name: module_name, line: line)))
         case no_integer(into)
