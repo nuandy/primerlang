@@ -10500,6 +10500,60 @@ end
 --- primer test two/main.primer
 --- prints
 All 2 example(s) held when they were last tried, and nothing they reach has changed since: `primer test --all` tries them again.
+=== test: an example says what it prints, and prints nothing out
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+
+function greet(name: Text)
+    uses console
+    example greet("ada") prints "Hello, ada"
+    example greet("ada") prints "Hello, bob"
+    console.print("Hello, {name}")
+end
+
+function count_to(n: Integer)
+    uses console
+    example count_to(3) prints "1\n2\n3"
+    for k in range(1, to: n)
+        console.print("{k}")
+    end
+end
+
+function partial()
+    uses console
+    example partial() prints "a-b"
+    console.write("a-")
+    console.write("b")
+    console.print_error("this goes nowhere")
+end
+
+function noisy() returns Boolean
+    uses console
+    example noisy()
+    console.print("printed by an example without prints")
+    return true
+end
+
+function typed() returns Text
+    uses console
+    example typed() == "nothing typed"
+    return console.read_line() else "nothing typed"
+end
+
+function saved(text: Text) fails FileError
+    uses console, files
+    example try saved("hi") prints "saving hi" leaves files ["out.txt": "hi"]
+    console.print("saving {text}")
+    try files.write("out.txt", contents: text)
+end
+--- test
+--- prints
+main, line 9: example in `greet` is not true (printed "Hello, ada", and `prints` says "Hello, bob")
+6 example(s) passed, 1 failed.
+--- status 1
 === test: with PRIMER_EXAMPLE_CACHE=0, every example is tried and none is kept
 --- file main.primer
 module main
