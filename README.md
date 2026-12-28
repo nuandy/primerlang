@@ -128,7 +128,8 @@ each takes: see [the benchmarks](benchmarks/README.md).
   JSON, CSV, TOML, dates and times, regular expressions, cryptography, a crash-safe key-value store, and
   [Undercoat](docs/reference.md#tensors-and-neural-networks): tensors, gradients and neural networks.
 - **Tools:** a formatter, a docs generator, a language server for editors, packages, calling C,
-  built-in `example` tests with a virtual clock, a memory checker (`--check-memory`), and the lines and
+  built-in `example` tests with a virtual clock and a folder and environment of their own, which only
+  run again when their code changes, a memory checker (`--check-memory`), and the lines and
   calls of a program for gdb and lldb (`primer build --debug`).
 
 ## Status
