@@ -10398,7 +10398,7 @@ end
 --- check
 --- problems
 main.primer:4:13 An example with `leaves files` is a call that gives nothing back, or true or false, but this is Integer.
-=== test: `with files` is written before `leaves files`
+=== test: `with files` and `with environment` are written before `leaves files`
 --- file main.primer
 module main
 
@@ -10408,7 +10408,58 @@ function twice(n: Integer) returns Integer
 end
 --- check
 --- problems
-main.primer:4:55 `with files` is written before `leaves files`: what an example is given, then what it leaves.
+main.primer:4:55 `with files` and `with environment` are written before `leaves files`: what an example is given, then what it leaves.
+=== test: an example sees only the environment it is given
+--- file main.primer
+module main
+
+import primer.environment
+import primer.files
+
+function greeting() returns Text
+    uses environment only "USER"
+    example greeting() == "Hello, ada" with environment ["USER": "ada"]
+    example greeting() == "Hello, you"
+    example greeting() == "Hello, you" with environment ["HOME": "/home/ada"]
+    return "Hello, {environment.variable("USER") else "you"}"
+end
+
+function home_seen() returns Boolean
+    uses environment only "USER"
+    example not home_seen() with environment ["USER": "ada", "HOME": "/home/ada"]
+    return environment.variable("HOME") != nothing
+end
+
+function names() returns Text
+    uses environment
+    example names() == "A B" with environment ["B": "2", "A": "1"]
+    example names() == ""
+    return environment.all().keys().sort().join(" ")
+end
+
+function saved() returns Text
+    uses environment, files
+    example saved() == "ada" with environment ["USER": "ada"] with files ["x.txt": "old"] leaves files ["x.txt": "ada"]
+    files.write("x.txt", contents: environment.variable("USER") else "") else return ""
+    return files.read("x.txt") else ""
+end
+--- test
+--- set
+USER=real
+HOME=/real
+--- prints
+7 example(s) passed, 0 failed.
+=== test: the environment of an example is a Map<Text, Text>
+--- file main.primer
+module main
+
+function twice(n: Integer) returns Integer
+    example twice(2) == 4 with environment ["A": 1]
+    return n * 2
+end
+--- check
+--- problems
+main.primer:4:50 This map holds Text, but this value is Integer.
 === test: with PRIMER_EXAMPLE_CACHE=0, every example is tried and none is kept
 --- file main.primer
 module main
