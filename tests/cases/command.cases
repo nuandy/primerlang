@@ -10122,6 +10122,182 @@ helper, line 5: example in `twice` is not true
 --- primer test $PRIMER/compiler/scoped.primer
 --- prints
 3 example(s) passed, 0 failed.
+=== test: an example that held is tried again only when what it reaches changes
+--- file main.primer
+module main
+
+function square(n: Integer) returns Integer
+    example square(3) == 9
+    return n * n
+end
+
+function squares_up_to(n: Integer) returns Integer
+    example squares_up_to(3) == 14
+    var total = 0
+    for k in range(1, to: n)
+        total = total + square(k)
+    end
+    return total
+end
+
+function area(width: Integer, height: Integer) returns Integer
+    example area(2, height: 5) == 10
+    return width * height
+end
+--- test
+--- prints
+3 example(s) passed, 0 failed.
+--- test
+--- prints
+All 3 example(s) held when they were last tried, and nothing they reach has changed since: `primer test --all` tries them again.
+--- file main.primer
+// with a line before every function, and `area` written another way
+module main
+
+function square(n: Integer) returns Integer
+    example square(3) == 9
+    return n * n
+end
+
+function squares_up_to(n: Integer) returns Integer
+    example squares_up_to(3) == 14
+    var total = 0
+    for k in range(1, to: n)
+        total = total + square(k)
+    end
+    return total
+end
+
+function area(width: Integer, height: Integer) returns Integer
+    example area(2, height: 5) == 10
+    return height * width
+end
+--- test
+--- prints
+2 example(s) held when they were last tried, and nothing they reach has changed since, so they are not tried again: `primer test --all` tries them all.
+1 example(s) passed, 0 failed.
+--- file main.primer
+// with a line before every function, and `area` written another way
+module main
+
+function square(n: Integer) returns Integer
+    example square(3) == 9
+    return n * n * 1
+end
+
+function squares_up_to(n: Integer) returns Integer
+    example squares_up_to(3) == 14
+    var total = 0
+    for k in range(1, to: n)
+        total = total + square(k)
+    end
+    return total
+end
+
+function area(width: Integer, height: Integer) returns Integer
+    example area(2, height: 5) == 10
+    return height * width
+end
+--- test
+--- prints
+1 example(s) held when they were last tried, and nothing they reach has changed since, so they are not tried again: `primer test --all` tries them all.
+2 example(s) passed, 0 failed.
+--- primer test --all main.primer
+--- prints
+3 example(s) passed, 0 failed.
+=== test: an example that does not hold is tried each time
+--- file main.primer
+module main
+
+function double(n: Integer) returns Integer
+    example double(2) == 4
+    example double(3) == 7
+    return n * 2
+end
+--- test
+--- prints
+main, line 5: example in `double` is not true
+1 example(s) passed, 1 failed.
+--- status 1
+--- test
+--- prints
+main, line 5: example in `double` is not true
+1 example(s) passed, 1 failed.
+--- status 1
+=== test: in a program with a `stopped` clause, which sees the line of a stop, a line added above a check tries the examples again
+--- file main.primer
+module main
+
+function at(items: List<Integer>, index: Integer) returns Integer
+    example at([1, 2], index: 1) == 2
+    return items[index]
+end
+
+function where_it_stops() returns Integer
+    var line = 0
+    together
+        start at([1, 2], index: 5)
+    end stopped
+        line = error.line
+    end
+    return line
+end
+
+function stops_on_line_5() returns Boolean
+    example stops_on_line_5()
+    return where_it_stops() == 5
+end
+--- test
+--- prints
+2 example(s) passed, 0 failed.
+--- file main.primer
+module main
+
+// `items[index]` is on line 7 now, which `Stopped` says
+
+function at(items: List<Integer>, index: Integer) returns Integer
+    example at([1, 2], index: 1) == 2
+    return items[index]
+end
+
+function where_it_stops() returns Integer
+    var line = 0
+    together
+        start at([1, 2], index: 5)
+    end stopped
+        line = error.line
+    end
+    return line
+end
+
+function stops_on_line_5() returns Boolean
+    example stops_on_line_5()
+    return where_it_stops() == 5
+end
+--- test
+--- prints
+main, line 21: example in `stops_on_line_5` is not true
+1 example(s) passed, 1 failed.
+--- status 1
+=== test: with PRIMER_EXAMPLE_CACHE=0, every example is tried and none is kept
+--- file main.primer
+module main
+
+function double(n: Integer) returns Integer
+    example double(2) == 4
+    return n * 2
+end
+--- test
+--- set
+PRIMER_EXAMPLE_CACHE=0
+--- prints
+1 example(s) passed, 0 failed.
+--- test
+--- prints
+1 example(s) passed, 0 failed.
+--- test
+--- prints
+All 1 example(s) held when they were last tried, and nothing they reach has changed since: `primer test --all` tries them again.
 === usage: a file that is not there
 --- primer check nothing.primer
 --- problems
