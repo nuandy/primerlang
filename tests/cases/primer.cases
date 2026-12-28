@@ -373,19 +373,20 @@ end
 --- check
 --- problems
 main.primer:4:10 Function `f` must end with `return` or `fail` on every path.
-=== checker: examples must be pure
+=== checker: an example cannot start a program
 --- file main.primer
 module test
 import primer.console
-import primer.files
+import primer.process
 function f() returns Boolean
- uses files
- example files.exists("x")
- return files.exists("x")
+ uses process
+ example (try process.run("true", arguments: [])).exit_code == 0
+ const ran = process.run("true", arguments: []) else return false
+ return ran.exit_code == 0
 end
 --- check
 --- problems
-main.primer:6:16 An example cannot call `files.exists`, because it uses `files`.
+main.primer:6:23 An example cannot call `process.run`, because it uses `process`.
 === checker: fail needs fails
 --- file main.primer
 module test
