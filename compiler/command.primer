@@ -967,6 +967,19 @@ function made_natively(setting: Setting, move loaded: Loaded, path: Text, system
     if foreign.sources.is_empty() and not setting.debug and not check    // made whole: a program linked with C code, one for a debugger, one whose encoding is checked
         runtime = runtime_of(setting, sources: loaded.sources, programs: loaded.programs, context: context, system: system, processor: processor)
     end
+    if output.is_empty()  // `primer check`: lowered as it would be made, but neither optimized nor written
+        const checked = lower.checked(loaded.programs, context: context, platform: "primer.{system}", cached: runtime.cached) else
+            said = said + refused_as(loaded.sources, problem: error, path: path, built: built)
+            return false
+        end
+        if not checked.foreign.is_empty() and not runtime.compiled.is_empty()  // it calls C: made whole, as it is linked
+            const whole = lower.checked(loaded.programs, context: context, platform: "primer.{system}", cached: lower.no_cache()) else
+                said = said + refused_as(loaded.sources, problem: error, path: path, built: built)
+                return false
+            end
+        end
+        return true
+    end
     var unit = lower.with_runtime(loaded.programs, context: context, platform: "primer.{system}", traced: traced, examples: examples, cached: runtime.cached) else
         said = said + refused_as(loaded.sources, problem: error, path: path, built: built)
         return false
@@ -977,9 +990,6 @@ function made_natively(setting: Setting, move loaded: Loaded, path: Text, system
             said = said + refused_as(loaded.sources, problem: error, path: path, built: built)
             return false
         end
-    end
-    if output.is_empty()  // `primer check`: lowered as it would be made, and not written
-        return true
     end
     var sources: Map<Text, Text> = [:]  // `--debug`: each module's file, as a debugger shows it
     if setting.debug
@@ -2783,7 +2793,7 @@ function perform(setting: Setting, arguments: List<Text>, change said: Text) ret
     if command == "check" and is_kernel(loaded) and has_main(loaded)  // checked as a kernel is built: by the native backend
         var where = path.copy()  // read and checked once, with `primer.kernel` (`kernel_if_hardware` above)
         const context = lower.Context(world: move loaded.checked.world, facts: move loaded.checked.facts, answered: false, later: move loaded.checked.later, checked: setting.checked, debug: setting.debug, processor: "")
-        const unit = lower.kernel(loaded.programs, context: context, platform: "", traced: false, examples: false) else
+        const unit = lower.checked(loaded.programs, context: context, platform: "", cached: lower.no_cache()) else
             for source in loaded.sources
                 if source.program.name == error.module
                     where = source.path.copy()
