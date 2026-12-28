@@ -2101,7 +2101,9 @@ public function run_examples(places: List<Text>, holds: function(Integer) return
         const folder = temporary(true, noted: false) else ""
         if not here.is_empty() and not folder.is_empty() and change_folder(folder)
             scope_carry(inside, function_name: example_name)
+            set_state_word(2032, value: memory.as_integer(kernel.list_new(4)))  // no variable, until `with environment` names some
             outcome = example_tried(holds, number: number)
+            environment_dropped()
             scope_uncarry()
             const back = change_folder(here)
             const gone = remove_tree(path_bytes(folder))
@@ -2187,6 +2189,43 @@ function example_said(message: Text)
         const before = memory.owned_text(memory.as_address(kept))
     end
     set_state_word(2024, value: memory.as_integer(kernel.text_copy(memory.address_of(message))))
+end
+
+// The variables an example sees (`with environment`): while it runs, a list at 2032 of their names and values,
+// one after the other, and no other variable is set. 0 outside an example, where the program's own are read.
+public function examples_environment(variables: Map<Text, Text>)
+    uses hardware
+    const list = memory.as_address(state_word(2032))
+    for name, value in variables
+        kernel.list_add(list, value: memory.as_integer(kernel.text_copy(memory.address_of(name))))
+        kernel.list_add(list, value: memory.as_integer(kernel.text_copy(memory.address_of(value))))
+    end
+end
+
+// The variable of the example being tried, or nothing if it was not given one.
+function example_variable(name: Text) returns Text?
+    const list = memory.as_address(state_word(2032))
+    var at = 0
+    while at + 1 < memory.read_integer(list, at: 0)
+        const items = memory.read_address(list, at: 16)
+        if memory.text_view(memory.read_address(items, at: at * 8)) == name
+            return memory.text_view(memory.read_address(items, at: at * 8 + 8)).copy()
+        end
+        at = at + 2
+    end
+    return nothing
+end
+
+function environment_dropped()
+    uses hardware
+    const list = memory.as_address(state_word(2032))
+    var at = 0
+    while at < memory.read_integer(list, at: 0)
+        kernel.text_free(memory.read_address(memory.read_address(list, at: 16), at: at * 8))
+        at = at + 1
+    end
+    kernel.list_free(list)
+    set_state_word(2032, value: 0)
 end
 
 function change_folder(path: Text) returns Boolean
@@ -3145,6 +3184,9 @@ public function environment_variable(name: Text, scope: Text) returns Text?
             return nothing
         end
     end
+    if state_word(2032) != 0  // in an example, which sees only what it is given
+        return example_variable(name)
+    end
     return variable(name)
 end
 
@@ -3167,6 +3209,25 @@ public function environment_all(scope: Text) returns Map<Text, Text>
     uses hardware
     checkpoint()
     var out: Map<Text, Text> = [:]
+    if state_word(2032) != 0  // in an example: what it is given, as a scope lets it be seen
+        const list = memory.as_address(state_word(2032))
+        var at = 0
+        while at + 1 < memory.read_integer(list, at: 0)
+            const items = memory.read_address(list, at: 16)
+            const key = memory.text_view(memory.read_address(items, at: at * 8)).copy()
+            var ok = scope.is_empty() or scope_entries(scope).contains(key)
+            for one in carried("environment")
+                if not scope_entries(one.scope).contains(key)
+                    ok = false
+                end
+            end
+            if ok
+                out.set(move key, value: memory.text_view(memory.read_address(items, at: at * 8 + 8)).copy())
+            end
+            at = at + 2
+        end
+        return out
+    end
     var place = environment_start()
     while memory.read_integer(memory.as_address(place), at: 0) != 0
         const at = memory.read_integer(memory.as_address(place), at: 0)
