@@ -140,6 +140,22 @@ end
 public function load_open(change sources: List<Source>, change problems: List<FileProblem>, folder: Text, library_folder: Text, path: Text, expected: Text, standard: Boolean, owner: Text, open: Map<Text, Text>) returns Boolean
     uses files
 
+    var parsed: Map<Text, Parsed> = [:]
+    return load_remembered(change sources, problems: change problems, folder: folder, library_folder: library_folder, path: path, expected: expected, standard: standard, owner: owner, open: open, parsed: change parsed)
+end
+
+// A file as it was read, and what it is as a program, before it is named as a module of a package or of
+// the library: kept by an editor, which reads the same files again after each change to one of them.
+public record Parsed
+    text: Text
+    program: tree.Program
+end
+
+// As `load_open`, with the files parsed before in `parsed`, a path -> what it was: a file whose text is
+// the same is not parsed again, and one that is parsed is kept there.
+public function load_remembered(change sources: List<Source>, change problems: List<FileProblem>, folder: Text, library_folder: Text, path: Text, expected: Text, standard: Boolean, owner: Text, open: Map<Text, Text>, change parsed: Map<Text, Parsed>) returns Boolean
+    uses files
+
     var text = ""
     if const shown = open.get(path)
         text = shown.copy()
@@ -160,7 +176,7 @@ public function load_open(change sources: List<Source>, change problems: List<Fi
             return false
         end
     end
-    var program = parser.parse(text) else
+    var program = parsed_program(text, path: path, parsed: change parsed) else
         problems.add(FileProblem(path: path.copy(), message: error.message, line: error.line, column: error.column))
         return false
     end
@@ -225,13 +241,25 @@ public function load_open(change sources: List<Source>, change problems: List<Fi
             continue
         end
         if open.has(candidate) or files.exists(candidate)
-            const loaded = load_open(change sources, problems: change problems, folder: folder, library_folder: library_folder, path: candidate, expected: declared, standard: in_library, owner: belongs, open: open)
+            const loaded = load_remembered(change sources, problems: change problems, folder: folder, library_folder: library_folder, path: candidate, expected: declared, standard: in_library, owner: belongs, open: open, parsed: change parsed)
             if not loaded
                 continue
             end
         end
     end
     return true
+end
+
+// The program a file is: the one kept in `parsed` for its path, unless the text there is another.
+function parsed_program(text: Text, path: Text, change parsed: Map<Text, Parsed>) returns tree.Program fails parser.ParseError
+    if const kept = parsed.get(path)
+        if kept.text == text
+            return kept.program.copy()
+        end
+    end
+    const program = try parser.parse(text)
+    parsed.set(path.copy(), value: Parsed(text: text.copy(), program: program.copy()))
+    return program
 end
 
 // Where a file of the compiler is, such as the kernel (`kernel.primer`): in `compiler/` beside the library

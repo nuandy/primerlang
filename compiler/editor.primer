@@ -46,10 +46,11 @@ end
 // What the server knows.
 record Desk
     library_folder: Text
-    open: Map<Text, Text>       // the files that are open in the editor: a path -> the text as it is there now
-    addresses: Map<Text, Text>  // a path -> the address the editor calls that file by
+    open: Map<Text, Text>              // the files that are open in the editor: a path -> the text as it is there now
+    addresses: Map<Text, Text>         // a path -> the address the editor calls that file by
     kept: List<Kept>
-    stale: Boolean              // a file has changed since the problems were last told
+    parsed: Map<Text, project.Parsed>  // each file read for the problems, as it was then: one whose text is the same is not parsed again
+    stale: Boolean                     // a file has changed since the problems were last told
     told_to_stop: Boolean
 end
 
@@ -279,13 +280,13 @@ function forget(change desk: Desk, path: Text)
 end
 
 // Reads the program whose main file is at `path` and checks it, with the open files as they are in
-// the editor.
-function examine(path: Text, open: Map<Text, Text>, library_folder: Text) returns Examined
+// the editor. A file whose text is as it was in `parsed` is not parsed again.
+function examine(path: Text, open: Map<Text, Text>, library_folder: Text, change parsed: Map<Text, project.Parsed>) returns Examined
     uses files
 
     var sources: List<project.Source> = []
     var problems: List<project.FileProblem> = []
-    const loaded = project.load_open(change sources, problems: change problems, folder: project.program_folder(path), library_folder: library_folder, path: path, expected: "", standard: false, owner: project.package_of(path), open: open)
+    const loaded = project.load_remembered(change sources, problems: change problems, folder: project.program_folder(path), library_folder: library_folder, path: path, expected: "", standard: false, owner: project.package_of(path), open: open, parsed: change parsed)
     if not loaded or not problems.is_empty()
         return Examined(problems: move problems, warnings: [], seen: [])
     end
@@ -365,9 +366,11 @@ end
 function tell_problems(change desk: Desk)
     uses console, files
 
-    for path in desk.open.keys()
-        const written = desk.open.get(path) else ""
-        var examined = examine(path, open: desk.open, library_folder: desk.library_folder)
+    const open = desk.open.copy()  // lent to `examine`, while what it parses is kept in `desk`
+    const library_folder = desk.library_folder.copy()
+    for path in open.keys()
+        const written = open.get(path) else ""
+        var examined = examine(path, open: open, library_folder: library_folder, parsed: change desk.parsed)
         send(notice("textDocument/publishDiagnostics", params: object_of(["uri": text_of(address_of(desk, path: path)), "diagnostics": problems_shown(path, written: written, examined: examined)])))
         if not examined.seen.is_empty()
             forget(change desk, path: path)
@@ -500,7 +503,8 @@ function completion(desk: Desk, params: json.Value) returns json.Value
         lines[asked.line - 1] = ""
         var without = desk.open.copy()
         without.set(asked.path.copy(), value: lines.join("\n"))
-        const examined = examine(asked.path, open: without, library_folder: desk.library_folder)
+        var parsed: Map<Text, project.Parsed> = [:]  // the line being written, left out: read as it is, and not kept
+        const examined = examine(asked.path, open: without, library_folder: desk.library_folder, parsed: change parsed)
         const position = kept_index(desk, path: asked.path)
         if not examined.seen.is_empty()
             offers = insight.offers_at(examined.seen[0], line: asked.line, before: asked.before)
@@ -612,7 +616,8 @@ function signature_help(desk: Desk, params: json.Value) returns json.Value
         lines[asked.line - 1] = ""
         var without = desk.open.copy()
         without.set(asked.path.copy(), value: lines.join("\n"))
-        const examined = examine(asked.path, open: without, library_folder: desk.library_folder)
+        var parsed: Map<Text, project.Parsed> = [:]  // the line being written, left out: read as it is, and not kept
+        const examined = examine(asked.path, open: without, library_folder: desk.library_folder, parsed: change parsed)
         if not examined.seen.is_empty()
             hint = insight.signature_at(examined.seen[0], line: asked.line, before: asked.before)
         end
@@ -742,7 +747,7 @@ end
 function answer_all(inbox: Channel<Message>, library_folder: Text) returns Text
     uses clock, console, files
 
-    var desk = Desk(library_folder: library_folder.copy(), open: [:], addresses: [:], kept: [], stale: false, told_to_stop: false)
+    var desk = Desk(library_folder: library_folder.copy(), open: [:], addresses: [:], kept: [], parsed: [:], stale: false, told_to_stop: false)
     var done = false
     while not done
         if desk.stale
