@@ -91,7 +91,7 @@ with Primer. New to Primer? Start with the [tutorial](tutorial.md).
 | How deep | Brackets, blocks and types can be 250 deep inside one another, and one expression can have 2500 operators one after another, as can an `if` have `else if` parts. A type can be made of 1000 types. Beyond that the checker says so: give a part a name of its own. |
 | Numbers | `Integer`, `Decimal` and `Float` never mix implicitly. `/` works on Decimals and Floats; Integers use `a.divided_by(b)` and `%`. An `Integer` is 64 bits, from -9223372036854775807 to 9223372036854775807. A whole number can also be written in base 16 or base 2, as in `0xFF` and `0b1010`, and `_` may separate its digits (`1_000_000`). Decimals are exact (`0.1 + 0.2 == 0.3`) and hold 34 digits: see [Decimal](#decimal). A `Float` is fast but not exact: see [Low-level types](#low-level-types). |
 | Stopping | Some mistakes stop the program with a message and the line: reading `items[i]` or `entries[key]` where there is no such item, dividing by zero, an `Integer` result that does not fit in 64 bits, and a function that calls itself without end (``There is no room left to call `walk` ``), in a task as on its own. Where a position may not exist, `items.at(i)` gives `T?` instead, which is dealt with like any absent value: `items.at(i) else fallback`. |
-| Examples | `example expression` lines at the top of a function are checked with the program and run by `primer test`. An example that held is not tried again until the code it reaches changes; `primer test --all` tries every one. |
+| Examples | `example expression` lines at the top of a function are checked with the program and run by `primer test`. An example may use files, in a folder of its own: see [examples that use files](#examples-that-use-files). An example that held is not tried again until the code it reaches changes; `primer test --all` tries every one. |
 
 ### Where a program starts
 
@@ -979,7 +979,7 @@ everything it calls. The checker holds every function to its lines.
 | What it may touch | A `uses` line can say which files, hosts or variables: `uses files under "reports/"`. See [Scoped effects](#scoped-effects). |
 | Function values | A function type says what its functions may use, and a function that runs whatever it is given says `uses what job uses`. See [Anonymous functions](#anonymous-functions). |
 | Tasks | A task uses the effects of the function it runs, and the function that starts it lists them. |
-| Examples | An `example` line cannot call a function that uses an effect, other than `log`: examples only compute. |
+| Examples | An `example` line cannot call a function that uses an effect, other than `log`, `clock`, which is the virtual clock of `primer test`, and `files`, in a folder of the example's own: see [examples that use files](#examples-that-use-files). |
 | The report | `primer check --effects` lists what the whole program can touch. |
 | Writing the lines | [`primer fix`](#fixing-first-lines) adds the effects a function is missing and takes out the ones it never needs. |
 
@@ -1123,6 +1123,42 @@ held to `examples/notes/`.
 
 `examples/scoped_effects.primer` is a small program that reads notes and refuses to be led out of
 their folder.
+
+### Examples that use files
+
+An example can try a function that reads and writes files. It runs in a folder of its own, made empty
+for it, as the folder the program runs in. The files it needs are written after it with `with files`, and
+what it must leave there with `leaves files`: each a map from a path in that folder to what the file holds.
+
+```
+function read_note(name: Text) returns Text fails FileError
+    uses files under "notes/"
+    example try read_note("a.txt") == "hi" with files ["notes/a.txt": "hi"]
+    example (read_note("b.txt") else "none") == "none"
+    example (read_note("../secret.txt") else error.message).contains("outside")
+    return try files.read("notes/{name}")
+end
+
+function save_note(name: Text, text: Text) fails FileError
+    uses files under "notes/"
+    example try save_note("a.txt", text: "hi") leaves files ["notes/a.txt": "hi"]
+    example try save_note("a.txt", text: "new") with files ["notes/a.txt": "old"] leaves files ["notes/a.txt": "new"]
+    if not files.is_folder("notes")
+        try files.make_folder("notes")
+    end
+    try files.write("notes/{name}", contents: text)
+end
+```
+
+| Rule | Detail |
+|---|---|
+| A folder of its own | Each example runs in a new, empty folder in the machine's temporary folder (`TMPDIR`), which is the folder the program runs in while it does, and which is removed when it ends. What one example writes, the next does not see. |
+| Nothing outside it | Every call of an example carries a scope of its folder, as `files under "./"` would: a path that leads out of it, with `..`, from `/` or through a link, is refused with a `FileError`, as one outside a scope is. So an example cannot read or change another file of the machine, and whether it holds depends only on what it was given. The function's own scopes hold inside the folder too. |
+| `with files` | A `Map<Text, Text>` after the example: each path, counted from the example's folder, and what the file holds. The folders on the way are made. A path that leaves the folder stops the example. |
+| `leaves files` | A `Map<Text, Text>` after that: each file must hold just that when the example ends, or the example does not hold, and is said with the first that does not, such as ``(notes/a.txt holds "hi", and `leaves files` says "bye")``. Other files may be there too. The example is then a call that gives nothing back, or true or false, which must also be true. |
+| `try` | An example can pass a failure on with `try`: then it does not hold, and is said with what it failed with, such as `(failed: Cannot read notes/b.txt: No such file or directory)`. This is for any example, also one that uses no files. |
+| Every function of `files` | They are the real ones, on the files of the example's folder: `list`, `remove`, `rename`, `make_folder` and the others work as in a program. |
+| The other effects | An example still cannot call a function that uses `network`, `process`, `console`, `environment` or `random`. |
 
 ### Secrets
 
@@ -3308,7 +3344,7 @@ already built.
 | `primer build --target linux-arm64`, `--target macos-arm64`, `--target linux-x86_64`, `--target macos-x86_64` | Makes the program with the native backend: the compiler writes the machine's instructions itself, and the program calls the system itself, with no C compiler, linker or C library. A program that calls C is linked by the C compiler of this machine, so it is made only for this machine's system. For Linux it is an ELF file; for macOS a Mach-O file, which it signs itself, as a Mac with Apple's processors runs nothing unsigned. A program for macOS links the system's libSystem, as every program there must, and uses it only for the threads of its tasks. |
 | `primer run` on Linux or macOS, on ARM64 or x86-64 | Makes the program with the native backend, as `primer build --target` with that system does, and needs no C compiler. A program that calls C is made natively too, and its C files and libraries linked with it by the C compiler of that system; on Linux its tasks are then the C library's threads. It is made in a folder of its own, run, and the folder removed. Its tasks run one at a time in a fixed order. |
 | `primer test` on Linux or macOS, on ARM64 or x86-64 | Makes the program that tries every `example` with the native backend too, and runs it: each example in a task of its own, one task at a time, so that one that stops is told of and the others are tried. A test is made without the program's C code. Only what the examples reach is lowered. |
-| The examples kept for `primer test` | An example only computes, so whether it holds depends on nothing but the code it reaches. Its key is a hash of that code as lowered, with the texts and tables it uses and the compiler (`primerc.id`), and without its lines, which change what a stop says and not whether an example holds, so that a line written above it changes nothing. A program with a `stopped` clause can see a stop's line in its `Stopped`, so there the lines stay in every key. Once every example that is tried holds, the keys of all of them are kept in `~/.cache/primer/examples`, in a file for each program, named by the hash of its whole path; the next `primer test` does not try an example whose key is there, and says how many it left out, or makes no program at all when that is every one. An example that does not hold is tried each time. `primer test --all` tries every one, and with `PRIMER_EXAMPLE_CACHE=0` every one is tried and nothing is kept. |
+| The examples kept for `primer test` | An example only computes, or uses files in a folder of its own that holds what it was given, so whether it holds depends on nothing but the code it reaches. Its key is a hash of that code as lowered, with the texts and tables it uses and the compiler (`primerc.id`), and without its lines, which change what a stop says and not whether an example holds, so that a line written above it changes nothing. A program with a `stopped` clause can see a stop's line in its `Stopped`, so there the lines stay in every key. Once every example that is tried holds, the keys of all of them are kept in `~/.cache/primer/examples`, in a file for each program, named by the hash of its whole path; the next `primer test` does not try an example whose key is there, and says how many it left out, or makes no program at all when that is every one. An example that does not hold is tried each time. `primer test --all` tries every one, and with `PRIMER_EXAMPLE_CACHE=0` every one is tried and nothing is kept. |
 | `primer run --record`, `primer replay` | The same, with the recording's name given to the program, which is made to be recorded and replayed. A replay of a program that calls C is made natively without its C code, so it needs no C compiler. A program made with `primer build` is not made to be recorded. |
 | The runtime kept for `primer run`, `test`, `replay` and `build` | The first program made natively for a system has the kernel and the platform compiled whole, and the code kept in `cache/`, in Primer's own folder: an index of the functions, with what each calls, and their code, one for each system and processor, so `--target` keeps its own. Each program after it is lowered alone, and has of the kept code the functions it reaches; the small functions of the kernel are kept too, so that they are still put in the program's code where it calls them. A new compiler, kernel or platform makes the runtime again, and what was kept before goes. A program that calls C is made whole each time, and so is one made with `--debug` or `--check-encoding`; one made with `--check-memory` keeps a runtime of its own. With `PRIMER_RUNTIME_CACHE=0`, nothing is kept. |
 | `primer format` | Writes each file again in the layout (`compiler/format.primer`), or with `--check` names the files that are not in it. |

@@ -10279,6 +10279,136 @@ end
 main, line 21: example in `stops_on_line_5` is not true
 1 example(s) passed, 1 failed.
 --- status 1
+=== test: an example runs in an empty folder of its own, with the files written after it
+--- file main.primer
+module main
+
+import primer.files
+
+function read_note(name: Text) returns Text fails FileError
+    uses files under "notes/"
+    example (read_note("a.txt") else "") == "hi" with files ["notes/a.txt": "hi"]
+    example (read_note("b.txt") else "none") == "none"
+    example (read_note("../here.txt") else error.message) == "Cannot read notes/../here.txt: it is outside `files under \"notes/\"`, which is all this function may use"
+    return try files.read("notes/{name}")
+end
+
+function names() returns Text
+    uses files
+    example names() == "a.txt b.txt" with files ["a.txt": "1", "b.txt": "2"]
+    example names() == ""
+    const found = files.list(".") else []
+    return found.sort().join(" ")
+end
+
+function written() returns Text
+    uses files
+    example written() == "written"
+    files.make_folder("out") else return "no folder"
+    files.write("out/new.txt", contents: "written") else return "no write"
+    return files.read("out/new.txt") else "no read"
+end
+
+function outside(path: Text) returns Text
+    uses files
+    example outside("../here.txt") == "Cannot read ../here.txt: it is outside the folder that an example runs in, which is all an example may use"
+    example outside("/etc/hosts") == "Cannot read /etc/hosts: it is outside the folder that an example runs in, which is all an example may use"
+    example not files.exists("here.txt")
+    const text = files.read(path) else return error.message
+    return text
+end
+--- file here.txt
+the program's own
+--- test
+--- prints
+9 example(s) passed, 0 failed.
+=== test: the files of an example are in its folder, and one outside it stops the example
+--- file main.primer
+module main
+
+import primer.files
+
+function first(path: Text) returns Text
+    uses files
+    example first("x") == "1" with files ["../x": "1"]
+    return files.read(path) else ""
+end
+--- test
+--- prints
+main, line 7: example in `first` is not true (stopped: An example is given the files of the folder it runs in, and ../x is outside it.)
+0 example(s) passed, 1 failed.
+--- status 1
+=== test: the files of an example are a Map<Text, Text>
+--- file main.primer
+module main
+
+function twice(n: Integer) returns Integer
+    example twice(2) == 4 with files ["a.txt": 1]
+    return n * 2
+end
+--- check
+--- problems
+main.primer:4:48 This map holds Text, but this value is Integer.
+=== test: an example says the files it leaves, and passes a failure on with `try`
+--- file main.primer
+module main
+
+import primer.files
+
+function read_note(name: Text) returns Text fails FileError
+    uses files under "notes/"
+    example try read_note("a.txt") == "hi" with files ["notes/a.txt": "hi"]
+    example try read_note("missing.txt") == "hi"
+    return try files.read("notes/{name}")
+end
+
+function save_note(name: Text, text: Text) fails FileError
+    uses files under "notes/"
+    example try save_note("a.txt", text: "hi") leaves files ["notes/a.txt": "hi"]
+    example try save_note("a.txt", text: "hi") leaves files ["notes/a.txt": "bye"]
+    example try save_note("a.txt", text: "hi") leaves files ["notes/b.txt": "hi"]
+    example try save_note("a.txt", text: "new") with files ["notes/a.txt": "old"] leaves files ["notes/a.txt": "new"]
+    if not files.is_folder("notes")
+        try files.make_folder("notes")
+    end
+    try files.write("notes/{name}", contents: text)
+end
+
+function appended(text: Text) returns Boolean
+    uses files
+    example appended("b") with files ["log.txt": "a"] leaves files ["log.txt": "ab"]
+    files.append("log.txt", contents: text) else return false
+    return true
+end
+--- test
+--- prints
+main, line 8: example in `read_note` is not true (failed: Cannot read notes/missing.txt: No such file or directory)
+main, line 15: example in `save_note` is not true (notes/a.txt holds "hi", and `leaves files` says "bye")
+main, line 16: example in `save_note` is not true (notes/b.txt is not there, and `leaves files` says it holds "hi")
+4 example(s) passed, 3 failed.
+--- status 1
+=== test: an example with `leaves files` gives nothing back, or true or false
+--- file main.primer
+module main
+
+function twice(n: Integer) returns Integer
+    example twice(2) leaves files ["a.txt": "1"]
+    return n * 2
+end
+--- check
+--- problems
+main.primer:4:13 An example with `leaves files` is a call that gives nothing back, or true or false, but this is Integer.
+=== test: `with files` is written before `leaves files`
+--- file main.primer
+module main
+
+function twice(n: Integer) returns Integer
+    example twice(2) == 4 leaves files ["a.txt": "1"] with files ["a.txt": "1"]
+    return n * 2
+end
+--- check
+--- problems
+main.primer:4:55 `with files` is written before `leaves files`: what an example is given, then what it leaves.
 === test: with PRIMER_EXAMPLE_CACHE=0, every example is tried and none is kept
 --- file main.primer
 module main
