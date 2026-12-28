@@ -448,8 +448,8 @@ log
 --- file main.primer
 module main
 
-import primer.files
 import primer.log
+import primer.process
 
 function double(n: Integer) returns Integer
     uses log
@@ -461,17 +461,16 @@ function double(n: Integer) returns Integer
 end
 
 function saved(n: Integer) returns Integer
-    uses files, log
+    uses log, process
     example saved(1) == 1
 
-    if files.exists("notes.txt")
-        log.info("there are notes")
-    end
+    const ran = process.run("true", arguments: []) else return n
+    log.info("it ran")
     return n
 end
 --- check
 --- problems
-main.primer:17:13 An example cannot call Function `saved`, because it uses `files`.
+main.primer:17:13 An example cannot call Function `saved`, because it uses `process`.
 === log: what an example logs is shown, and is not what it says when it stops
 --- file main.primer
 module main
