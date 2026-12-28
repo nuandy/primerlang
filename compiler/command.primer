@@ -2767,6 +2767,14 @@ function perform(setting: Setting, arguments: List<Text>, change said: Text) ret
         console.print("primer {text.trim()}")
         return "0"
     end
+    if given == ["guide"]  // the one page about Primer for a language model that writes it, as a release has it
+        const guide = files.read("{setting.home}/docs/ai-guide.md") else
+            said = said + "The guide is not there: {setting.home}/docs/ai-guide.md cannot be read.\n"
+            return "1"
+        end
+        console.print(guide.trim_end())
+        return "0"
+    end
     if not given.is_empty() and given[0] == "key"
         return signing_key(setting, given: given.slice(1, length: given.length() - 1), said: change said)
     end
