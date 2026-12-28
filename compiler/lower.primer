@@ -8,6 +8,8 @@
 // What it does not have yet is refused with the line and what it is, and grows from here.
 module lower
 
+import primer.crypto
+import primer.encoding
 import checker
 import ir
 import library
@@ -103,6 +105,7 @@ record Lowering
     hoisted_lists: Map<Text, HoistedList>   // lists whose count and items are steady for the loop being lowered
     fast_lists: Map<Text, Integer>          // pre-checked `list:base:index` -> slice base pointer (no bounds/overflow check needed)
     type_tags: Map<Text, Integer>           // canonical concrete type key -> unique runtime type tag for interface inspection
+    stopped_clauses: Boolean                // a `stopped` clause was lowered, whose `Stopped` has a line in it (`example_keys`)
 end
 
 // A list whose pointer, count and items do not change in the loop being lowered, read once before it.
@@ -190,20 +193,20 @@ end
 
 // A kernel's functions, from the modules of the program: the first is the one with `main`.
 public function kernel(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean) returns ir.Unit fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: no_cache(), runtime_only: false, user_mode: false, optimized: true)).unit
+    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: no_cache(), runtime_only: false, user_mode: false, optimized: true, held: [], salt: "")).inlined.unit
 end
 
 // The functions of a program for the user mode of a processor with no system that Primer knows
 // (`--target user-arm64`): a kernel's, but for what only a kernel may do (`user_halt`, `user_hash_secret`).
 public function user_program(programs: List<tree.Program>, context: Context) returns ir.Unit fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: "", traced: false, examples: false, cached: no_cache(), runtime_only: false, user_mode: true, optimized: true)).unit
+    return (try lowered_unit(programs, context: context, platform: "", traced: false, examples: false, cached: no_cache(), runtime_only: false, user_mode: true, optimized: true, held: [], salt: "")).inlined.unit
 end
 
 // As `kernel`, or as `with_runtime` with a cache, for `primer check`: lowered to find what the native
 // backend refuses, and not optimized, since nothing is made of it. The optimizer cannot fail, so it
 // refuses nothing that this does not.
 public function checked(programs: List<tree.Program>, context: Context, platform: Text, cached: Cached) returns ir.Unit fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: platform, traced: false, examples: false, cached: cached, runtime_only: false, user_mode: false, optimized: false)).unit
+    return (try lowered_unit(programs, context: context, platform: platform, traced: false, examples: false, cached: cached, runtime_only: false, user_mode: false, optimized: false, held: [], salt: "")).inlined.unit
 end
 
 // The functions of `primer.kernel` and of the platform, made before and kept (compiler/command.primer,
@@ -226,17 +229,39 @@ end
 // The program made with a cache of its system's runtime: its own functions alone, which call those of the
 // cache.
 public function with_runtime(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached) returns ir.Unit fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: cached, runtime_only: false, user_mode: false, optimized: true)).unit
+    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: cached, runtime_only: false, user_mode: false, optimized: true, held: [], salt: "")).inlined.unit
+end
+
+// A program that tries its examples (`primer test`), with a cache of its system's runtime. An example whose
+// key is in `held` held when it was last tried, and is not tried again: see `example_keys`, which `salt`
+// goes into.
+public function tried_examples(programs: List<tree.Program>, context: Context, platform: Text, cached: Cached, held: List<Text>, salt: Text) returns Tried fails Unsupported
+    var lowered = try lowered_unit(programs, context: context, platform: platform, traced: false, examples: true, cached: cached, runtime_only: false, user_mode: false, optimized: true, held: held, salt: salt)
+    return Tried(unit: move lowered.inlined.unit, keys: move lowered.keys, skipped: lowered.skipped)
+end
+
+// What `tried_examples` gives: the program, the key of each example in the order they are written, and how many
+// it does not try.
+public record Tried
+    unit: ir.Unit
+    keys: List<Text>
+    skipped: Integer
+end
+
+record Lowered
+    inlined: ir.Inlined
+    keys: List<Text>  // with `examples`: see `tried_examples`
+    skipped: Integer
 end
 
 // The runtime of a system, for a cache: every function of `primer.kernel` and of the platform, and none
 // of the program's, with the small ones as they are put in their callers.
 public function runtime(programs: List<tree.Program>, context: Context, platform: Text) returns ir.Inlined fails Unsupported
-    return try lowered_unit(programs, context: context, platform: platform, traced: false, examples: false, cached: no_cache(), runtime_only: true, user_mode: false, optimized: true)
+    return (try lowered_unit(programs, context: context, platform: platform, traced: false, examples: false, cached: no_cache(), runtime_only: true, user_mode: false, optimized: true, held: [], salt: "")).inlined
 end
 
-function lowered_unit(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached, runtime_only: Boolean, user_mode: Boolean, optimized: Boolean) returns ir.Inlined fails Unsupported
-    var state = Lowering(context: context.copy(), module: 0, module_name: "", steps: [], values: 0, labels: 0, rooms: 0, scopes: [], temps: [], flying: [], unwinding: false, exits: [], exit_keys: [:], open_blocks: [], loops: [], marks: [], texts: [], tables: [], needed: [], needed_by_name: [:], needed_modules: [], needed_lines: [], shower_modules: [], shower_lines: [], origin_module: "", origin_line: 0, groups: [], line: 0, memory_line: 0, print_line: 0, tasks_line: 0, failing: false, out_slot: -1, fail_slot: -1, errors: [], expected: types.Type.unknown, equalities: [], current_returns: types.Type.no_value, current_fails: [], subst: [:], copies: [], pending: [], hashes: [], showers: [], json_puts: [], json_takes: [], traced: traced, trace_puts: [], trace_takes: [], foreign: [], libraries: [], problem_module: "", lifted: [], current_name: "", layouts: [], platform: platform.copy(), task_envs: [], collecting: false, unboxed: [], adapters: 0, within_line: 0, task_wrappers: 0, failing_tasks_line: 0, limit_line: 0, problem: "", problem_line: 0, hoisted_lists: [:], fast_lists: [:], type_tags: [:])
+function lowered_unit(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached, runtime_only: Boolean, user_mode: Boolean, optimized: Boolean, held: List<Text>, salt: Text) returns Lowered fails Unsupported
+    var state = Lowering(context: context.copy(), module: 0, module_name: "", steps: [], values: 0, labels: 0, rooms: 0, scopes: [], temps: [], flying: [], unwinding: false, exits: [], exit_keys: [:], open_blocks: [], loops: [], marks: [], texts: [], tables: [], needed: [], needed_by_name: [:], needed_modules: [], needed_lines: [], shower_modules: [], shower_lines: [], origin_module: "", origin_line: 0, groups: [], line: 0, memory_line: 0, print_line: 0, tasks_line: 0, failing: false, out_slot: -1, fail_slot: -1, errors: [], expected: types.Type.unknown, equalities: [], current_returns: types.Type.no_value, current_fails: [], subst: [:], copies: [], pending: [], hashes: [], showers: [], json_puts: [], json_takes: [], traced: traced, trace_puts: [], trace_takes: [], foreign: [], libraries: [], problem_module: "", lifted: [], current_name: "", layouts: [], platform: platform.copy(), task_envs: [], collecting: false, unboxed: [], adapters: 0, within_line: 0, task_wrappers: 0, failing_tasks_line: 0, limit_line: 0, problem: "", problem_line: 0, hoisted_lists: [:], fast_lists: [:], type_tags: [:], stopped_clauses: false)
     var functions: List<ir.Function> = []
     var main = ""
     var main_gives = false
@@ -273,7 +298,9 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
                 continue
             end
             const info = info_of(state, declaration: declaration)
-            if program.name == "primer.kernel" or (program.name == platform and not platform.is_empty()) or (platform.is_empty() and position > 0 and program.name.starts_with("primer."))
+            // and for `primer test`, the program's own: the examples reach few of them, and a program for a
+            // system has no hooks of its own (`hooks_of`)
+            if program.name == "primer.kernel" or (program.name == platform and not platform.is_empty()) or (platform.is_empty() and position > 0 and program.name.starts_with("primer.")) or (examples and not platform.is_empty())
                 deferred.set(function_symbol(state, info: info), value: [position, place])
                 continue
             end
@@ -302,7 +329,7 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
     if examples  // `primer test`: a `main` of its own, which tries them
         state.module = 0
         state.module_name = programs[0].name.copy()
-        functions.add(example_chooser(change state, count: places.length()))
+        functions.add(example_chooser(change state, numbers: range(0, to: places.length() - 1)))
         functions.add(examples_main(change state, places: places))
         main = "primer_examples_main"
         main_gives = true
@@ -431,6 +458,9 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
             if not state.problem.is_empty()
                 fail Unsupported(message: problem_message(state.problem) + reached_by(name, reached_from: reached_from, named: named), module: state.problem_module.copy(), line: state.problem_line)
             end
+            if not programs[where[0]].name.starts_with("primer.")  // a function of the program itself, for `primer test`
+                named.set(name.copy(), value: declaration.name.copy())
+            end
             functions.add(move made)
         end
         while lowered < state.pending.length()
@@ -538,6 +568,31 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
     if user_mode and (hooks.get("hash_secret") else "") == kernel_function("hash_secret")  // the program has none of its own
         hooks.set("hash_secret", value: kernel_function("user_hash_secret"))
     end
+    var keys: List<Text> = []
+    var skipped = 0
+    if examples and not runtime_only  // those that held before, with the same key, are left out
+        keys = example_keys(functions, texts: state.texts, tables: state.tables, count: places.length(), always: hooks.values(), salt: salt, lines: state.stopped_clauses)
+        const known = held.to_set()
+        var numbers: List<Integer> = []
+        var tried: List<Text> = []
+        for number, key in keys
+            if known.contains(key)
+                skipped = skipped + 1
+            else
+                numbers.add(number)
+                tried.add(places[number].copy())
+            end
+        end
+        if skipped > 0
+            for position, one in functions.copy()
+                if one.name == "primer_example_at"
+                    functions[position] = example_chooser(change state, numbers: numbers)
+                else if one.name == "primer_examples_main"
+                    functions[position] = examples_main(change state, places: tried)
+                end
+            end
+        end
+    end
     var by_symbol: Map<Text, Text> = [:]  // `primer.kernel`'s function for a role -> the one that has it
     for role in hook_names()
         by_symbol.set(kernel_function(role), value: hooks.get(role) else kernel_function(role))
@@ -554,7 +609,7 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
     end
     var renamed: List<ir.Function> = []
     for one in functions
-        renamed.add(with_hooks(one, hooks: by_symbol))
+        renamed.add(with_hooks(as_wholes(one), hooks: by_symbol))
     end
     const unwound = try with_unwinding(renamed, platform: platform, cached: cached.stopping)
     renamed = unwound.functions.copy()
@@ -597,9 +652,9 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
     end
     var made_unit = ir.Unit(functions: move renamed, texts: move texts, tables: move tables, endless: [], stopping: unwound.stopping.copy(), main: move main, main_gives: main_gives, hooks: move hooks, named: move named, foreign: move called_c)
     if not optimized  // `checked`: nothing is made of it, and what `ir.inlined_with` does cannot fail
-        return ir.Inlined(unit: move made_unit, small: [])
+        return Lowered(inlined: ir.Inlined(unit: move made_unit, small: []), keys: move keys, skipped: skipped)
     end
-    return ir.inlined_with(made_unit, extra_small: small, extra_endless: cached.endless)
+    return Lowered(inlined: ir.inlined_with(made_unit, extra_small: small, extra_endless: cached.endless), keys: move keys, skipped: skipped)
 end
 
 record Unwound
@@ -817,8 +872,145 @@ function example_function(change state: Lowering, declaration: tree.FunctionDecl
     return function_of(change state, declaration: shaped, info: alone, name: "primer_example_{number}")
 end
 
+// The key of each example of a program that tries them (`primer test`): what decides whether it holds. An
+// example only computes, so that is the code it reaches as lowered, with the texts and tables that code
+// uses, the hooks of the program, and `salt` (the compiler, and what the program is made for). An example
+// with the key of one that held, holds. The numbers of texts and tables, which an edit elsewhere changes,
+// are left out in favour of what they hold. So are lines, which change what a stop says and not whether an
+// example holds, unless `lines`: a program with a `stopped` clause sees the line of a stop in its `Stopped`.
+function example_keys(functions: List<ir.Function>, texts: List<Text>, tables: List<List<Integer>>, count: Integer, always: List<Text>, salt: Text, lines: Boolean) returns List<Text>
+    var by_name: Map<Text, Integer> = [:]
+    var calls: List<List<Text>> = []  // what each function calls, or names as a value or a symbol
+    for position, routine in functions
+        by_name.set(routine.name.copy(), value: position)
+        var named: List<Text> = []
+        for one in routine.steps
+            match one
+                case call(into, name, arguments)
+                    named.add(name.copy())
+                case function_address(into, name)
+                    named.add(name.copy())
+                case symbol(into, name)
+                    named.add(name.copy())
+                else
+            end
+        end
+        calls.add(move named)
+    end
+    const common = reached_names(calls, by_name: by_name, roots: always)
+    var hashes: Map<Text, Text> = [:]  // a function's name -> the hash of its code, once it is needed
+    var keys: List<Text> = []
+    var number = 0
+    while number < count
+        var names = reached_names(calls, by_name: by_name, roots: ["primer_example_{number}"])
+        names.add_all(common)
+        var parts = [salt.copy()]
+        for name in names.to_set().sort()
+            if not hashes.has(name)
+                const position = by_name.get(name) else 0
+                hashes.set(name.copy(), value: encoding.to_hex(crypto.sha256(code_text(functions[position], texts: texts, tables: tables, lines: lines).to_bytes())))
+            end
+            parts.add("{name} {hashes.get(name) else ""}")
+        end
+        keys.add(encoding.to_hex(crypto.sha256(parts.join("\n").to_bytes())))
+        number = number + 1
+    end
+    return keys
+end
+
+// The names of the functions that `roots` reach, by `calls`, themselves among them.
+function reached_names(calls: List<List<Text>>, by_name: Map<Text, Integer>, roots: List<Text>) returns List<Text>
+    var none: List<Text> = []
+    var seen = none.to_set()
+    var found: List<Text> = []
+    var waiting = roots.copy()
+    while not waiting.is_empty()
+        const name = waiting.take_at(waiting.length() - 1)
+        if seen.contains(name)
+            continue
+        end
+        seen.add(name.copy())
+        if const position = by_name.get(name)
+            found.add(name.copy())
+            for one in calls[position]
+                waiting.add(one.copy())
+            end
+        end
+    end
+    return found
+end
+
+// A function as `example_keys` sees it: with what its texts and tables hold in place of their numbers, and,
+// unless `lines`, without its lines. An example's own function is named by its place among the examples,
+// which is left out too.
+function code_text(routine: ir.Function, texts: List<Text>, tables: List<List<Integer>>, lines: Boolean) returns Text
+    var steps: List<ir.Step> = []
+    var used: List<Text> = []  // the texts and tables it uses, in the order it uses them
+    for one in routine.steps
+        match one
+            case text(into, literal)
+                steps.add(ir.Step.text(into: into, literal: 0))
+                used.add(numbered_text(texts, number: literal))
+            case bytes(into, literal)
+                steps.add(ir.Step.bytes(into: into, literal: 0))
+                used.add(numbered_text(texts, number: literal))
+            case symbol(into, name)
+                var table = -1
+                if name.starts_with("table_")
+                    table = name.slice(6, length: name.length() - 6).to_integer() else -1
+                end
+                if table >= 0 and table < tables.length()
+                    steps.add(ir.Step.symbol(into: into, name: "table"))
+                    used.add("{tables[table]}")
+                else
+                    steps.add(one.copy())
+                end
+            else
+                if lines
+                    steps.add(one.copy())
+                else
+                    steps.add(without_line(one))
+                end
+        end
+    end
+    var name = routine.name.copy()
+    if name.starts_with("primer_example_")
+        name = ""
+    end
+    const shaped = ir.Function(name: move name, parameters: routine.parameters, values: routine.values, rooms: routine.rooms, gives: routine.gives, steps: move steps, line: 0)
+    return "{shaped}\n{used}"
+end
+
+// A step with the line it has, if any, as 0: a line only changes what a stop says, and a program sees it only
+// in the `Stopped` of a `stopped` clause.
+function without_line(one: ir.Step) returns ir.Step
+    match one
+        case line_number(into, number)
+            return ir.Step.line_number(into: into, number: 0)
+        case arithmetic(into, operator, left, right, line)
+            return ir.Step.arithmetic(into: into, operator: operator.copy(), left: left, right: right, line: 0)
+        case negate(into, from, line)
+            return ir.Step.negate(into: into, from: from, line: 0)
+        case atomic(into, operation, address, value, other, bits, signed, kind, line)
+            return ir.Step.atomic(into: into, operation: operation.copy(), address: address, value: value, other: other, bits: bits, signed: signed, kind: kind, line: 0)
+        case ended(line)
+            return ir.Step.ended(line: 0)
+        case source(module_name, line)
+            return ir.Step.source(module_name: "", line: 0)
+        else
+            return one.copy()
+    end
+end
+
+function numbered_text(texts: List<Text>, number: Integer) returns Text
+    if number >= 0 and number < texts.length()
+        return texts[number].copy()
+    end
+    return "{number}"
+end
+
 // Tries the example at a place: whether it holds.
-function example_chooser(change state: Lowering, count: Integer) returns ir.Function
+function example_chooser(change state: Lowering, numbers: List<Integer>) returns ir.Function
     state.rooms = 0
     state.steps = []
     state.values = 1
@@ -826,13 +1018,11 @@ function example_chooser(change state: Lowering, count: Integer) returns ir.Func
     state.temps = []
     state.flying = []
     const number = 0
-    var position = 0
-    while position < count
+    for position, chosen in numbers  // the example at a place of those tried: its number among them all
         const other = fresh_label(change state)
         step(change state, made: ir.Step.jump_if_zero(value: comparison(change state, operator: "==", left: number, right: whole(change state, number: position)), target: other))
-        step(change state, made: ir.Step.give(value: called(change state, name: "primer_example_{position}", arguments: [])))
+        step(change state, made: ir.Step.give(value: called(change state, name: "primer_example_{chosen}", arguments: [])))
         step(change state, made: ir.Step.label(number: other))
-        position = position + 1
     end
     step(change state, made: ir.Step.give(value: whole(change state, number: 0)))
     return ir.Function(name: "primer_example_at", parameters: 1, values: state.values, rooms: state.rooms, gives: true, steps: state.steps.copy(), line: 0)
@@ -902,7 +1092,7 @@ function main_caller(change state: Lowering, main: Text, gives_back: types.Type,
         end
     end
     if gives
-        step(change state, made: ir.Step.call(into: -1, name: kernel_function("main_status"), arguments: [status, whole(change state, number: line)]))
+        step(change state, made: ir.Step.call(into: -1, name: kernel_function("main_status"), arguments: [status, line_value(change state, line: line)]))
     end
     if state.traced  // a recording says how the program ended
         step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "trace_returned", line: line), arguments: [status]))
@@ -1430,6 +1620,27 @@ function whole(change state: Lowering, number: Integer) returns Integer
     return made
 end
 
+// A line of the program as a value, which a check that may stop gives the kernel for what the stop says.
+// It is a `whole` to everything after lowering (`as_wholes`).
+function line_value(change state: Lowering, line: Integer) returns Integer
+    const made = fresh(change state)
+    step(change state, made: ir.Step.line_number(into: made, number: line))
+    return made
+end
+
+function as_wholes(routine: ir.Function) returns ir.Function
+    var steps: List<ir.Step> = []
+    for one in routine.steps
+        match one
+            case line_number(into, number)
+                steps.add(ir.Step.whole(into: into, number: number))
+            else
+                steps.add(one.copy())
+        end
+    end
+    return ir.Function(name: routine.name.copy(), parameters: routine.parameters, values: routine.values, rooms: routine.rooms, gives: routine.gives, steps: move steps, line: routine.line)
+end
+
 // A call of a function that gives a value back.
 function called(change state: Lowering, name: Text, arguments: List<Integer>) returns Integer
     const made = fresh(change state)
@@ -1734,7 +1945,7 @@ function foreign_left_out(change state: Lowering, declaration: tree.FunctionDecl
     state.temps = []
     state.flying = []
     const why = "`{state.module_name}.{declaration.name}` is C code, and a replay does not run C code: its calls are answered from the recording."
-    step(change state, made: ir.Step.call(into: -1, name: kernel_function("stopped"), arguments: [whole(change state, number: declaration.line), text_literal(change state, text: why)]))
+    step(change state, made: ir.Step.call(into: -1, name: kernel_function("stopped"), arguments: [line_value(change state, line: declaration.line), text_literal(change state, text: why)]))
     if info.returns == types.Type.no_value
         step(change state, made: ir.Step.leave)
     else
@@ -1752,12 +1963,12 @@ function foreign_plain(change state: Lowering, declaration: tree.FunctionDecl, i
     state.flying = []
     const line = declaration.line
     const named = text_literal(change state, text: "{state.module_name}.{declaration.name}")
-    step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "atomic_refuse", line: line), arguments: [whole(change state, number: line), text_literal(change state, text: "`{state.module_name}.{declaration.name}`, which is C code,")]))
+    step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "atomic_refuse", line: line), arguments: [line_value(change state, line: line), text_literal(change state, text: "`{state.module_name}.{declaration.name}`, which is C code,")]))
     var given: List<Integer> = []
     var floats: List<Boolean> = []
     for position, parameter in info.parameters
         if parameter.type == types.Type.text
-            given.add(called(change state, name: platform_function(change state, name: "foreign_text", line: line), arguments: [position, whole(change state, number: line), named]))
+            given.add(called(change state, name: platform_function(change state, name: "foreign_text", line: line), arguments: [position, line_value(change state, line: line), named]))
             floats.add(false)
         else if parameter.type == types.Type.bytes  // where they are, and how many
             given.add(called(change state, name: platform_function(change state, name: "foreign_bytes", line: line), arguments: [position]))
@@ -1824,9 +2035,9 @@ function foreign_plain(change state: Lowering, declaration: tree.FunctionDecl, i
         if returned != types.Type.text
             optional = 1
         end
-        step(change state, made: ir.Step.give(value: called(change state, name: platform_function(change state, name: "foreign_text_result", line: line), arguments: [made, whole(change state, number: line), named, whole(change state, number: optional)])))
+        step(change state, made: ir.Step.give(value: called(change state, name: platform_function(change state, name: "foreign_text_result", line: line), arguments: [made, line_value(change state, line: line), named, whole(change state, number: optional)])))
     else if result == "bytes"
-        step(change state, made: ir.Step.give(value: called(change state, name: platform_function(change state, name: "foreign_bytes_result", line: line), arguments: [room, whole(change state, number: line), named])))
+        step(change state, made: ir.Step.give(value: called(change state, name: platform_function(change state, name: "foreign_bytes_result", line: line), arguments: [room, line_value(change state, line: line), named])))
     else if result == "bool"
         step(change state, made: ir.Step.give(value: comparison(change state, operator: "!=", left: made, right: whole(change state, number: 0))))
     else
@@ -3169,7 +3380,7 @@ function key_position(change state: Lowering, map: Integer, key: Integer, t: typ
     const hash = code_of(change state, name: hash_name(change state, t: key_t))
     const equal = code_of(change state, name: equality_name(change state, t: key_t))
     if stop
-        const at_line = whole(change state, number: line)
+        const at_line = line_value(change state, line: line)
         const kind = whole(change state, number: key_kind(key_t))
         return called(change state, name: kernel_function("map_at"), arguments: [map, key, hash, equal, at_line, kind])
     end
@@ -3660,13 +3871,13 @@ function together_block(change state: Lowering, s: tree.Stmt, together: tree.Tog
             state.limit_line = s.line
         end
         const limit = borrow(change state, e: together.limit[0])
-        step(change state, made: ir.Step.call(into: -1, name: kernel_function("limit_checked"), arguments: [limit, whole(change state, number: s.line)]))
+        step(change state, made: ir.Step.call(into: -1, name: kernel_function("limit_checked"), arguments: [limit, line_value(change state, line: s.line)]))
         step(change state, made: ir.Step.call(into: -1, name: kernel_function("task_limit"), arguments: [group, limit]))
     end
     if not together.within.is_empty()
         const seconds = borrow(change state, e: together.within[0])
         if state.traced  // where the time is read, for a recording
-            step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "trace_site", line: s.line), arguments: [text_literal(change state, text: state.module_name.copy()), whole(change state, number: s.line)]))
+            step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "trace_site", line: s.line), arguments: [text_literal(change state, text: state.module_name.copy()), line_value(change state, line: s.line)]))
         end
         step(change state, made: ir.Step.call(into: -1, name: kernel_function("task_within"), arguments: [group, seconds]))
         if state.within_line == 0
@@ -3691,6 +3902,7 @@ function together_block(change state: Lowering, s: tree.Stmt, together: tree.Tog
     end
     const finish = fresh_label(change state)
     if not together.stopped.is_empty()  // a task stopped first: nothing is collected, and the clause has its `Stopped`
+        state.stopped_clauses = true
         const going = fresh_label(change state)
         const odd = operated(change state, operator: "bits_and", left: failed, right: whole(change state, number: 1), line: 0)
         const positive = comparison(change state, operator: ">", left: failed, right: whole(change state, number: 0))
@@ -4092,7 +4304,7 @@ function atomic_block(change state: Lowering, s: tree.Stmt, body: List<tree.Stmt
     state.marks.add(Mark(scope: state.scopes.length(), failure: failure, label: failed, line: s.line))
     block(change state, statements: body, loop: false)
     state.marks.remove_at(state.marks.length() - 1)
-    step(change state, made: ir.Step.call(into: -1, name: symbol(state.platform, name: "atomic_end"), arguments: [text_literal(change state, text: state.module_name.copy()), whole(change state, number: s.line)]))
+    step(change state, made: ir.Step.call(into: -1, name: symbol(state.platform, name: "atomic_end"), arguments: [text_literal(change state, text: state.module_name.copy()), line_value(change state, line: s.line)]))
     step(change state, made: ir.Step.jump(target: finish))
     step(change state, made: ir.Step.label(number: failed))
     if not handler.is_empty()
@@ -4267,7 +4479,7 @@ function assignment(change state: Lowering, s: tree.Stmt, target: tree.Expr, val
             if holder_type == types.Type.bytes
                 const bytes = borrow(change state, e: holder)
                 const at = borrow(change state, e: position)
-                const place = called(change state, name: kernel_function("bytes_place"), arguments: [bytes, at, whole(change state, number: s.line)])
+                const place = called(change state, name: kernel_function("bytes_place"), arguments: [bytes, at, line_value(change state, line: s.line)])
                 step(change state, made: ir.Step.store(address: place, value: made, bits: 8))
                 return
             end
@@ -4305,7 +4517,7 @@ function assignment(change state: Lowering, s: tree.Stmt, target: tree.Expr, val
             end
             const list = borrow(change state, e: holder)
             const at = borrow(change state, e: position)
-            const line = whole(change state, number: s.line)
+            const line = line_value(change state, line: s.line)
             if packed
                 const place = called(change state, name: kernel_function("blist_place"), arguments: [list, at, line])
                 step(change state, made: ir.Step.store(address: place, value: made, bits: 8))
@@ -5284,7 +5496,7 @@ function hoisted_list_place(change state: Lowering, hoisted: HoistedList, at: In
     const outside = comparison(change state, operator: "u>=", left: at, right: hoisted.count)
     const ok = fresh_label(change state)
     step(change state, made: ir.Step.jump_if_zero(value: outside, target: ok))
-    step(change state, made: ir.Step.call(into: -1, name: kernel_function("stop"), arguments: [whole(change state, number: line), whole(change state, number: 5), at, hoisted.count]))
+    step(change state, made: ir.Step.call(into: -1, name: kernel_function("stop"), arguments: [line_value(change state, line: line), whole(change state, number: 5), at, hoisted.count]))
     step(change state, made: ir.Step.label(number: ok))
     return list_item_address(change state, items: hoisted.items, counter: at, packed: hoisted.packed)
 end
@@ -6065,7 +6277,7 @@ record TraceBegun
 end
 
 function trace_event(change state: Lowering, name: Text, line: Integer, values: List<Integer>, value_types: List<types.Type>) returns TraceBegun
-    const buffer = called(change state, name: platform_function(change state, name: "trace_begin_call", line: line), arguments: [text_literal(change state, text: name), text_literal(change state, text: state.module_name.copy()), whole(change state, number: line)])
+    const buffer = called(change state, name: platform_function(change state, name: "trace_begin_call", line: line), arguments: [text_literal(change state, text: name), text_literal(change state, text: state.module_name.copy()), line_value(change state, line: line)])
     for position, value in values
         if position > 0
             step(change state, made: ir.Step.call(into: -1, name: kernel_function("trace_comma"), arguments: [buffer]))
@@ -6611,7 +6823,7 @@ function expression_made(change state: Lowering, e: tree.Expr) returns Made
             else if t == types.Type.float
                 return plain(operated(change state, operator: "float_neg", left: inner, right: inner, line: e.line))
             else if types.is_wide(t)
-                return new_value(called(change state, name: kernel_function("wide_negate"), arguments: [inner, whole(change state, number: e.line)]))
+                return new_value(called(change state, name: kernel_function("wide_negate"), arguments: [inner, line_value(change state, line: e.line)]))
             else if t == types.Type.decimal
                 return new_value(called(change state, name: kernel_function("decimal_negate"), arguments: [inner]))
             else if is_signed_kind(sized_kind(t))  // -(-128) is no Int8
@@ -6655,7 +6867,7 @@ function expression_made(change state: Lowering, e: tree.Expr) returns Made
             if holder_type == types.Type.bytes
                 const bytes = borrow(change state, e: target)
                 const at = borrow(change state, e: position)
-                const place = called(change state, name: kernel_function("bytes_place"), arguments: [bytes, at, whole(change state, number: e.line)])
+                const place = called(change state, name: kernel_function("bytes_place"), arguments: [bytes, at, line_value(change state, line: e.line)])
                 const byte = fresh(change state)
                 step(change state, made: ir.Step.load(into: byte, address: place, bits: 8))
                 return plain(byte)
@@ -6692,7 +6904,7 @@ function expression_made(change state: Lowering, e: tree.Expr) returns Made
             end
             const list = borrow(change state, e: target)
             const at = borrow(change state, e: position)
-            const line = whole(change state, number: e.line)
+            const line = line_value(change state, line: e.line)
             if packed
                 const place = called(change state, name: kernel_function("blist_place"), arguments: [list, at, line])
                 const byte = fresh(change state)
@@ -6998,7 +7210,7 @@ function otherwise(change state: Lowering, e: tree.Expr, subject: tree.Expr, han
                                 const bytes = borrow(change state, e: part.bytes)
                                 const start = borrow(change state, e: part.start)
                                 const length = borrow(change state, e: part.length)
-                                ok = called(change state, name: kernel_function("bytes_part_to_text"), arguments: [bytes, start, length, whole(change state, number: receiver.line), into])
+                                ok = called(change state, name: kernel_function("bytes_part_to_text"), arguments: [bytes, start, length, line_value(change state, line: receiver.line), into])
                             else
                                 const bytes = borrow(change state, e: receiver)
                                 ok = called(change state, name: kernel_function("bytes_to_text"), arguments: [bytes, into])
@@ -7262,7 +7474,7 @@ function binary(change state: Lowering, e: tree.Expr, operator: Text, left: tree
         return plain(made)
     end
     if t == types.Type.decimal
-        const line_number = whole(change state, number: e.line)
+        const line_number = line_value(change state, line: e.line)
         if operator == "+"
             return new_value(called(change state, name: kernel_function("decimal_add"), arguments: [a, b, line_number]))
         else if operator == "-"
@@ -7277,7 +7489,7 @@ function binary(change state: Lowering, e: tree.Expr, operator: Text, left: tree
     end
     if types.is_wide(t) and t == types.present(t)  // in the kernel's functions of 128 bits; an `Int128?` is compared as other optional values are
         const kind = whole(change state, number: wide_kind(t))
-        const line_number = whole(change state, number: e.line)
+        const line_number = line_value(change state, line: e.line)
         if operator == "+"
             return new_value(called(change state, name: kernel_function("wide_add"), arguments: [a, b, kind, line_number]))
         else if operator == "-"
@@ -7391,11 +7603,11 @@ function call(change state: Lowering, e: tree.Expr, callee: tree.Expr, arguments
     end
     if fact.kind == "bytes_zeros"  // `Bytes.zeros(count)`: that many bytes, each 0
         const count = borrow(change state, e: arguments[0].value)
-        return new_value(called(change state, name: kernel_function("bytes_zeros"), arguments: [count, whole(change state, number: e.line)]))
+        return new_value(called(change state, name: kernel_function("bytes_zeros"), arguments: [count, line_value(change state, line: e.line)]))
     end
     if fact.kind == "channel"  // `Channel<T>(capacity: n)`
         const capacity = borrow(change state, e: arguments[0].value)
-        return new_value(called(change state, name: platform_function(change state, name: "channel_new", line: e.line), arguments: [capacity, whole(change state, number: e.line)]))
+        return new_value(called(change state, name: platform_function(change state, name: "channel_new", line: e.line), arguments: [capacity, line_value(change state, line: e.line)]))
     end
     if fact.kind == "place_at"  // a place is its address
         for argument in arguments
@@ -7558,7 +7770,7 @@ function call(change state: Lowering, e: tree.Expr, callee: tree.Expr, arguments
         if arguments[1].name == "below"
             helper = "numbers_below"
         end
-        return new_value(called(change state, name: kernel_function(helper), arguments: [from, limit, whole(change state, number: e.line)]))
+        return new_value(called(change state, name: kernel_function(helper), arguments: [from, limit, line_value(change state, line: e.line)]))
     end
     refuse(change state, line: e.line, what: "calling `{fact.name}`")
     return plain(fresh(change state))
@@ -7669,7 +7881,7 @@ function log_call(change state: Lowering, e: tree.Expr, name: Text, arguments: L
             level = position
         end
     end
-    step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "log_write", line: e.line), arguments: [whole(change state, number: level), message, fields, text_literal(change state, text: state.module_name.copy()), whole(change state, number: e.line)]))
+    step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "log_write", line: e.line), arguments: [whole(change state, number: level), message, fields, text_literal(change state, text: state.module_name.copy()), line_value(change state, line: e.line)]))
     landed(change state, mark: mark)
     free_value(change state, value: fields, given: types.Type.list(item: types.Type.text))
     return -1
@@ -7689,7 +7901,7 @@ function with_line(change state: Lowering, target: checker.FunctionInfo, change 
             continue
         end
         if parameter.name == "line" and position == last
-            given[position] = whole(change state, number: e.line)
+            given[position] = line_value(change state, line: e.line)
         else if parameter.name == "module_name" and position == last - 1  // where the call is, for a recording
             given[position] = text_literal(change state, text: state.module_name.copy())
         else if parameter.name == "scope"
@@ -7774,7 +7986,7 @@ function argument_value(change state: Lowering, e: tree.Expr, t: types.Type, mod
                 if is_byte_list(type_of(state, e: holder))
                     const list = borrow(change state, e: holder)
                     const at = borrow(change state, e: position)
-                    const place = called(change state, name: kernel_function("blist_place"), arguments: [list, at, whole(change state, number: e.line)])
+                    const place = called(change state, name: kernel_function("blist_place"), arguments: [list, at, line_value(change state, line: e.line)])
                     const temp = fresh(change state)
                     step(change state, made: ir.Step.load(into: temp, address: place, bits: 8))
                     const temp_addr = fresh(change state)
@@ -7915,7 +8127,7 @@ function place_of(change state: Lowering, e: tree.Expr) returns Integer
             if types.is_list(holder_type)
                 const list = borrow(change state, e: holder)
                 const at = borrow(change state, e: position)
-                return called(change state, name: kernel_function("list_place"), arguments: [list, at, whole(change state, number: e.line)])
+                return called(change state, name: kernel_function("list_place"), arguments: [list, at, line_value(change state, line: e.line)])
             end
             if types.is_map(holder_type)
                 const map = borrow(change state, e: holder)
@@ -8676,7 +8888,7 @@ end
 function overflow_if(change state: Lowering, wrong: Integer, kind: Integer, line: Integer)
     const fine = fresh_label(change state)
     step(change state, made: ir.Step.jump_if_zero(value: wrong, target: fine))
-    step(change state, made: ir.Step.call(into: -1, name: kernel_function("stop_overflow_of"), arguments: [whole(change state, number: line), whole(change state, number: kind)]))
+    step(change state, made: ir.Step.call(into: -1, name: kernel_function("stop_overflow_of"), arguments: [line_value(change state, line: line), whole(change state, number: kind)]))
     step(change state, made: ir.Step.label(number: fine))
 end
 
@@ -8694,7 +8906,7 @@ function shift_checked(change state: Lowering, by: Integer, kind: Integer, line:
     const within = called(change state, name: kernel_function("in_range"), arguments: [by, whole(change state, number: 0), whole(change state, number: sized_bits(kind) - 1)])
     const fine = fresh_label(change state)
     step(change state, made: ir.Step.jump_if_not_zero(value: within, target: fine))
-    step(change state, made: ir.Step.call(into: -1, name: kernel_function("stop_shift_of"), arguments: [whole(change state, number: line), whole(change state, number: kind), by]))
+    step(change state, made: ir.Step.call(into: -1, name: kernel_function("stop_shift_of"), arguments: [line_value(change state, line: line), whole(change state, number: kind), by]))
     step(change state, made: ir.Step.label(number: fine))
 end
 
@@ -8768,11 +8980,11 @@ function number_method(change state: Lowering, e: tree.Expr, receiver: tree.Expr
         else if name == "bit_not"  // a result that is no Integer stops, as hosted
             return plain(operated(change state, operator: "bit_xor", left: a, right: whole(change state, number: -1), line: line))
         else if name == "power"
-            return plain(called(change state, name: kernel_function("integer_power"), arguments: [a, b, whole(change state, number: line)]))
+            return plain(called(change state, name: kernel_function("integer_power"), arguments: [a, b, line_value(change state, line: line)]))
         else if name == "gcd"
             return plain(called(change state, name: kernel_function("integer_gcd"), arguments: [a, b]))
         else if name == "lcm"
-            return plain(called(change state, name: kernel_function("integer_lcm"), arguments: [a, b, whole(change state, number: line)]))
+            return plain(called(change state, name: kernel_function("integer_lcm"), arguments: [a, b, line_value(change state, line: line)]))
         else if name == "minimum" or name == "maximum"
             const made = fresh(change state)
             step(change state, made: ir.Step.copy(into: made, from: a))
@@ -9060,7 +9272,7 @@ function place_write(change state: Lowering, place: Integer, full: Text, name: T
     if one.field.type == types.Type.bytes
         const field_name = name_bytes(change state, name: one.field.name)
         const record_name = name_bytes(change state, name: full.split(".").last() else full.copy())
-        step(change state, made: ir.Step.call(into: -1, name: kernel_function("place_bytes"), arguments: [address, value, whole(change state, number: one.count), whole(change state, number: line), field_name[0], field_name[1], record_name[0], record_name[1]]))
+        step(change state, made: ir.Step.call(into: -1, name: kernel_function("place_bytes"), arguments: [address, value, whole(change state, number: one.count), line_value(change state, line: line), field_name[0], field_name[1], record_name[0], record_name[1]]))
         return
     end
     place_store(change state, address: address, value: value, one: one, big: layout_big(state, full: full))
@@ -9237,7 +9449,7 @@ function split_loop(change state: Lowering, s: tree.Stmt, name: Text, text_e: tr
     state.scopes.add(Scope(names: [:], owned: [], loop: false))
     const text = hold(change state, e: text_e)
     const separator = hold(change state, e: separator_e)
-    const piece = called(change state, name: kernel_function("split_piece"), arguments: [separator, whole(change state, number: s.line)])
+    const piece = called(change state, name: kernel_function("split_piece"), arguments: [separator, line_value(change state, line: s.line)])
     const piece_at = fresh(change state)
     step(change state, made: ir.Step.frame_address(into: piece_at, of: piece))
     state.scopes[state.scopes.length() - 1].owned.add(Owned(value: piece, type: types.Type.text))
@@ -9289,7 +9501,7 @@ function channel_loop(change state: Lowering, s: tree.Stmt, name: Text, items: t
     const next = fresh_label(change state)
     const done = fresh_label(change state)
     step(change state, made: ir.Step.label(number: top))
-    const got = called(change state, name: platform_function(change state, name: "channel_receive", line: s.line), arguments: [channel, into, whole(change state, number: s.line)])
+    const got = called(change state, name: platform_function(change state, name: "channel_receive", line: s.line), arguments: [channel, into, line_value(change state, line: s.line)])
     step(change state, made: ir.Step.jump_if_zero(value: got, target: done))
     state.scopes.add(Scope(names: [:], owned: [], loop: true))
     const value = fresh(change state)
@@ -9329,7 +9541,7 @@ function select_cases(change state: Lowering, s: tree.Stmt, cases: List<tree.Sel
     step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "task_point", line: s.line), arguments: []))
     if not timeout.is_empty()
         const seconds = borrow(change state, e: timeout[0])
-        const now = called(change state, name: platform_function(change state, name: "select_now", line: s.line), arguments: [seconds, text_literal(change state, text: state.module_name.copy()), whole(change state, number: s.line)])
+        const now = called(change state, name: platform_function(change state, name: "select_now", line: s.line), arguments: [seconds, text_literal(change state, text: state.module_name.copy()), line_value(change state, line: s.line)])
         deadline = operated(change state, operator: "float_+", left: now, right: seconds, line: s.line)
     end
     step(change state, made: ir.Step.label(number: top))
@@ -9415,7 +9627,7 @@ function select_cases(change state: Lowering, s: tree.Stmt, cases: List<tree.Sel
         end
         step(change state, made: ir.Step.call(into: -1, name: kernel_function("list_add"), arguments: [channels, entry]))
     end
-    step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "channel_pause", line: s.line), arguments: [seen, whole(change state, number: s.line), whole(change state, number: 0), timed, until, channels]))
+    step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "channel_pause", line: s.line), arguments: [seen, line_value(change state, line: s.line), whole(change state, number: 0), timed, until, channels]))
     free_owned(change state, items: state.temps[state.temps.length() - 1].copy())
     state.temps.remove_at(state.temps.length() - 1)
     step(change state, made: ir.Step.jump(target: top))
@@ -9477,7 +9689,7 @@ function number_text_with(change state: Lowering, kind: Integer, value: Integer,
             fill = given
         end
     end
-    return new_value(called(change state, name: kernel_function("number_text_with"), arguments: [whole(change state, number: kind), value, has_places, places, width, fill, whole(change state, number: line)]))
+    return new_value(called(change state, name: kernel_function("number_text_with"), arguments: [whole(change state, number: kind), value, has_places, places, width, fill, line_value(change state, line: line)]))
 end
 
 // The functions of a Float.
@@ -9509,13 +9721,13 @@ function float_method(change state: Lowering, e: tree.Expr, receiver: tree.Expr,
         end
         return plain(operated(change state, operator: operator, left: value, right: borrow(change state, e: arguments[0].value), line: e.line))
     else if name == "round"
-        return plain(called(change state, name: kernel_function("float_round"), arguments: [value, borrow(change state, e: arguments[0].value), whole(change state, number: e.line)]))
+        return plain(called(change state, name: kernel_function("float_round"), arguments: [value, borrow(change state, e: arguments[0].value), line_value(change state, line: e.line)]))
     else if name == "to_decimal"
         return new_value(called(change state, name: kernel_function("decimal_from_float"), arguments: [value]))
     else if name == "power"
-        return plain(called(change state, name: kernel_function("float_power"), arguments: [value, borrow(change state, e: arguments[0].value), whole(change state, number: e.line)]))
+        return plain(called(change state, name: kernel_function("float_power"), arguments: [value, borrow(change state, e: arguments[0].value), line_value(change state, line: e.line)]))
     else if name == "exp"
-        return plain(called(change state, name: kernel_function("float_exp"), arguments: [value, whole(change state, number: e.line)]))
+        return plain(called(change state, name: kernel_function("float_exp"), arguments: [value, line_value(change state, line: e.line)]))
     else if name == "log" or name == "log2" or name == "log10"
         var base = 0
         if name == "log2"
@@ -9523,7 +9735,7 @@ function float_method(change state: Lowering, e: tree.Expr, receiver: tree.Expr,
         else if name == "log10"
             base = 10
         end
-        return plain(called(change state, name: kernel_function("float_log"), arguments: [value, whole(change state, number: base), whole(change state, number: e.line)]))
+        return plain(called(change state, name: kernel_function("float_log"), arguments: [value, whole(change state, number: base), line_value(change state, line: e.line)]))
     else if name == "sin" or name == "cos" or name == "tan"
         var kind = 0
         if name == "cos"
@@ -9539,7 +9751,7 @@ function float_method(change state: Lowering, e: tree.Expr, receiver: tree.Expr,
         if name == "asin"
             sine = 1
         end
-        return plain(called(change state, name: kernel_function("float_arc"), arguments: [value, whole(change state, number: sine), whole(change state, number: e.line)]))
+        return plain(called(change state, name: kernel_function("float_arc"), arguments: [value, whole(change state, number: sine), line_value(change state, line: e.line)]))
     end
     refuse(change state, line: e.line, what: "`{name}` of a Float, in a program built natively,")
     return plain(value)
@@ -9588,7 +9800,7 @@ end
 // The functions of a Decimal.
 function decimal_method(change state: Lowering, e: tree.Expr, receiver: tree.Expr, name: Text, arguments: List<tree.Argument>) returns Made
     const value = borrow(change state, e: receiver)
-    const line = whole(change state, number: e.line)
+    const line = line_value(change state, line: e.line)
     if name == "to_text" and not arguments.is_empty()
         return number_text_with(change state, kind: 3, value: value, arguments: arguments, line: e.line)
     else if name == "to_text"
@@ -9690,7 +9902,7 @@ end
 function wide_method(change state: Lowering, e: tree.Expr, receiver: tree.Expr, receiver_type: types.Type, name: Text, arguments: List<tree.Argument>) returns Made
     const value = borrow(change state, e: receiver)
     const kind = whole(change state, number: wide_kind(receiver_type))
-    const line = whole(change state, number: e.line)
+    const line = line_value(change state, line: e.line)
     var other = value
     if not arguments.is_empty()
         other = borrow(change state, e: arguments[0].value)
@@ -9754,7 +9966,7 @@ function bytes_method(change state: Lowering, e: tree.Expr, receiver: tree.Expr,
         set_word_at(change state, base: bytes, offset: 0, value: whole(change state, number: 0), line: e.line)
         return plain(-1)
     else if name == "slice"
-        given.add(whole(change state, number: e.line))
+        given.add(line_value(change state, line: e.line))
         return new_value(called(change state, name: kernel_function("bytes_slice"), arguments: given))
     else if name == "length"
         return plain(word_at(change state, base: bytes, offset: 0, line: e.line))
@@ -9855,17 +10067,17 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
             const value = consume_as(change state, e: arguments[0].value, t: item)
             give_connections(change state, value: value, t: item, line: e.line)
             const drop_item = code_of(change state, name: dropper_name(change state, t: item))  // what a task that stops before it is sent does with it
-            step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "channel_send", line: e.line), arguments: [channel, value, whole(change state, number: e.line), drop_item]))
+            step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "channel_send", line: e.line), arguments: [channel, value, line_value(change state, line: e.line), drop_item]))
             return plain(-1)
         else if name == "close"
-            step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "channel_close", line: e.line), arguments: [channel, whole(change state, number: e.line)]))
+            step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "channel_close", line: e.line), arguments: [channel, line_value(change state, line: e.line)]))
             return plain(-1)
         end
         const made = nothing_value(change state, t: types.Type.optional(inner: item.copy()))  // `receive`: the next value, or nothing
         const slot = whole(change state, number: 0)
         const into = fresh(change state)
         step(change state, made: ir.Step.frame_address(into: into, of: slot))
-        const got = called(change state, name: platform_function(change state, name: "channel_receive", line: e.line), arguments: [channel, into, whole(change state, number: e.line)])
+        const got = called(change state, name: platform_function(change state, name: "channel_receive", line: e.line), arguments: [channel, into, line_value(change state, line: e.line)])
         const done = fresh_label(change state)
         step(change state, made: ir.Step.jump_if_zero(value: got, target: done))
         step(change state, made: ir.Step.copy(into: made, from: slot))
@@ -9904,7 +10116,7 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
         const value = borrow(change state, e: receiver)
         const id = layout_id(change state, full: types.name_of(receiver_type))
         const out = called(change state, name: kernel_function("bytes_new"), arguments: [whole(change state, number: layout_size(state, full: types.name_of(receiver_type)))])
-        step(change state, made: ir.Step.call(into: -1, name: "primer_layout_put_{id}", arguments: [out, value, whole(change state, number: e.line)]))
+        step(change state, made: ir.Step.call(into: -1, name: "primer_layout_put_{id}", arguments: [out, value, line_value(change state, line: e.line)]))
         return new_value(out)
     end
     if name == "to_text" and receiver_type == types.Type.boolean  // "true" or "false", a text of its own
@@ -9943,7 +10155,7 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
         for argument in arguments
             given.add(borrow(change state, e: argument.value))
         end
-        const at_line = whole(change state, number: e.line)
+        const at_line = line_value(change state, line: e.line)
         if name == "to_bytes"
             return new_value(called(change state, name: kernel_function("text_to_bytes"), arguments: given))
         else if name == "characters"
@@ -10161,13 +10373,13 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
             const key = borrow_as(change state, e: arguments[0].value, t: key_t)
             const amount = borrow(change state, e: arguments[1].value)
             if key_t == types.Type.text  // the usual key
-                step(change state, made: ir.Step.call(into: -1, name: kernel_function("text_map_add_to"), arguments: [map, key, amount, whole(change state, number: e.line)]))
+                step(change state, made: ir.Step.call(into: -1, name: kernel_function("text_map_add_to"), arguments: [map, key, amount, line_value(change state, line: e.line)]))
                 return plain(-1)
             end
             const hash = code_of(change state, name: hash_name(change state, t: key_t))
             const equal = code_of(change state, name: equality_name(change state, t: key_t))
             const copy_key = code_of(change state, name: copier_name(change state, t: key_t))
-            step(change state, made: ir.Step.call(into: -1, name: kernel_function("map_add_to"), arguments: [map, key, amount, hash, equal, copy_key, whole(change state, number: e.line)]))
+            step(change state, made: ir.Step.call(into: -1, name: kernel_function("map_add_to"), arguments: [map, key, amount, hash, equal, copy_key, line_value(change state, line: e.line)]))
             return plain(-1)
         else if name == "get_or_set"
             const key = consume_as(change state, e: arguments[0].value, t: key_t)
@@ -10288,10 +10500,10 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
         else if name == "remove_at"
             const index = borrow(change state, e: arguments[0].value)
             if packed
-                step(change state, made: ir.Step.call(into: -1, name: kernel_function("blist_remove_at"), arguments: [list, index, whole(change state, number: e.line)]))
+                step(change state, made: ir.Step.call(into: -1, name: kernel_function("blist_remove_at"), arguments: [list, index, line_value(change state, line: e.line)]))
             else
                 const drop = code_of(change state, name: dropper_name(change state, t: item))
-                step(change state, made: ir.Step.call(into: -1, name: kernel_function("list_remove_at"), arguments: [list, index, whole(change state, number: e.line), drop]))
+                step(change state, made: ir.Step.call(into: -1, name: kernel_function("list_remove_at"), arguments: [list, index, line_value(change state, line: e.line), drop]))
             end
             return plain(-1)
         else if name == "take_at"  // the item leaves the list, for whoever took it
@@ -10300,7 +10512,7 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
             if packed
                 take_fn = "blist_take_at"
             end
-            const taken_item = called(change state, name: kernel_function(take_fn), arguments: [list, index, whole(change state, number: e.line)])
+            const taken_item = called(change state, name: kernel_function(take_fn), arguments: [list, index, line_value(change state, line: e.line)])
             return Made(value: taken_item, owned: needs_freeing(state, t: item))
         else if name == "insert"  // the list owns the item from here
             var value = -1
@@ -10316,18 +10528,18 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
             if packed
                 insert_fn = "blist_insert"
             end
-            step(change state, made: ir.Step.call(into: -1, name: kernel_function(insert_fn), arguments: [list, value, index, whole(change state, number: e.line)]))
+            step(change state, made: ir.Step.call(into: -1, name: kernel_function(insert_fn), arguments: [list, value, index, line_value(change state, line: e.line)]))
             return plain(-1)
         else if name == "slice"
             const start = borrow(change state, e: arguments[0].value)
             const length = borrow(change state, e: arguments[1].value)
             if packed
-                return new_value(called(change state, name: kernel_function("blist_slice"), arguments: [list, start, length, whole(change state, number: e.line)]))
+                return new_value(called(change state, name: kernel_function("blist_slice"), arguments: [list, start, length, line_value(change state, line: e.line)]))
             else if not needs_freeing(state, t: item)
-                return new_value(called(change state, name: kernel_function("word_list_slice"), arguments: [list, start, length, whole(change state, number: e.line)]))
+                return new_value(called(change state, name: kernel_function("word_list_slice"), arguments: [list, start, length, line_value(change state, line: e.line)]))
             end
             const copying = code_of(change state, name: copier_name(change state, t: item))
-            return new_value(called(change state, name: kernel_function("list_slice"), arguments: [list, start, length, whole(change state, number: e.line), copying]))
+            return new_value(called(change state, name: kernel_function("list_slice"), arguments: [list, start, length, line_value(change state, line: e.line), copying]))
         else if name == "reverse"
             if packed
                 return new_value(called(change state, name: kernel_function("blist_reversed"), arguments: [list]))
@@ -10404,11 +10616,11 @@ function method_call(change state: Lowering, e: tree.Expr, receiver: tree.Expr, 
             const separator = borrow(change state, e: arguments[0].value)
             return new_value(called(change state, name: kernel_function("list_join"), arguments: [list, separator]))
         else if name == "sum" and item == types.Type.integer
-            return plain(called(change state, name: kernel_function("list_sum"), arguments: [list, whole(change state, number: e.line)]))
+            return plain(called(change state, name: kernel_function("list_sum"), arguments: [list, line_value(change state, line: e.line)]))
         else if name == "sum" and item == types.Type.float
             return plain(called(change state, name: kernel_function("list_sum_floats"), arguments: [list]))
         else if name == "sum" and item == types.Type.decimal
-            return new_value(called(change state, name: kernel_function("sum_of_decimals"), arguments: [list, whole(change state, number: e.line)]))
+            return new_value(called(change state, name: kernel_function("sum_of_decimals"), arguments: [list, line_value(change state, line: e.line)]))
         end
         if name == "add"  // the list owns the item from here
             const value = consume_as(change state, e: arguments[0].value, t: item)
