@@ -241,12 +241,12 @@ end
 function load(path: Text, library_folder: Text, warn: Boolean, change said: Text) returns Loaded?
     uses files
 
-    return load_for(path, library_folder: library_folder, warn: warn, kernel: false, kernel_if_hardware: false, system: "", said: change said)
+    return load_for(path, library_folder: library_folder, warn: warn, kernel: false, kernel_if_hardware: false, system: "", native_if_main: "", said: change said)
 end
 
 // The same, for a kernel too: then `primer.kernel` (compiler/kernel.primer) is loaded with the program, as
 // the runtime is with every program: what a kernel does when it stops or faults.
-function load_for(path: Text, library_folder: Text, warn: Boolean, kernel: Boolean, kernel_if_hardware: Boolean, system: Text, change said: Text) returns Loaded?
+function load_for(path: Text, library_folder: Text, warn: Boolean, kernel: Boolean, kernel_if_hardware: Boolean, system: Text, native_if_main: Text, change said: Text) returns Loaded?
     uses files
 
     var sources: List<project.Source> = []
@@ -254,14 +254,19 @@ function load_for(path: Text, library_folder: Text, warn: Boolean, kernel: Boole
     var read = project.load(change sources, problems: change problems, folder: project.program_folder(path), library_folder: library_folder, path: path, expected: "", standard: false, owner: project.package_of(path))
     // `kernel_if_hardware`: a kernel too when it imports `primer.hardware`, which the files read so far say,
     // so that a program is read and checked once, as what it is
-    const as_kernel = kernel or (kernel_if_hardware and imports_hardware(sources))
+    var as_kernel = kernel or (kernel_if_hardware and imports_hardware(sources))
+    var beneath = system.copy()                                                            // the platform loaded beneath the program, if any
+    if read and not as_kernel and not native_if_main.is_empty() and defines_main(sources)  // `native_if_main`: so for a program with `main`
+        as_kernel = true
+        beneath = native_if_main.copy()
+    end
     if read and as_kernel and not project.is_loaded(sources, name: "primer.kernel")  // unless the kernel imports it
         const kernel_path = project.compiler_file(library_folder, name: "kernel.primer")
         read = project.load(change sources, problems: change problems, folder: project.program_folder(kernel_path), library_folder: library_folder, path: kernel_path, expected: "kernel", standard: true, owner: "")
     end
-    if read and not system.is_empty()  // and a program built for a system what it has beneath it: compiler/linux.primer or compiler/macos.primer
-        const system_path = project.compiler_file(library_folder, name: "{system}.primer")
-        read = project.load(change sources, problems: change problems, folder: project.program_folder(system_path), library_folder: library_folder, path: system_path, expected: system.copy(), standard: true, owner: "")
+    if read and not beneath.is_empty()  // and a program built for a system what it has beneath it: compiler/linux.primer or compiler/macos.primer
+        const system_path = project.compiler_file(library_folder, name: "{beneath}.primer")
+        read = project.load(change sources, problems: change problems, folder: project.program_folder(system_path), library_folder: library_folder, path: system_path, expected: beneath.copy(), standard: true, owner: "")
     end
     if read and problems.is_empty()  // otherwise a file could not be read, and later problems would mislead
         var programs: List<tree.Program> = []
@@ -269,8 +274,8 @@ function load_for(path: Text, library_folder: Text, warn: Boolean, kernel: Boole
             programs.add(source.program.copy())
         end
         var lazily: List<Text> = []  // beneath a program for a system: their functions are checked as the native backend reaches them
-        if not system.is_empty() and as_kernel and programs[0].name != "primer.kernel" and programs[0].name != "primer.{system}"
-            lazily = ["primer.kernel", "primer.{system}"]
+        if not beneath.is_empty() and as_kernel and programs[0].name != "primer.kernel" and programs[0].name != "primer.{beneath}"
+            lazily = ["primer.kernel", "primer.{beneath}"]
         end
         const checked = checker.check_with(programs, lazily: lazily)
         var warnings: List<project.FileProblem> = []
@@ -392,6 +397,19 @@ function has_main(loaded: Loaded) returns Boolean
     return false
 end
 
+// The same, of the files read so far: the first is the program's own.
+function defines_main(sources: List<project.Source>) returns Boolean
+    if sources.is_empty()
+        return false
+    end
+    for one in sources[0].program.functions
+        if one.name == "main"
+            return true
+        end
+    end
+    return false
+end
+
 // ----- compiling -----
 
 // True for a kernel: a program one of whose modules uses the machine itself (`primer.hardware`).
@@ -408,6 +426,9 @@ end
 
 function is_kernel(loaded: Loaded) returns Boolean
     for program in loaded.programs
+        if program.name == "primer.kernel" or program.name == "primer.linux" or program.name == "primer.macos"  // the runtime, which a program may be read with
+            continue
+        end
         for one in program.imports
             if one.path == ["primer", "hardware"]
                 return true
@@ -939,7 +960,7 @@ function native_run(setting: Setting, path: Text, output: Text, traced: Boolean,
     uses console, environment, files, process, random
 
     const system = system_of(setting.host)
-    const loaded = load_for(path, library_folder: "{setting.home}/library", warn: false, kernel: true, kernel_if_hardware: false, system: system, said: change said) else return "failed"
+    const loaded = load_for(path, library_folder: "{setting.home}/library", warn: false, kernel: true, kernel_if_hardware: false, system: system, native_if_main: "", said: change said) else return "failed"
     if not has_main(loaded) and not examples
         said = said + "{path}: there is no `main` function to run.\n"
         return "failed"
@@ -2851,7 +2872,13 @@ function perform(setting: Setting, arguments: List<Text>, change said: Text) ret
         end
         return "1"
     end
-    const loaded = load_for(path, library_folder: "{setting.home}/library", warn: command == "check" or command == "build", kernel: command == "build" and (given.contains("--kernel") or for_system or for_user), kernel_if_hardware: command == "check" and not effects, system: native_system, said: change said) else return "1"
+    // `primer check` of a program with `main`, on a machine the native backend makes programs for: read and
+    // checked once with the kernel and the platform beneath it, as `primer run` reads it, to be lowered below
+    var checked_natively = ""
+    if command == "check" and not effects
+        checked_natively = system_of(setting.host)
+    end
+    const loaded = load_for(path, library_folder: "{setting.home}/library", warn: command == "check" or command == "build", kernel: command == "build" and (given.contains("--kernel") or for_system or for_user), kernel_if_hardware: command == "check" and not effects, system: native_system, native_if_main: checked_natively, said: change said) else return "1"
     if effects
         const begins = "f {loaded.programs[0].name} main"
         var lines = permissions.report(loaded.checked.reach, main: begins)
@@ -2883,8 +2910,13 @@ function perform(setting: Setting, arguments: List<Text>, change said: Text) ret
     if command == "check"
         // What only shows when code is made for each type that something generic is used with (a `UInt64?`,
         // say) is found here too: the program is lowered as `primer run` lowers it, and nothing is written.
-        if has_main(loaded) and not system_of(setting.host).is_empty()
-            if native_run(setting, path: path, output: "", traced: false, replaying: false, examples: false, said: change said) == "failed"
+        if has_main(loaded) and not checked_natively.is_empty()  // read with the kernel and the platform above
+            var processor = "arm64"
+            if setting.host.ends_with("-x86_64")
+                processor = "x86_64"
+            end
+            var all_held = false
+            if not made_natively(setting, loaded: move loaded, path: path, system: checked_natively, processor: processor, output: "", check: false, traced: false, replaying: false, examples: false, built: false, all_held: change all_held, said: change said)
                 return "1"
             end
         end
