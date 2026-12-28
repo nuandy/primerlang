@@ -305,7 +305,8 @@ example try save_note("a.txt", text: "hi") leaves files ["notes/a.txt": "hi"]
 ```
 
 An example sees no environment variables but those written after it, as in
-`example greeting() == "Hello, ada" with environment ["USER": "ada"]`.
+`example greeting() == "Hello, ada" with environment ["USER": "ada"]`, and says what it prints with
+`prints`, as in `example greet("ada") prints "Hello, ada"`.
 
 ## 5. Lists and maps
 
