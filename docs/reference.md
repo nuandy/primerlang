@@ -91,7 +91,7 @@ with Primer. New to Primer? Start with the [tutorial](tutorial.md).
 | How deep | Brackets, blocks and types can be 250 deep inside one another, and one expression can have 2500 operators one after another, as can an `if` have `else if` parts. A type can be made of 1000 types. Beyond that the checker says so: give a part a name of its own. |
 | Numbers | `Integer`, `Decimal` and `Float` never mix implicitly. `/` works on Decimals and Floats; Integers use `a.divided_by(b)` and `%`. An `Integer` is 64 bits, from -9223372036854775807 to 9223372036854775807. A whole number can also be written in base 16 or base 2, as in `0xFF` and `0b1010`, and `_` may separate its digits (`1_000_000`). Decimals are exact (`0.1 + 0.2 == 0.3`) and hold 34 digits: see [Decimal](#decimal). A `Float` is fast but not exact: see [Low-level types](#low-level-types). |
 | Stopping | Some mistakes stop the program with a message and the line: reading `items[i]` or `entries[key]` where there is no such item, dividing by zero, an `Integer` result that does not fit in 64 bits, and a function that calls itself without end (``There is no room left to call `walk` ``), in a task as on its own. Where a position may not exist, `items.at(i)` gives `T?` instead, which is dealt with like any absent value: `items.at(i) else fallback`. |
-| Examples | `example expression` lines at the top of a function are checked with the program and run by `primer test`. An example may use files, in a folder of its own: see [examples that use files](#examples-that-use-files). An example that held is not tried again until the code it reaches changes; `primer test --all` tries every one. |
+| Examples | `example expression` lines at the top of a function are checked with the program and run by `primer test`. An example may use files, in a folder of its own, and the environment it is given: see [examples that use files and the environment](#examples-that-use-files-and-the-environment). An example that held is not tried again until the code it reaches changes; `primer test --all` tries every one. |
 
 ### Where a program starts
 
@@ -979,7 +979,7 @@ everything it calls. The checker holds every function to its lines.
 | What it may touch | A `uses` line can say which files, hosts or variables: `uses files under "reports/"`. See [Scoped effects](#scoped-effects). |
 | Function values | A function type says what its functions may use, and a function that runs whatever it is given says `uses what job uses`. See [Anonymous functions](#anonymous-functions). |
 | Tasks | A task uses the effects of the function it runs, and the function that starts it lists them. |
-| Examples | An `example` line cannot call a function that uses an effect, other than `log`, `clock`, which is the virtual clock of `primer test`, and `files`, in a folder of the example's own: see [examples that use files](#examples-that-use-files). |
+| Examples | An `example` line cannot call a function that uses an effect, other than `log`, `clock`, which is the virtual clock of `primer test`, `files`, in a folder of the example's own, and `environment`, which holds only what the example is given: see [examples that use files and the environment](#examples-that-use-files-and-the-environment). |
 | The report | `primer check --effects` lists what the whole program can touch. |
 | Writing the lines | [`primer fix`](#fixing-first-lines) adds the effects a function is missing and takes out the ones it never needs. |
 
@@ -1124,11 +1124,12 @@ held to `examples/notes/`.
 `examples/scoped_effects.primer` is a small program that reads notes and refuses to be led out of
 their folder.
 
-### Examples that use files
+### Examples that use files and the environment
 
 An example can try a function that reads and writes files. It runs in a folder of its own, made empty
 for it, as the folder the program runs in. The files it needs are written after it with `with files`, and
 what it must leave there with `leaves files`: each a map from a path in that folder to what the file holds.
+An example can also read environment variables, and sees only those it is given with `with environment`.
 
 ```
 function read_note(name: Text) returns Text fails FileError
@@ -1158,7 +1159,8 @@ end
 | `leaves files` | A `Map<Text, Text>` after that: each file must hold just that when the example ends, or the example does not hold, and is said with the first that does not, such as ``(notes/a.txt holds "hi", and `leaves files` says "bye")``. Other files may be there too. The example is then a call that gives nothing back, or true or false, which must also be true. |
 | `try` | An example can pass a failure on with `try`: then it does not hold, and is said with what it failed with, such as `(failed: Cannot read notes/b.txt: No such file or directory)`. This is for any example, also one that uses no files. |
 | Every function of `files` | They are the real ones, on the files of the example's folder: `list`, `remove`, `rename`, `make_folder` and the others work as in a program. |
-| The other effects | An example still cannot call a function that uses `network`, `process`, `console`, `environment` or `random`. |
+| `with environment` | A `Map<Text, Text>` of the variables the example sees: `example greeting() == "Hello, ada" with environment ["USER": "ada"]`. No other variable is set in an example, whatever the machine has, and a scope such as `environment only "USER"` still hides the others. It is written with `with files`, in either order, before `leaves files`. |
+| The other effects | An example still cannot call a function that uses `network`, `process`, `console` or `random`. |
 
 ### Secrets
 
