@@ -84,6 +84,14 @@ case "$next" in
         ;;
     test)
         "$work/program"
+        status=$?
+        # Every example tried held: the keys of them all are kept, for the next `primer test` to leave out
+        # those whose code is the same (compiler/command.primer, `program_lowered`).
+        if [ "$status" -eq 0 ] && [ -f "$work/examples.at" ]; then
+            read -r kept < "$work/examples.at"
+            { mkdir -p "${kept%/*}" && cp "$work/examples.keys" "$kept.$$" && mv -f "$kept.$$" "$kept"; } 2> /dev/null
+        fi
+        exit "$status"
         ;;
     record)
         trace=$3                    # run --record TRACE FILE

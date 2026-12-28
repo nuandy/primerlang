@@ -141,7 +141,7 @@ An interface lists functions, `interface Shape` with `function area(self) return
 `implements Shape`. A `List<Shape>` holds any of them. `shape is Square` asks which it is, and
 `if const square = shape as Square` gives it as one.
 
-`example` lines come first in a function, before anything else, and are its tests: `primer test file.primer`.
+`example` lines come first in a function, before anything else, and are its tests: `primer test file.primer`. It tries only the examples whose code changed since they last held, so run it after every change; `primer test --all` tries them all.
 
 ## Functions there are
 

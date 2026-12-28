@@ -94,7 +94,7 @@ primer check examples/inventory.primer                        # check without ru
 primer check --effects examples/scoped_effects.primer         # list what the program can touch
 primer run --record /tmp/dice.trace examples/record_replay.primer  # record a run (clock, random, I/O)
 primer replay /tmp/dice.trace                                 # replay that run identically
-primer test examples/inventory.primer                         # run every `example` in the file
+primer test examples/inventory.primer                         # run the `example`s in the file whose code changed (--all: every one)
 primer format examples/inventory.primer                       # format in Primer's one layout
 primer fix examples/inventory.primer                          # add the `fails` and `uses` lines the checker asks for
 primer build examples/calculator/calculator.primer -o /tmp/calculator  # compile to a native executable

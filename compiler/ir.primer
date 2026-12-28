@@ -39,7 +39,10 @@ public record Function
 end
 
 public variant Step
-    whole(into: Integer, number: Integer)      // a whole number
+    whole(into: Integer, number: Integer)  // a whole number
+    // a line of the program, as a whole number, for what a stop says: lowering's own, which makes it `whole`
+    // before anything else sees it, and tells it apart only for the keys of examples (lower.example_keys)
+    line_number(into: Integer, number: Integer)
     no_integer(into: Integer)                  // the one pattern of 64 bits that is no Integer: `nothing`
     text(into: Integer, literal: Integer)      // the address of the Text of a literal
     bytes(into: Integer, literal: Integer)     // the address of the bytes of a literal
@@ -1910,6 +1913,8 @@ public function function_text(routine: Function) returns Text
     for one in routine.steps
         match one
             case whole(into, number)
+                lines.add("whole {into} {number}")
+            case line_number(into, number)  // which lowering makes a `whole`: here as one
                 lines.add("whole {into} {number}")
             case no_integer(into)
                 lines.add("no_integer {into}")

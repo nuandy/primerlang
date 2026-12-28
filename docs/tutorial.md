@@ -291,7 +291,9 @@ primer test functions.primer
 ```
 
 An example that is wrong is reported with its line, so the examples at the top of a function can be
-trusted as a description of what it does.
+trusted as a description of what it does. An example that held is not tried again until the code it
+reaches changes, so `primer test` after a small change only tries what the change can affect;
+`primer test --all` tries every one.
 
 ## 5. Lists and maps
 
