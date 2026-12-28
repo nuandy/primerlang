@@ -762,7 +762,8 @@ function try_step(step: Step, folder: Text, setting: Setting, change sources: Ma
     const wanted = expected(step, sources: sources)
     // Every case has its own home, so that nothing it does reaches the home of whoever runs the tests,
     // and signs what it publishes with the key of the tests, unless it says otherwise.
-    var command = ["env", "HOME={folder}", placed("PRIMER_SIGNING_KEY=$PRIMER/tests/packages/signing.key", folder: folder, setting: setting, known: known)]
+    // and says what goes wrong in full, as when no agent runs the tests (PRIMER_BRIEF), unless it says otherwise
+    var command = ["env", "HOME={folder}", placed("PRIMER_SIGNING_KEY=$PRIMER/tests/packages/signing.key", folder: folder, setting: setting, known: known), "PRIMER_BRIEF=0"]
     for one in step.settings
         command.add(placed(one, folder: folder, setting: setting, known: known))
     end

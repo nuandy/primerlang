@@ -3099,6 +3099,40 @@ end
 
 // Runs the command with what the script gave it: HOME, WORK, CC and what was written after `primer`.
 // Gives back the status the command ends with.
+// Whether what goes wrong is said briefly, for an agent that reads it, which costs it for every line: each
+// problem on one line, without the line of the program and the mark under it, which the agent can read in
+// the file. PRIMER_BRIEF=1 asks for it and PRIMER_BRIEF=0 does not; else an agent's environment does, as
+// CLAUDECODE or OPENCODE says.
+function is_brief() returns Boolean
+    uses environment
+
+    const asked = environment.variable("PRIMER_BRIEF") else ""
+    if asked == "1" or asked == "0"
+        return asked == "1"
+    end
+    return not (environment.variable("CLAUDECODE") else "").is_empty() or not (environment.variable("OPENCODE") else "").is_empty()
+end
+
+// What was said, with the line of the program under each problem left out, and the mark under it: a line
+// followed by one that is spaces and `^` alone, as `marked` writes them.
+function briefly(said: Text) returns Text
+    example briefly("a.primer:3:5: error: No.\n    x = 1\n        ^\n\n1 error(s).\n") == "a.primer:3:5: error: No.\n\n1 error(s).\n"
+    example briefly("nothing to leave out\n") == "nothing to leave out\n"
+
+    const lines = said.split("\n")
+    var kept: List<Text> = []
+    var at = 0
+    while at < lines.length()
+        if at + 1 < lines.length() and lines[at + 1].starts_with("    ") and lines[at + 1].trim() == "^"
+            at = at + 2
+            continue
+        end
+        kept.add(lines[at].copy())
+        at = at + 1
+    end
+    return kept.join("\n")
+end
+
 public function start(arguments: List<Text>) returns Integer
     uses clock, console, environment, files, process, random
 
@@ -3139,6 +3173,9 @@ public function start(arguments: List<Text>) returns Integer
     var said = ""
     const next = perform(setting, arguments: given, said: change said)
     said = plainly(said)
+    if is_brief()
+        said = briefly(said)
+    end
     if said.ends_with("\n")
         console.print_error(said.slice(0, length: said.length() - 1))  // `print_error` adds the line end
     else if not said.is_empty()
