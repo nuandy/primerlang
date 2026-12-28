@@ -3376,8 +3376,15 @@ function check_function(change state: State, world: World, declaration: tree.Fun
     for position, sample in declaration.examples
         var leaves = false
         if position < declaration.worlds.length()
-            var maps = declaration.worlds[position].files.copy()  // `with files [...]` and `leaves files [...]`: a path -> what the file holds
+            var maps = declaration.worlds[position].files.copy()   // `with files [...]` and `leaves files [...]`: a path -> what the file holds
             maps.add_all(declaration.worlds[position].leaves)
+            for given in declaration.worlds[position].environment  // `with environment [...]`: a name -> its value
+                const wanted = types.Type.map(key: types.Type.text, value: types.Type.text)
+                const found_type = check_expr(change state, world: world, e: given, expected: wanted, consumed: false)
+                if not types.assignable(found_type, target: wanted)
+                    report(change state, line: given.line, column: given.column, message: "The environment of an example is a map from each name to its value, a Map<Text, Text>, but this is {types.show(found_type)}.")
+                end
+            end
             leaves = not declaration.worlds[position].leaves.is_empty()
             for given in maps
                 const wanted = types.Type.map(key: types.Type.text, value: types.Type.text)
@@ -3438,6 +3445,9 @@ function check_function(change state: State, world: World, declaration: tree.Fun
         end
         for files in given.leaves
             stray_in(change state, e: files)
+        end
+        for variables in given.environment
+            stray_in(change state, e: variables)
         end
     end
     stray_in_block(change state, statements: declaration.body)
@@ -3836,9 +3846,9 @@ end
 // Notes that the effect is needed. False if the function being checked may not use it at all.
 function effect_declared(change state: State, line: Integer, column: Integer, effect: Text, what: Text) returns Boolean
     if state.in_example
-        // an example may call a function that logs, uses the virtual clock, or uses files, in the folder of its own
-        // that it runs in
-        if effect != "log" and effect != "clock" and effect != "files"
+        // an example may call a function that logs, uses the virtual clock, uses files, in the folder of its own
+        // that it runs in, or reads the environment it is given
+        if effect != "log" and effect != "clock" and effect != "files" and effect != "environment"
             report(change state, line: line, column: column, message: "An example cannot call {what}, because it uses `{effect}`.")
         end
         return false

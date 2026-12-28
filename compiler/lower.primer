@@ -108,6 +108,7 @@ record Lowering
     stopped_clauses: Boolean                // a `stopped` clause was lowered, whose `Stopped` has a line in it (`example_keys`)
     example_files: List<tree.Expr>          // the `with files` of the example being lowered: put in its folder before it is tried
     example_leaves: List<tree.Expr>         // and its `leaves files`: what its folder must hold after it
+    example_environment: List<tree.Expr>    // and its `with environment`: the variables it sees
 end
 
 // A list whose pointer, count and items do not change in the loop being lowered, read once before it.
@@ -263,7 +264,7 @@ public function runtime(programs: List<tree.Program>, context: Context, platform
 end
 
 function lowered_unit(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached, runtime_only: Boolean, user_mode: Boolean, optimized: Boolean, held: List<Text>, salt: Text) returns Lowered fails Unsupported
-    var state = Lowering(context: context.copy(), module: 0, module_name: "", steps: [], values: 0, labels: 0, rooms: 0, scopes: [], temps: [], flying: [], unwinding: false, exits: [], exit_keys: [:], open_blocks: [], loops: [], marks: [], texts: [], tables: [], needed: [], needed_by_name: [:], needed_modules: [], needed_lines: [], shower_modules: [], shower_lines: [], origin_module: "", origin_line: 0, groups: [], line: 0, memory_line: 0, print_line: 0, tasks_line: 0, failing: false, out_slot: -1, fail_slot: -1, errors: [], expected: types.Type.unknown, equalities: [], current_returns: types.Type.no_value, current_fails: [], subst: [:], copies: [], pending: [], hashes: [], showers: [], json_puts: [], json_takes: [], traced: traced, trace_puts: [], trace_takes: [], foreign: [], libraries: [], problem_module: "", lifted: [], current_name: "", layouts: [], platform: platform.copy(), task_envs: [], collecting: false, unboxed: [], adapters: 0, within_line: 0, task_wrappers: 0, failing_tasks_line: 0, limit_line: 0, problem: "", problem_line: 0, hoisted_lists: [:], fast_lists: [:], type_tags: [:], stopped_clauses: false, example_files: [], example_leaves: [])
+    var state = Lowering(context: context.copy(), module: 0, module_name: "", steps: [], values: 0, labels: 0, rooms: 0, scopes: [], temps: [], flying: [], unwinding: false, exits: [], exit_keys: [:], open_blocks: [], loops: [], marks: [], texts: [], tables: [], needed: [], needed_by_name: [:], needed_modules: [], needed_lines: [], shower_modules: [], shower_lines: [], origin_module: "", origin_line: 0, groups: [], line: 0, memory_line: 0, print_line: 0, tasks_line: 0, failing: false, out_slot: -1, fail_slot: -1, errors: [], expected: types.Type.unknown, equalities: [], current_returns: types.Type.no_value, current_fails: [], subst: [:], copies: [], pending: [], hashes: [], showers: [], json_puts: [], json_takes: [], traced: traced, trace_puts: [], trace_takes: [], foreign: [], libraries: [], problem_module: "", lifted: [], current_name: "", layouts: [], platform: platform.copy(), task_envs: [], collecting: false, unboxed: [], adapters: 0, within_line: 0, task_wrappers: 0, failing_tasks_line: 0, limit_line: 0, problem: "", problem_line: 0, hoisted_lists: [:], fast_lists: [:], type_tags: [:], stopped_clauses: false, example_files: [], example_leaves: [], example_environment: [])
     var functions: List<ir.Function> = []
     var main = ""
     var main_gives = false
@@ -292,9 +293,11 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
                 for written_at, sample in declaration.examples
                     state.example_files = []
                     state.example_leaves = []
+                    state.example_environment = []
                     if written_at < declaration.worlds.length()
                         state.example_files = declaration.worlds[written_at].files.copy()
                         state.example_leaves = declaration.worlds[written_at].leaves.copy()
+                        state.example_environment = declaration.worlds[written_at].environment.copy()
                     end
                     failing_examples.add(uses_try(sample))
                     functions.add(example_function(change state, declaration: declaration, info: info_of(state, declaration: declaration), sample: sample, number: places.length(), failing: uses_try(sample)))
@@ -2225,7 +2228,20 @@ function function_of(change state: Lowering, declaration: tree.FunctionDecl, inf
     state.example_files = []
     const leaves = state.example_leaves.copy()
     state.example_leaves = []
-    for files in given                        // `with files`: written in the folder it runs in (the platform's `run_examples`), as a statement is
+    const variables = state.example_environment.copy()
+    state.example_environment = []
+    for given_environment in variables        // `with environment`: the variables the example sees (the platform's `run_examples`)
+        state.line = given_environment.line
+        state.temps.add([])
+        const mark = state.flying.length()
+        const given_variables = borrow(change state, e: given_environment)
+        step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "examples_environment", line: given_environment.line), arguments: [given_variables]))
+        landed(change state, mark: mark)
+        const finished = state.temps[state.temps.length() - 1].copy()
+        state.temps.remove_at(state.temps.length() - 1)
+        free_owned(change state, items: finished)
+    end
+    for files in given  // `with files`: written in the folder it runs in (the platform's `run_examples`), as a statement is
         state.line = files.line
         state.temps.add([])
         const mark = state.flying.length()

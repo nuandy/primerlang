@@ -141,7 +141,7 @@ An interface lists functions, `interface Shape` with `function area(self) return
 `implements Shape`. A `List<Shape>` holds any of them. `shape is Square` asks which it is, and
 `if const square = shape as Square` gives it as one.
 
-`example` lines come first in a function, before anything else, and are its tests: `primer test file.primer`. It tries only the examples whose code changed since they last held, so run it after every change; `primer test --all` tries them all. An example may use files: it runs in an empty folder of its own, given its files with `with files ["notes/a.txt": "hi"]` after it, and no path may leave that folder; `leaves files [...]` after that says what the files must hold when it ends, so a call that only writes can be an example. `try` in an example makes a failure mean that it does not hold.
+`example` lines come first in a function, before anything else, and are its tests: `primer test file.primer`. It tries only the examples whose code changed since they last held, so run it after every change; `primer test --all` tries them all. An example may use files: it runs in an empty folder of its own, given its files with `with files ["notes/a.txt": "hi"]` after it, and no path may leave that folder; `leaves files [...]` after that says what the files must hold when it ends, so a call that only writes can be an example. `try` in an example makes a failure mean that it does not hold. `with environment ["USER": "ada"]` gives an example its environment variables; it sees no others.
 
 ## Functions there are
 

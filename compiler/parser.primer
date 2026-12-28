@@ -790,10 +790,21 @@ function parse_function(change cursor: Cursor) returns tree.FunctionDecl fails P
         end
         examples.add(try parse_expression(change cursor))
         var files: List<tree.Expr> = []
-        if at_word(cursor, word: "with") and name_ahead(cursor, ahead: 1, word: "files")  // `with files [...]`
-            advance(change cursor)
-            advance(change cursor)
-            files.add(try parse_expression(change cursor))
+        var environment: List<tree.Expr> = []
+        var more = true
+        while more  // `with files [...]` and `with environment [...]`, each once, in either order
+            more = false
+            if at_word(cursor, word: "with") and name_ahead(cursor, ahead: 1, word: "files") and files.is_empty()
+                advance(change cursor)
+                advance(change cursor)
+                files.add(try parse_expression(change cursor))
+                more = true
+            else if at_word(cursor, word: "with") and name_ahead(cursor, ahead: 1, word: "environment") and environment.is_empty()
+                advance(change cursor)
+                advance(change cursor)
+                environment.add(try parse_expression(change cursor))
+                more = true
+            end
         end
         var leaves: List<tree.Expr> = []
         if at_word(cursor, word: "leaves") and name_ahead(cursor, ahead: 1, word: "files")  // `leaves files [...]`
@@ -801,10 +812,10 @@ function parse_function(change cursor: Cursor) returns tree.FunctionDecl fails P
             advance(change cursor)
             leaves.add(try parse_expression(change cursor))
         end
-        if at_word(cursor, word: "with") and name_ahead(cursor, ahead: 1, word: "files")
-            fail problem(cursor, message: "`with files` is written before `leaves files`: what an example is given, then what it leaves.")
+        if at_word(cursor, word: "with") and (name_ahead(cursor, ahead: 1, word: "files") or name_ahead(cursor, ahead: 1, word: "environment"))
+            fail problem(cursor, message: "`with files` and `with environment` are written before `leaves files`: what an example is given, then what it leaves.")
         end
-        worlds.add(tree.ExampleWorld(files: move files, leaves: move leaves))
+        worlds.add(tree.ExampleWorld(files: move files, environment: move environment, leaves: move leaves))
         try end_line(change cursor)
     end
     const body = try parse_block(change cursor, terminators: ["end"], opener_line: start_line, opener_column: start_column, what: "Function `{name.text}`")
