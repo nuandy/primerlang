@@ -133,6 +133,24 @@ function is_word_character(character: Text) returns Boolean
     return is_name_letter(character) or character.is_digit() or character == "_"
 end
 
+function ascii_letter(code: Byte) returns Boolean
+    return (code >= 97 and code <= 122) or (code >= 65 and code <= 90)
+end
+
+// True if the text has only the first 128 characters, as most files of a program do. Then a letter is one of
+// the 52 of English, and no character turns the direction of the text around.
+function is_ascii(text: Text) returns Boolean
+    example is_ascii("total = 2")
+    example not is_ascii("łódź")
+
+    for code in text.bytes()
+        if code >= 128
+            return false
+        end
+    end
+    return true
+end
+
 // True if the text is read as one name, as a name in a program is: a letter or `_`, then letters, digits
 // and `_`. A keyword is one too, since a field or a named argument may be one.
 public function is_name(text: Text) returns Boolean
@@ -232,11 +250,8 @@ end
 // The operator that starts at `position`, or empty text if there is none.
 function operator_at(characters: List<Text>, position: Integer) returns Text
     const one = characters[position]
-    if position + 1 < characters.length()
-        const two = one + characters[position + 1]
-        if ["==", "!=", "<=", ">="].contains(two)
-            return two
-        end
+    if position + 1 < characters.length() and characters[position + 1] == "=" and (one == "=" or one == "!" or one == "<" or one == ">")
+        return one + "="
     end
     if "+-*/%<>=()[],:.?".contains(one)
         return one.copy()
@@ -413,9 +428,16 @@ public function tokenize_from(source: Text, first_line: Integer, first_column: I
 end
 
 function tokenize_as(source: Text, first_line: Integer, first_column: Integer, soft: Boolean, comments: Boolean) returns List<Token> fails LexError
-    try check_direction(source, first_line: first_line, first_column: first_column)
+    const plain = is_ascii(source)  // then a word is made of the letters of English, digits and `_`
+    if not plain
+        try check_direction(source, first_line: first_line, first_column: first_column)
+    end
     const characters = source.characters()
     const count = characters.length()
+    var data: Bytes = []  // with `plain`, the bytes of the source, one for each character
+    if plain
+        data = source.to_bytes()
+    end
     var tokens: List<Token> = []
     var position = 0
     var line = first_line
@@ -491,7 +513,21 @@ function tokenize_as(source: Text, first_line: Integer, first_column: Integer, s
             column = column + position - start
             continue
         end
-        if is_name_letter(character) or character == "_"
+        if plain and (ascii_letter(data[position]) or data[position] == 95)  // a character is a byte: the word is cut from them
+            const start = position
+            while position < count and (ascii_letter(data[position]) or (data[position] >= 48 and data[position] <= 57) or data[position] == 95)
+                position = position + 1
+            end
+            const word = data.slice(start, length: position - start).to_text() else ""
+            if is_keyword(word)
+                tokens.add(inside(Kind.keyword, content: move word, line: line, column: column, depth: depth))
+            else
+                tokens.add(inside(Kind.name, content: move word, line: line, column: column, depth: depth))
+            end
+            column = column + position - start
+            continue
+        end
+        if not plain and (is_name_letter(character) or character == "_")
             const start = position
             while position < count and is_word_character(characters[position])
                 position = position + 1
