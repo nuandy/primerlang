@@ -5220,7 +5220,7 @@ main.primer:37:10 An example must be true or false, but this is Integer.
 === check: every kind of mistake (108)
 --- file main.primer
 module main
-import primer.console
+import primer.process
 import primer.files
 record P
  a: Integer
@@ -5244,8 +5244,8 @@ function add(a: Integer, b: Integer) returns Integer
  return a + b
 end
 function shout(t: Text) returns Text
- uses console
- console.print(t)
+ uses process
+ const ran = process.run("true", arguments: []) else return ""
  return t.copy()
 end
 function parse(t: Text) returns Integer fails ConversionError
@@ -5259,13 +5259,13 @@ function f() returns Text
 end
 --- check
 --- problems
-main.primer:36:10 An example cannot call Function `shout`, because it uses `console`.
+main.primer:36:10 An example cannot call Function `shout`, because it uses `process`.
 --- run
 --- problems
-main.primer:36:10 An example cannot call Function `shout`, because it uses `console`.
+main.primer:36:10 An example cannot call Function `shout`, because it uses `process`.
 --- check --effects
 --- problems
-main.primer:36:10 An example cannot call Function `shout`, because it uses `console`.
+main.primer:36:10 An example cannot call Function `shout`, because it uses `process`.
 === check: every kind of mistake (109)
 --- file main.primer
 module main
@@ -10414,7 +10414,7 @@ function twice(n: Integer) returns Integer
 end
 --- check
 --- problems
-main.primer:4:13 An example with `leaves files` is a call that gives nothing back, or true or false, but this is Integer.
+main.primer:4:13 An example with `leaves files` or `prints` is a call that gives nothing back, or true or false, but this is Integer.
 === test: `with files` and `with environment` are written before `leaves files`
 --- file main.primer
 module main
@@ -10425,7 +10425,7 @@ function twice(n: Integer) returns Integer
 end
 --- check
 --- problems
-main.primer:4:55 `with files` and `with environment` are written before `leaves files`: what an example is given, then what it leaves.
+main.primer:4:55 `with files` and `with environment` are written before `leaves files` and `prints`: what an example is given, then what it leaves.
 === test: an example sees only the environment it is given
 --- file main.primer
 module main
