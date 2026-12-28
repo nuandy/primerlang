@@ -10460,6 +10460,29 @@ end
 --- check
 --- problems
 main.primer:4:50 This map holds Text, but this value is Integer.
+=== test: a copy of a program, such as another worktree of it, uses the examples kept for the first
+--- file one/main.primer
+module main
+
+function double(n: Integer) returns Integer
+    example double(2) == 4
+    example double(5) == 10
+    return n * 2
+end
+--- file two/main.primer
+module main
+
+function double(n: Integer) returns Integer
+    example double(2) == 4
+    example double(5) == 10
+    return n * 2
+end
+--- primer test one/main.primer
+--- prints
+2 example(s) passed, 0 failed.
+--- primer test two/main.primer
+--- prints
+All 2 example(s) held when they were last tried, and nothing they reach has changed since: `primer test --all` tries them again.
 === test: with PRIMER_EXAMPLE_CACHE=0, every example is tried and none is kept
 --- file main.primer
 module main
