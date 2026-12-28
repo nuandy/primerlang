@@ -2024,6 +2024,7 @@ public function run_examples(places: List<Text>, holds: function(Integer) return
             scope_carry(inside, function_name: example_name)
             set_state_word(2032, value: memory.as_integer(kernel.list_new(4)))    // no variable, until `with environment` names some
             set_state_word(2040, value: memory.as_integer(kernel.bytes_new(64)))  // what it prints, kept for `prints`
+            random_from_start()
             outcome = example_tried(holds, number: number)
             kernel.bytes_free(memory.as_address(state_word(2040)))
             set_state_word(2040, value: 0)
@@ -2105,14 +2106,14 @@ public function example_failed(move failure: Failure)
     example_said("failed: {failure.message}")
 end
 
-// What is said of the example being tried, after it: kept at 2024 until `example_tried` takes it.
+// What is said of the example being tried, after it: kept at 1944 until `example_tried` takes it.
 function example_said(message: Text)
     uses hardware
-    const kept = state_word(2024)
+    const kept = state_word(1944)
     if kept != 0
         const before = memory.owned_text(memory.as_address(kept))
     end
-    set_state_word(2024, value: memory.as_integer(kernel.text_copy(memory.address_of(message))))
+    set_state_word(1944, value: memory.as_integer(kernel.text_copy(memory.address_of(message))))
 end
 
 // The variables an example sees (`with environment`): while it runs, a list at 2032 of their names and values,
@@ -2150,6 +2151,18 @@ function environment_dropped()
     end
     kernel.list_free(list)
     set_state_word(2032, value: 0)
+end
+
+// The random numbers of an example: the same each time it is tried, so that whether it holds does not
+// change from one try to the next. The state of `next_random`, at 1088, from a start of its own, and marked
+// as begun (at 1120).
+function random_from_start()
+    const at = memory.as_address(memory.as_integer(memory.state()) + 1088)
+    memory.write_integer(at, at: 0, value: 6364136223846793005)
+    memory.write_integer(at, at: 8, value: 1442695040888963407)
+    memory.write_integer(at, at: 16, value: 7046029254386353131)
+    memory.write_integer(at, at: 24, value: 3935559000370003845)
+    memory.write_integer(at, at: 32, value: 1)
 end
 
 // What an example prints, kept at 2040 while it runs (`run_examples`), in place of being written out.
@@ -2203,9 +2216,9 @@ function example_tried(holds: function(Integer) returns Boolean, number: Integer
         return " (stopped: {error.message})"
     end
     var said = ""  // what the example's runner or `examples_left` said of it
-    if state_word(2024) != 0
-        said = " ({memory.owned_text(memory.as_address(state_word(2024)))})"
-        set_state_word(2024, value: 0)
+    if state_word(1944) != 0
+        said = " ({memory.owned_text(memory.as_address(state_word(1944)))})"
+        set_state_word(1944, value: 0)
     end
     if answers[0]
         return "holds"
@@ -4819,6 +4832,14 @@ public function random_secure_bytes(count: Integer, line: Integer) returns Bytes
         stopped(line, message: "random.secure_bytes needs `count` ({count}) to be 0 or more.")
     end
     const made = kernel.bytes_new(count + 1)
+    if state_word(2040) != 0  // in an example: from the same start each time (`random_from_start`), as its numbers are
+        var position = 0
+        while position < count
+            kernel.bytes_add(made, byte: integer_of(next_random(line)).bit_and(255))
+            position = position + 1
+        end
+        return memory.owned_bytes(made)
+    end
     const problem = fill_random(memory.as_integer(memory.read_address(made, at: 16)), count: count)
     if problem != 0
         stopped(line, message: "random.secure_bytes could not get random bytes from the system: {system_text(problem)}.")
