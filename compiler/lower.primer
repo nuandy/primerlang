@@ -196,20 +196,20 @@ end
 
 // A kernel's functions, from the modules of the program: the first is the one with `main`.
 public function kernel(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean) returns ir.Unit fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: no_cache(), runtime_only: false, user_mode: false, optimized: true, held: [], salt: "")).inlined.unit
+    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: no_cache(), runtime_only: false, user_mode: false, optimized: true, held: [], salt: "", only: "")).inlined.unit
 end
 
 // The functions of a program for the user mode of a processor with no system that Primer knows
 // (`--target user-arm64`): a kernel's, but for what only a kernel may do (`user_halt`, `user_hash_secret`).
 public function user_program(programs: List<tree.Program>, context: Context) returns ir.Unit fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: "", traced: false, examples: false, cached: no_cache(), runtime_only: false, user_mode: true, optimized: true, held: [], salt: "")).inlined.unit
+    return (try lowered_unit(programs, context: context, platform: "", traced: false, examples: false, cached: no_cache(), runtime_only: false, user_mode: true, optimized: true, held: [], salt: "", only: "")).inlined.unit
 end
 
 // As `kernel`, or as `with_runtime` with a cache, for `primer check`: lowered to find what the native
 // backend refuses, and not optimized, since nothing is made of it. The optimizer cannot fail, so it
 // refuses nothing that this does not.
 public function checked(programs: List<tree.Program>, context: Context, platform: Text, cached: Cached) returns ir.Unit fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: platform, traced: false, examples: false, cached: cached, runtime_only: false, user_mode: false, optimized: false, held: [], salt: "")).inlined.unit
+    return (try lowered_unit(programs, context: context, platform: platform, traced: false, examples: false, cached: cached, runtime_only: false, user_mode: false, optimized: false, held: [], salt: "", only: "")).inlined.unit
 end
 
 // The functions of `primer.kernel` and of the platform, made before and kept (compiler/command.primer,
@@ -232,14 +232,14 @@ end
 // The program made with a cache of its system's runtime: its own functions alone, which call those of the
 // cache.
 public function with_runtime(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached) returns ir.Unit fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: cached, runtime_only: false, user_mode: false, optimized: true, held: [], salt: "")).inlined.unit
+    return (try lowered_unit(programs, context: context, platform: platform, traced: traced, examples: examples, cached: cached, runtime_only: false, user_mode: false, optimized: true, held: [], salt: "", only: "")).inlined.unit
 end
 
 // A program that tries its examples (`primer test`), with a cache of its system's runtime. An example whose
 // key is in `held` held when it was last tried, and is not tried again: see `example_keys`, which `salt`
 // goes into.
-public function tried_examples(programs: List<tree.Program>, context: Context, platform: Text, cached: Cached, held: List<Text>, salt: Text) returns Tried fails Unsupported
-    var lowered = try lowered_unit(programs, context: context, platform: platform, traced: false, examples: true, cached: cached, runtime_only: false, user_mode: false, optimized: true, held: held, salt: salt)
+public function tried_examples(programs: List<tree.Program>, context: Context, platform: Text, cached: Cached, held: List<Text>, salt: Text, only: Text) returns Tried fails Unsupported
+    var lowered = try lowered_unit(programs, context: context, platform: platform, traced: false, examples: true, cached: cached, runtime_only: false, user_mode: false, optimized: true, held: held, salt: salt, only: only)
     return Tried(unit: move lowered.inlined.unit, keys: move lowered.keys, skipped: lowered.skipped)
 end
 
@@ -260,10 +260,10 @@ end
 // The runtime of a system, for a cache: every function of `primer.kernel` and of the platform, and none
 // of the program's, with the small ones as they are put in their callers.
 public function runtime(programs: List<tree.Program>, context: Context, platform: Text) returns ir.Inlined fails Unsupported
-    return (try lowered_unit(programs, context: context, platform: platform, traced: false, examples: false, cached: no_cache(), runtime_only: true, user_mode: false, optimized: true, held: [], salt: "")).inlined
+    return (try lowered_unit(programs, context: context, platform: platform, traced: false, examples: false, cached: no_cache(), runtime_only: true, user_mode: false, optimized: true, held: [], salt: "", only: "")).inlined
 end
 
-function lowered_unit(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached, runtime_only: Boolean, user_mode: Boolean, optimized: Boolean, held: List<Text>, salt: Text) returns Lowered fails Unsupported
+function lowered_unit(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached, runtime_only: Boolean, user_mode: Boolean, optimized: Boolean, held: List<Text>, salt: Text, only: Text) returns Lowered fails Unsupported
     var state = Lowering(context: context.copy(), module: 0, module_name: "", steps: [], values: 0, labels: 0, rooms: 0, scopes: [], temps: [], flying: [], unwinding: false, exits: [], exit_keys: [:], open_blocks: [], loops: [], marks: [], texts: [], tables: [], needed: [], needed_by_name: [:], needed_modules: [], needed_lines: [], shower_modules: [], shower_lines: [], origin_module: "", origin_line: 0, groups: [], line: 0, memory_line: 0, print_line: 0, tasks_line: 0, failing: false, out_slot: -1, fail_slot: -1, errors: [], expected: types.Type.unknown, equalities: [], current_returns: types.Type.no_value, current_fails: [], subst: [:], copies: [], pending: [], hashes: [], showers: [], json_puts: [], json_takes: [], traced: traced, trace_puts: [], trace_takes: [], foreign: [], libraries: [], problem_module: "", lifted: [], current_name: "", layouts: [], platform: platform.copy(), task_envs: [], collecting: false, unboxed: [], adapters: 0, within_line: 0, task_wrappers: 0, failing_tasks_line: 0, limit_line: 0, problem: "", problem_line: 0, hoisted_lists: [:], fast_lists: [:], type_tags: [:], stopped_clauses: false, example_files: [], example_leaves: [], example_environment: [])
     var functions: List<ir.Function> = []
     var main = ""
@@ -289,7 +289,8 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
         state.module_name = program.name.copy()
         for place, declaration in program.functions
             // the examples of the library and of a package are tried when that is tested
-            if examples and (not program.name.contains(".") or program.name == programs[0].name)
+            // `primer test -k NAME`: only those of the functions whose name has NAME
+            if examples and (not program.name.contains(".") or program.name == programs[0].name) and (only.is_empty() or declaration.name.contains(only))
                 for written_at, sample in declaration.examples
                     state.example_files = []
                     state.example_leaves = []

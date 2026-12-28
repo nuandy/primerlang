@@ -59,6 +59,7 @@ record Setting
     checked: Boolean         // `--check-memory`: programs are made with the checked allocator (the platform's `checked_allocate`)
     debug: Boolean           // `primer build --debug`: where each statement is, for a debugger (compiler/dwarf.primer)
     every: Boolean           // `primer test --all`: every example is tried, also those that held before
+    only: Text               // `primer test -k NAME`: only the examples of the functions whose name has this, or empty
 end
 
 // A program that has been read and checked, and has no problems.
@@ -393,6 +394,21 @@ function has_main(loaded: Loaded) returns Boolean
     for one in loaded.programs[0].functions
         if one.name == "main"
             return true
+        end
+    end
+    return false
+end
+
+// Whether a function of the program itself, whose name has `only`, has an `example` (`primer test -k`).
+function has_examples_named(loaded: Loaded, only: Text) returns Boolean
+    for program in loaded.programs
+        if program.name.starts_with("primer.")
+            continue
+        end
+        for one in program.functions
+            if not one.examples.is_empty() and one.name.contains(only)
+                return true
+            end
         end
     end
     return false
@@ -966,6 +982,10 @@ function native_run(setting: Setting, path: Text, output: Text, traced: Boolean,
         said = said + "{path}: there is no `main` function to run.\n"
         return "failed"
     end
+    if examples and not setting.only.is_empty() and not has_examples_named(loaded, only: setting.only)
+        said = said + "No function of {path} whose name has `{setting.only}` has an example.\n"
+        return "failed"
+    end
     var processor = "arm64"
     if setting.host.ends_with("-x86_64")
         processor = "x86_64"
@@ -1053,7 +1073,7 @@ function program_lowered(setting: Setting, programs: List<tree.Program>, context
         end
     end
     const id = files.read("{setting.home}/primerc.id") else ""
-    var tried = try lower.tried_examples(programs, context: context, platform: "primer.{system}", cached: cached, held: held, salt: "{id.trim()} {system} {processor} {setting.checked}")
+    var tried = try lower.tried_examples(programs, context: context, platform: "primer.{system}", cached: cached, held: held, salt: "{id.trim()} {system} {processor} {setting.checked}", only: setting.only)
     if tried.skipped > 0 and tried.skipped == tried.keys.length()
         all_held = true
         console.print("All {tried.skipped} example(s) held when they were last tried, and nothing they reach has changed since: `primer test --all` tries them again.")
@@ -3092,6 +3112,7 @@ public function start(arguments: List<Text>) returns Integer
     var checked = (environment.variable("PRIMER_CHECK_MEMORY") else "") == "1"
     var debug = false  // `primer build --debug FILE`
     var every = false  // `primer test --all FILE`
+    var only = ""      // `primer test -k NAME FILE`
     var flagged = true
     while flagged and given.length() > 1
         flagged = false
@@ -3107,9 +3128,14 @@ public function start(arguments: List<Text>) returns Integer
             every = true
             given.remove_at(1)
             flagged = true
+        else if given[0] == "test" and given[1] == "-k" and given.length() > 3
+            only = given[2].copy()
+            given.remove_at(2)
+            given.remove_at(1)
+            flagged = true
         end
     end
-    const setting = Setting(home: arguments[0].copy(), work: arguments[1].copy(), compiler: arguments[2].copy(), shelf: environment.variable("PRIMER_SHELF") else "", signing_key: signing_key_file(), own_key_folder: (environment.variable("PRIMER_SIGNING_KEY") else "").is_empty(), host: environment.variable("PRIMER_HOST") else "", checked: checked, debug: debug, every: every)
+    const setting = Setting(home: arguments[0].copy(), work: arguments[1].copy(), compiler: arguments[2].copy(), shelf: environment.variable("PRIMER_SHELF") else "", signing_key: signing_key_file(), own_key_folder: (environment.variable("PRIMER_SIGNING_KEY") else "").is_empty(), host: environment.variable("PRIMER_HOST") else "", checked: checked, debug: debug, every: every, only: move only)
     var said = ""
     const next = perform(setting, arguments: given, said: change said)
     said = plainly(said)
