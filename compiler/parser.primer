@@ -782,18 +782,35 @@ function parse_function(change cursor: Cursor) returns tree.FunctionDecl fails P
         fail problem(cursor, message: "`where` is written before `uses`.")
     end
     var examples: List<tree.Expr> = []
+    var worlds: List<tree.ExampleWorld> = []
     while true
         skip_newlines(change cursor)
         if not accept(change cursor, symbol: "example")
             break
         end
         examples.add(try parse_expression(change cursor))
+        var files: List<tree.Expr> = []
+        if at_word(cursor, word: "with") and name_ahead(cursor, ahead: 1, word: "files")  // `with files [...]`
+            advance(change cursor)
+            advance(change cursor)
+            files.add(try parse_expression(change cursor))
+        end
+        var leaves: List<tree.Expr> = []
+        if at_word(cursor, word: "leaves") and name_ahead(cursor, ahead: 1, word: "files")  // `leaves files [...]`
+            advance(change cursor)
+            advance(change cursor)
+            leaves.add(try parse_expression(change cursor))
+        end
+        if at_word(cursor, word: "with") and name_ahead(cursor, ahead: 1, word: "files")
+            fail problem(cursor, message: "`with files` is written before `leaves files`: what an example is given, then what it leaves.")
+        end
+        worlds.add(tree.ExampleWorld(files: move files, leaves: move leaves))
         try end_line(change cursor)
     end
     const body = try parse_block(change cursor, terminators: ["end"], opener_line: start_line, opener_column: start_column, what: "Function `{name.text}`")
     try expect(change cursor, symbol: "end", context: "")
     try end_line(change cursor)
-    return tree.FunctionDecl(name: move name.text, public: false, type_params: move type_params, params: move params, returns: move return_type, fails: move fail_type, uses: move effects, scopes: move scopes, passes: move passes, constraints: move constraints, examples: move examples, body: move body, foreign: false, line: name.line, column: name.column)
+    return tree.FunctionDecl(name: move name.text, public: false, type_params: move type_params, params: move params, returns: move return_type, fails: move fail_type, uses: move effects, scopes: move scopes, passes: move passes, constraints: move constraints, examples: move examples, worlds: move worlds, body: move body, foreign: false, line: name.line, column: name.column)
 end
 
 // A function of a C library: `foreign function name(...) returns Type`, and under it the `uses` lines
@@ -846,7 +863,7 @@ function parse_foreign(change cursor: Cursor) returns tree.FunctionDecl fails Pa
     if not at_end(cursor) and not another
         fail problem(cursor, message: "A foreign function is its first line and its `uses` lines, and nothing more: what it does is written in C.")
     end
-    return tree.FunctionDecl(name: move name.text, public: false, type_params: [], params: move params, returns: move return_type, fails: [], uses: move effects, scopes: move scopes, passes: [], constraints: [], examples: [], body: [], foreign: true, line: name.line, column: name.column)
+    return tree.FunctionDecl(name: move name.text, public: false, type_params: [], params: move params, returns: move return_type, fails: [], uses: move effects, scopes: move scopes, passes: [], constraints: [], examples: [], worlds: [], body: [], foreign: true, line: name.line, column: name.column)
 end
 
 function parse_type(change cursor: Cursor) returns tree.TypeRef fails ParseError

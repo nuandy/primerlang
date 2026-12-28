@@ -106,6 +106,8 @@ record Lowering
     fast_lists: Map<Text, Integer>          // pre-checked `list:base:index` -> slice base pointer (no bounds/overflow check needed)
     type_tags: Map<Text, Integer>           // canonical concrete type key -> unique runtime type tag for interface inspection
     stopped_clauses: Boolean                // a `stopped` clause was lowered, whose `Stopped` has a line in it (`example_keys`)
+    example_files: List<tree.Expr>          // the `with files` of the example being lowered: put in its folder before it is tried
+    example_leaves: List<tree.Expr>         // and its `leaves files`: what its folder must hold after it
 end
 
 // A list whose pointer, count and items do not change in the loop being lowered, read once before it.
@@ -261,7 +263,7 @@ public function runtime(programs: List<tree.Program>, context: Context, platform
 end
 
 function lowered_unit(programs: List<tree.Program>, context: Context, platform: Text, traced: Boolean, examples: Boolean, cached: Cached, runtime_only: Boolean, user_mode: Boolean, optimized: Boolean, held: List<Text>, salt: Text) returns Lowered fails Unsupported
-    var state = Lowering(context: context.copy(), module: 0, module_name: "", steps: [], values: 0, labels: 0, rooms: 0, scopes: [], temps: [], flying: [], unwinding: false, exits: [], exit_keys: [:], open_blocks: [], loops: [], marks: [], texts: [], tables: [], needed: [], needed_by_name: [:], needed_modules: [], needed_lines: [], shower_modules: [], shower_lines: [], origin_module: "", origin_line: 0, groups: [], line: 0, memory_line: 0, print_line: 0, tasks_line: 0, failing: false, out_slot: -1, fail_slot: -1, errors: [], expected: types.Type.unknown, equalities: [], current_returns: types.Type.no_value, current_fails: [], subst: [:], copies: [], pending: [], hashes: [], showers: [], json_puts: [], json_takes: [], traced: traced, trace_puts: [], trace_takes: [], foreign: [], libraries: [], problem_module: "", lifted: [], current_name: "", layouts: [], platform: platform.copy(), task_envs: [], collecting: false, unboxed: [], adapters: 0, within_line: 0, task_wrappers: 0, failing_tasks_line: 0, limit_line: 0, problem: "", problem_line: 0, hoisted_lists: [:], fast_lists: [:], type_tags: [:], stopped_clauses: false)
+    var state = Lowering(context: context.copy(), module: 0, module_name: "", steps: [], values: 0, labels: 0, rooms: 0, scopes: [], temps: [], flying: [], unwinding: false, exits: [], exit_keys: [:], open_blocks: [], loops: [], marks: [], texts: [], tables: [], needed: [], needed_by_name: [:], needed_modules: [], needed_lines: [], shower_modules: [], shower_lines: [], origin_module: "", origin_line: 0, groups: [], line: 0, memory_line: 0, print_line: 0, tasks_line: 0, failing: false, out_slot: -1, fail_slot: -1, errors: [], expected: types.Type.unknown, equalities: [], current_returns: types.Type.no_value, current_fails: [], subst: [:], copies: [], pending: [], hashes: [], showers: [], json_puts: [], json_takes: [], traced: traced, trace_puts: [], trace_takes: [], foreign: [], libraries: [], problem_module: "", lifted: [], current_name: "", layouts: [], platform: platform.copy(), task_envs: [], collecting: false, unboxed: [], adapters: 0, within_line: 0, task_wrappers: 0, failing_tasks_line: 0, limit_line: 0, problem: "", problem_line: 0, hoisted_lists: [:], fast_lists: [:], type_tags: [:], stopped_clauses: false, example_files: [], example_leaves: [])
     var functions: List<ir.Function> = []
     var main = ""
     var main_gives = false
@@ -273,10 +275,11 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
     // most of them a program does not reach. Each by its symbol: its module, and its place there. With no
     // system under the program, so are those of the standard modules: it can use the ones that need no system.
     var deferred: Map<Text, List<Integer>> = [:]
-    var reached_from: Map<Text, Text> = [:]  // and then what reaches each first, for the message about one that does need it
-    var later = context.later.copy()         // their functions are checked as they are lowered (`checker.check_later`)
+    var reached_from: Map<Text, Text> = [:]   // and then what reaches each first, for the message about one that does need it
+    var later = context.later.copy()          // their functions are checked as they are lowered (`checker.check_later`)
     const cached_names = cached.names.to_set()
-    var places: List<Text> = []              // `primer test`: where each example is, as the runner of examples says it
+    var places: List<Text> = []               // `primer test`: where each example is, as the runner of examples says it
+    var failing_examples: List<Boolean> = []  // and whether it uses `try`, so that it fails with a `Failure`
     for position, program in programs
         if runtime_only and program.name != "primer.kernel" and program.name != platform  // the system's runtime alone
             continue
@@ -286,8 +289,15 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
         for place, declaration in program.functions
             // the examples of the library and of a package are tried when that is tested
             if examples and (not program.name.contains(".") or program.name == programs[0].name)
-                for sample in declaration.examples
-                    functions.add(example_function(change state, declaration: declaration, info: info_of(state, declaration: declaration), sample: sample, number: places.length()))
+                for written_at, sample in declaration.examples
+                    state.example_files = []
+                    state.example_leaves = []
+                    if written_at < declaration.worlds.length()
+                        state.example_files = declaration.worlds[written_at].files.copy()
+                        state.example_leaves = declaration.worlds[written_at].leaves.copy()
+                    end
+                    failing_examples.add(uses_try(sample))
+                    functions.add(example_function(change state, declaration: declaration, info: info_of(state, declaration: declaration), sample: sample, number: places.length(), failing: uses_try(sample)))
                     places.add("{program.name}, line {sample.line}: example in `{declaration.name}`")
                     if not state.problem.is_empty()
                         fail Unsupported(message: problem_message(state.problem), module: state.problem_module.copy(), line: state.problem_line)
@@ -329,7 +339,7 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
     if examples  // `primer test`: a `main` of its own, which tries them
         state.module = 0
         state.module_name = programs[0].name.copy()
-        functions.add(example_chooser(change state, numbers: range(0, to: places.length() - 1)))
+        functions.add(example_chooser(change state, numbers: range(0, to: places.length() - 1), failing: failing_examples))
         functions.add(examples_main(change state, places: places))
         main = "primer_examples_main"
         main_gives = true
@@ -586,7 +596,7 @@ function lowered_unit(programs: List<tree.Program>, context: Context, platform: 
         if skipped > 0
             for position, one in functions.copy()
                 if one.name == "primer_example_at"
-                    functions[position] = example_chooser(change state, numbers: numbers)
+                    functions[position] = example_chooser(change state, numbers: numbers, failing: failing_examples)
                 else if one.name == "primer_examples_main"
                     functions[position] = examples_main(change state, places: tried)
                 end
@@ -854,12 +864,15 @@ end
 // where each is, and a function that tries the one at a place (`primer_example_at`).
 
 // An example, as a function of its own that gives back whether it holds.
-function example_function(change state: Lowering, declaration: tree.FunctionDecl, info: checker.FunctionInfo, sample: tree.Expr, number: Integer) returns ir.Function
+function example_function(change state: Lowering, declaration: tree.FunctionDecl, info: checker.FunctionInfo, sample: tree.Expr, number: Integer, failing: Boolean) returns ir.Function
     var alone = info.copy()
     alone.parameters = []
     alone.modes = []
     alone.returns = types.Type.boolean
     alone.fails = []
+    if failing  // what `try` passes on, made a `Failure`, goes to the runner (`example_chooser`)
+        alone.fails = [types.plain("Failure")]
+    end
     alone.effects = []
     alone.is_method = false
     alone.generic = []
@@ -870,6 +883,96 @@ function example_function(change state: Lowering, declaration: tree.FunctionDecl
     shaped.line = sample.line
     shaped.body = [tree.Stmt(kind: tree.StmtKind.return_statement(value: [sample.copy()]), line: sample.line, column: sample.column)]
     return function_of(change state, declaration: shaped, info: alone, name: "primer_example_{number}")
+end
+
+// Whether an example passes a failure on with `try`, outside an anonymous function, whose own it would be.
+function uses_try(e: tree.Expr) returns Boolean
+    match e.kind
+        case else_expression(subject, handler)
+            match handler
+                case pass_on
+                    return true
+                case fallback(value)
+                    return uses_try(subject) or uses_try(value)
+                else
+                    return uses_try(subject)
+            end
+        case binary(operator, left, right)
+            return uses_try(left) or uses_try(right)
+        case unary(operator, operand)
+            return uses_try(operand)
+        case move_expression(operand)
+            return uses_try(operand)
+        case field(target, name, type_arguments)
+            return uses_try(target)
+        case index(target, position)
+            return uses_try(target) or uses_try(position)
+        case call(callee, arguments)
+            for argument in arguments
+                if uses_try(argument.value)
+                    return true
+                end
+            end
+            return uses_try(callee)
+        case list(items)
+            return items.any(function(item) uses_try(item))
+        case map(pairs)
+            return pairs.any(function(pair) uses_try(pair.key) or uses_try(pair.value))
+        case text(parts)
+            for part in parts
+                match part
+                    case code(inside)
+                        if uses_try(inside)
+                            return true
+                        end
+                    else
+                end
+            end
+            return false
+        case type_check(subject, target, cast)
+            return uses_try(subject)
+        else
+            return false
+    end
+end
+
+// An example with `leaves files`: the example, which gives nothing back or whether it holds, and then whether
+// its folder holds each file as `leaves files` says, all of which it must for the example to hold
+// (the platform's `examples_left`).
+function example_leaving(change state: Lowering, sample: tree.Expr, leaves: List<tree.Expr>)
+    state.line = sample.line
+    state.temps.add([])
+    var mark = state.flying.length()
+    var holds = whole(change state, number: 1)
+    if type_of(state, e: sample) == types.Type.boolean
+        holds = borrow(change state, e: sample)
+    else
+        const made = borrow(change state, e: sample)
+    end
+    landed(change state, mark: mark)
+    var finished = state.temps[state.temps.length() - 1].copy()
+    state.temps.remove_at(state.temps.length() - 1)
+    free_owned(change state, items: finished)
+    for files in leaves
+        state.line = files.line
+        state.temps.add([])
+        mark = state.flying.length()
+        const wanted = borrow(change state, e: files)
+        const left = fresh(change state)
+        step(change state, made: ir.Step.call(into: left, name: platform_function(change state, name: "examples_left", line: files.line), arguments: [wanted, line_value(change state, line: files.line)]))
+        holds = operated(change state, operator: "bits_and", left: holds, right: left, line: 0)
+        landed(change state, mark: mark)
+        finished = state.temps[state.temps.length() - 1].copy()
+        state.temps.remove_at(state.temps.length() - 1)
+        free_owned(change state, items: finished)
+    end
+    leave_scopes(change state, first: 0)
+    if state.failing
+        step(change state, made: ir.Step.store(address: state.out_slot, value: holds, bits: 64))
+        step(change state, made: ir.Step.give(value: whole(change state, number: 1)))
+    else
+        step(change state, made: ir.Step.give(value: holds))
+    end
 end
 
 // The key of each example of a program that tries them (`primer test`): what decides whether it holds. An
@@ -1010,7 +1113,7 @@ function numbered_text(texts: List<Text>, number: Integer) returns Text
 end
 
 // Tries the example at a place: whether it holds.
-function example_chooser(change state: Lowering, numbers: List<Integer>) returns ir.Function
+function example_chooser(change state: Lowering, numbers: List<Integer>, failing: List<Boolean>) returns ir.Function
     state.rooms = 0
     state.steps = []
     state.values = 1
@@ -1021,7 +1124,24 @@ function example_chooser(change state: Lowering, numbers: List<Integer>) returns
     for position, chosen in numbers  // the example at a place of those tried: its number among them all
         const other = fresh_label(change state)
         step(change state, made: ir.Step.jump_if_zero(value: comparison(change state, operator: "==", left: number, right: whole(change state, number: position)), target: other))
-        step(change state, made: ir.Step.give(value: called(change state, name: "primer_example_{chosen}", arguments: [])))
+        if chosen < failing.length() and failing[chosen]  // given where its result and its failure go
+            const result = whole(change state, number: 0)
+            const failure = whole(change state, number: 0)
+            const result_place = fresh(change state)
+            step(change state, made: ir.Step.frame_address(into: result_place, of: result))
+            const failure_place = fresh(change state)
+            step(change state, made: ir.Step.frame_address(into: failure_place, of: failure))
+            const ok = fresh(change state)
+            step(change state, made: ir.Step.call(into: ok, name: "primer_example_{chosen}", arguments: [result_place, failure_place]))
+            const failed = fresh_label(change state)
+            step(change state, made: ir.Step.jump_if_zero(value: ok, target: failed))
+            step(change state, made: ir.Step.give(value: result))
+            step(change state, made: ir.Step.label(number: failed))  // it does not hold, and says what it failed with
+            step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "example_failed", line: 0), arguments: [failure]))
+            step(change state, made: ir.Step.give(value: whole(change state, number: 0)))
+        else
+            step(change state, made: ir.Step.give(value: called(change state, name: "primer_example_{chosen}", arguments: [])))
+        end
         step(change state, made: ir.Step.label(number: other))
     end
     step(change state, made: ir.Step.give(value: whole(change state, number: 0)))
@@ -2101,8 +2221,31 @@ function function_of(change state: Lowering, declaration: tree.FunctionDecl, inf
     state.exit_keys = [:]
     state.open_blocks = []
     state.unwinding = not state.platform.is_empty()
-    for one in declaration.body
-        statement(change state, s: one)
+    const given = state.example_files.copy()  // an example's own, and not of a function lowered inside it
+    state.example_files = []
+    const leaves = state.example_leaves.copy()
+    state.example_leaves = []
+    for files in given                        // `with files`: written in the folder it runs in (the platform's `run_examples`), as a statement is
+        state.line = files.line
+        state.temps.add([])
+        const mark = state.flying.length()
+        const given_files = borrow(change state, e: files)
+        step(change state, made: ir.Step.call(into: -1, name: platform_function(change state, name: "examples_put", line: files.line), arguments: [given_files, line_value(change state, line: files.line)]))
+        landed(change state, mark: mark)
+        const finished = state.temps[state.temps.length() - 1].copy()
+        state.temps.remove_at(state.temps.length() - 1)
+        free_owned(change state, items: finished)
+    end
+    if not leaves.is_empty()  // `leaves files`: the example, whose one statement is `return` of it, and then its folder
+        match declaration.body[0].kind
+            case return_statement(value)
+                example_leaving(change state, sample: value[0], leaves: leaves)
+            else
+        end
+    else
+        for one in declaration.body
+            statement(change state, s: one)
+        end
     end
     if not checker.terminates(declaration.body)
         free_owned(change state, items: state.scopes[0].owned.copy())

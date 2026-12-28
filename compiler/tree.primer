@@ -254,17 +254,25 @@ public record FunctionDecl
     public: Boolean
     type_params: List<TypeParam>
     params: List<Param>
-    returns: List<TypeRef>  // empty, or the one type the function returns
-    fails: List<TypeRef>    // empty, or the one type the function fails with
+    returns: List<TypeRef>      // empty, or the one type the function returns
+    fails: List<TypeRef>        // empty, or the one type the function fails with
     uses: List<Effect>
     scopes: List<Scope>
-    passes: List<Effect>    // the parameters of `uses what answer uses`: it uses whatever the function given there uses
+    passes: List<Effect>        // the parameters of `uses what answer uses`: it uses whatever the function given there uses
     constraints: List<Constraint>
     examples: List<Expr>
+    worlds: List<ExampleWorld>  // what each example is given, in the same order
     body: List<Stmt>
-    foreign: Boolean        // a function of a C library: `foreign function`, which has a signature and no body
+    foreign: Boolean            // a function of a C library: `foreign function`, which has a signature and no body
     line: Integer
     column: Integer
+end
+
+// What an example is given, written after it: `with files ["notes/a.txt": "hi"]`, a Map<Text, Text> of
+// the files in the folder it runs in; and what it must leave there: `leaves files ["notes/a.txt": "hi"]`.
+public record ExampleWorld
+    files: List<Expr>   // empty, or the map
+    leaves: List<Expr>  // empty, or the map
 end
 
 public record Import

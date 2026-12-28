@@ -2003,13 +2003,24 @@ end
 
 public function run_examples(places: List<Text>, holds: function(Integer) returns Boolean) returns Integer
     uses hardware
-    set_state_word(848, value: 1)  // one task at a time, so that an example goes the same way every time
-    set_state_word(976, value: 1)  // virtual clock: examples that use clock run instantly
+    set_state_word(848, value: 1)           // one task at a time, so that an example goes the same way every time
+    set_state_word(976, value: 1)           // virtual clock: examples that use clock run instantly
     var passed = 0
     var failed = 0
+    const here = folder_now()               // the folder the program runs in, which each example leaves for its own
+    const inside = "files under \"./\"\n."  // the scope every call of an example carries
+    const example_name = "!example"         // for what `outside` says
     for number, place in places
         set_state_word(984, value: 0)  // reset virtual clock to 0.0 for each example
-        const outcome = example_tried(holds, number: number)
+        var outcome = " (stopped: no folder could be made for it to run in)"
+        const folder = temporary(true, noted: false) else ""
+        if not here.is_empty() and not folder.is_empty() and change_folder(folder)
+            scope_carry(inside, function_name: example_name)
+            outcome = example_tried(holds, number: number)
+            scope_uncarry()
+            const back = change_folder(here)
+            const gone = remove_tree(path_bytes(folder))
+        end
         if outcome == "holds"
             passed = passed + 1
         else
@@ -2024,6 +2035,92 @@ public function run_examples(places: List<Text>, holds: function(Integer) return
     return 0
 end
 
+// ----- the folder of an example (`primer test`) -----
+//
+// Each example runs in a folder of its own, made empty for it in the temporary folder of the machine, as the
+// folder the program runs in. A path that leaves it is refused as one outside `files under "./"`, a scope
+// that every call of the example carries (`scope_carry`), and so is a link that leads out of it: what an
+// example reads is what it was given and what it wrote, and nothing it does reaches another file of the
+// machine. The folder is removed when the example ends.
+
+// The files an example is given (`with files`): a path in its folder -> what the file holds, written there
+// with the folders they are in. A path that leaves the folder stops the example.
+public function examples_put(files: Map<Text, Text>, line: Integer)
+    uses hardware
+    for path, contents in files
+        if path.starts_with("/") or path.split("/").contains("..")
+            stopped(line, message: "An example is given the files of the folder it runs in, and {path} is outside it.")
+        end
+        const parts = path.split("/")
+        var folder = ""
+        var position = 0
+        while position < parts.length() - 1
+            if not parts[position].is_empty()
+                if not folder.is_empty()
+                    folder = folder + "/"
+                end
+                folder = folder + parts[position]
+                if not files_is_folder(folder, scope: "")
+                    files_make_folder(folder, scope: "", line: line) else stopped(line, message: "The files of this example cannot be written: {error.message}.")
+                end
+            end
+            position = position + 1
+        end
+        files_write(path, contents: contents, scope: "") else stopped(line, message: "The files of this example cannot be written: {error.message}.")
+    end
+end
+
+// Whether the folder of an example holds each file as `leaves files` says. The first that does not is said
+// with the example (`example_tried`).
+public function examples_left(files: Map<Text, Text>, line: Integer) returns Boolean
+    uses hardware
+    for path, wanted in files
+        const found = files_read(path, scope: "") else
+            example_said("{path} is not there, and `leaves files` says it holds \"{wanted}\"")
+            return false
+        end
+        if found != wanted
+            example_said("{path} holds \"{found}\", and `leaves files` says \"{wanted}\"")
+            return false
+        end
+    end
+    return true
+end
+
+// An example that passed a failure on with `try`, given by its runner (lower.example_chooser): it does not
+// hold, and what it failed with is said with it.
+public function example_failed(move failure: Failure)
+    uses hardware
+    example_said("failed: {failure.message}")
+end
+
+// What is said of the example being tried, after it: kept at 2024 until `example_tried` takes it.
+function example_said(message: Text)
+    uses hardware
+    const kept = state_word(2024)
+    if kept != 0
+        const before = memory.owned_text(memory.as_address(kept))
+    end
+    set_state_word(2024, value: memory.as_integer(kernel.text_copy(memory.address_of(message))))
+end
+
+function change_folder(path: Text) returns Boolean
+    return call(49, first: path_bytes(path), second: 0, third: 0) >= 0  // chdir
+end
+
+function folder_now() returns Text
+    uses hardware
+    const room = allocate(4096)
+    const got = call(17, first: room, second: 4096, third: 0)  // getcwd
+    if got < 0
+        free(room)
+        return ""
+    end
+    const here = memory.owned_text(kernel.text_from(memory.as_address(room), length: zero_ended(room)))
+    free(room)
+    return here
+end
+
 // What trying one example came to: "holds", empty text when it is not true, or why it stopped the program.
 function example_tried(holds: function(Integer) returns Boolean, number: Integer) returns Text
     var answers: List<Boolean> = []
@@ -2032,10 +2129,15 @@ function example_tried(holds: function(Integer) returns Boolean, number: Integer
     end into answers stopped
         return " (stopped: {error.message})"
     end
+    var said = ""  // what the example's runner or `examples_left` said of it
+    if state_word(2024) != 0
+        said = " ({memory.owned_text(memory.as_address(state_word(2024)))})"
+        set_state_word(2024, value: 0)
+    end
     if answers[0]
         return "holds"
     end
-    return ""
+    return said
 end
 
 function example_answer(holds: function(Integer) returns Boolean, number: Integer) returns Boolean
@@ -5614,18 +5716,18 @@ end
 public function files_temporary_folder() returns Text fails FileError
     uses hardware
     checkpoint()  // where a task may be stopped
-    return try temporary(true)
+    return try temporary(true, noted: true)
 end
 
 public function files_temporary_file() returns Text fails FileError
     uses hardware
     checkpoint()  // where a task may be stopped
-    return try temporary(false)
+    return try temporary(false, noted: true)
 end
 
 // A new folder (0700) or file (0600) in TMPDIR, or /tmp, named `primer-` and six letters or digits nobody
 // can guess, as `mkdtemp` and `mkstemp` name them. It is removed when the program ends, with everything in it.
-function temporary(folder: Boolean) returns Text fails FileError
+function temporary(folder: Boolean, noted: Boolean) returns Text fails FileError
     uses hardware
     var base = variable("TMPDIR") else ""
     if not base.starts_with("/")
@@ -5673,6 +5775,9 @@ function temporary(folder: Boolean) returns Text fails FileError
         fail FileError(message: "Cannot make a temporary {what} in {base}: {system_text(problem)}")
     end
     const real = real_path(name)
+    if not noted  // an example's folder (`run_examples`), which its scope applies in, as a temporary one of the program's would not
+        return real
+    end
     lock(1776)
     const place = memory.as_address(memory.as_integer(memory.state()) + 1760)
     if memory.read_integer(place, at: 0) == 0
@@ -7660,6 +7765,9 @@ end
 // call is written in (`function_name` empty), or of one whose scope came with a call.
 function outside(scope: Text, function_name: Text) returns Text
     const written = scope.split("\n")[0]
+    if function_name == "!example"  // the scope of an example's folder (`run_examples`)
+        return ": it is outside the folder that an example runs in, which is all an example may use"
+    end
     if function_name.is_empty()
         return ": it is outside `{written}`, which is all this function may use"
     end

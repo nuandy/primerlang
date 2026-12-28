@@ -3373,9 +3373,28 @@ function check_function(change state: State, world: World, declaration: tree.Fun
     state.loops = []
     state.in_example = true
     state.scopes = [[:]]
-    for sample in declaration.examples
-        const found = check_expr(change state, world: world, e: sample, expected: types.Type.boolean, consumed: false)
-        if not types.assignable(found, target: types.Type.boolean)
+    for position, sample in declaration.examples
+        var leaves = false
+        if position < declaration.worlds.length()
+            var maps = declaration.worlds[position].files.copy()  // `with files [...]` and `leaves files [...]`: a path -> what the file holds
+            maps.add_all(declaration.worlds[position].leaves)
+            leaves = not declaration.worlds[position].leaves.is_empty()
+            for given in maps
+                const wanted = types.Type.map(key: types.Type.text, value: types.Type.text)
+                const files_type = check_expr(change state, world: world, e: given, expected: wanted, consumed: false)
+                if not types.assignable(files_type, target: wanted)
+                    report(change state, line: given.line, column: given.column, message: "The files of an example are a map from each path to what the file holds, a Map<Text, Text>, but this is {types.show(files_type)}.")
+                end
+            end
+        end
+        var expected = types.Type.boolean
+        if leaves  // a call that gives nothing back may be tried for the files it leaves
+            expected = types.Type.unknown
+        end
+        const found = check_expr(change state, world: world, e: sample, expected: expected, consumed: false)
+        if leaves and found != types.Type.no_value and not types.assignable(found, target: types.Type.boolean)
+            report(change state, line: sample.line, column: sample.column, message: "An example with `leaves files` is a call that gives nothing back, or true or false, but this is {types.show(found)}.")
+        else if not leaves and not types.assignable(found, target: types.Type.boolean)
             report(change state, line: sample.line, column: sample.column, message: "An example must be true or false, but this is {types.show(found)}.")
         end
     end
@@ -3412,6 +3431,14 @@ function check_function(change state: State, world: World, declaration: tree.Fun
     end
     for sample in declaration.examples
         stray_in(change state, e: sample)
+    end
+    for given in declaration.worlds
+        for files in given.files
+            stray_in(change state, e: files)
+        end
+        for files in given.leaves
+            stray_in(change state, e: files)
+        end
     end
     stray_in_block(change state, statements: declaration.body)
     state.type_scope = []
@@ -3617,8 +3644,11 @@ public function is_anonymous(e: tree.Expr) returns Boolean
 end
 
 function current_fail_type(state: State) returns List<types.Type>
-    if state.in_example
+    if state.in_example and in_anonymous(state)
         return []
+    end
+    if state.in_example  // `try` in an example: a failure, made a `Failure`, and then the example does not hold
+        return [types.plain("Failure")]
     end
     return state.current.fails.copy()
 end
@@ -3806,7 +3836,9 @@ end
 // Notes that the effect is needed. False if the function being checked may not use it at all.
 function effect_declared(change state: State, line: Integer, column: Integer, effect: Text, what: Text) returns Boolean
     if state.in_example
-        if effect != "log" and effect != "clock"  // an example may call a function that logs or uses the virtual clock
+        // an example may call a function that logs, uses the virtual clock, or uses files, in the folder of its own
+        // that it runs in
+        if effect != "log" and effect != "clock" and effect != "files"
             report(change state, line: line, column: column, message: "An example cannot call {what}, because it uses `{effect}`.")
         end
         return false
