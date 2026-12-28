@@ -807,15 +807,25 @@ function parse_function(change cursor: Cursor) returns tree.FunctionDecl fails P
             end
         end
         var leaves: List<tree.Expr> = []
-        if at_word(cursor, word: "leaves") and name_ahead(cursor, ahead: 1, word: "files")  // `leaves files [...]`
-            advance(change cursor)
-            advance(change cursor)
-            leaves.add(try parse_expression(change cursor))
+        var prints: List<tree.Expr> = []
+        more = true
+        while more  // `leaves files [...]` and `prints "..."`, each once, in either order
+            more = false
+            if at_word(cursor, word: "leaves") and name_ahead(cursor, ahead: 1, word: "files") and leaves.is_empty()
+                advance(change cursor)
+                advance(change cursor)
+                leaves.add(try parse_expression(change cursor))
+                more = true
+            else if at_word(cursor, word: "prints") and prints.is_empty()
+                advance(change cursor)
+                prints.add(try parse_expression(change cursor))
+                more = true
+            end
         end
         if at_word(cursor, word: "with") and (name_ahead(cursor, ahead: 1, word: "files") or name_ahead(cursor, ahead: 1, word: "environment"))
-            fail problem(cursor, message: "`with files` and `with environment` are written before `leaves files`: what an example is given, then what it leaves.")
+            fail problem(cursor, message: "`with files` and `with environment` are written before `leaves files` and `prints`: what an example is given, then what it leaves.")
         end
-        worlds.add(tree.ExampleWorld(files: move files, environment: move environment, leaves: move leaves))
+        worlds.add(tree.ExampleWorld(files: move files, environment: move environment, leaves: move leaves, prints: move prints))
         try end_line(change cursor)
     end
     const body = try parse_block(change cursor, terminators: ["end"], opener_line: start_line, opener_column: start_column, what: "Function `{name.text}`")

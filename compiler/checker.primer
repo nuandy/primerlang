@@ -3385,7 +3385,13 @@ function check_function(change state: State, world: World, declaration: tree.Fun
                     report(change state, line: given.line, column: given.column, message: "The environment of an example is a map from each name to its value, a Map<Text, Text>, but this is {types.show(found_type)}.")
                 end
             end
-            leaves = not declaration.worlds[position].leaves.is_empty()
+            leaves = not declaration.worlds[position].leaves.is_empty() or not declaration.worlds[position].prints.is_empty()
+            for given in declaration.worlds[position].prints  // `prints "..."`: what the example prints
+                const printed_type = check_expr(change state, world: world, e: given, expected: types.Type.text, consumed: false)
+                if not types.assignable(printed_type, target: types.Type.text)
+                    report(change state, line: given.line, column: given.column, message: "What an example prints is a Text, but this is {types.show(printed_type)}.")
+                end
+            end
             for given in maps
                 const wanted = types.Type.map(key: types.Type.text, value: types.Type.text)
                 const files_type = check_expr(change state, world: world, e: given, expected: wanted, consumed: false)
@@ -3400,7 +3406,7 @@ function check_function(change state: State, world: World, declaration: tree.Fun
         end
         const found = check_expr(change state, world: world, e: sample, expected: expected, consumed: false)
         if leaves and found != types.Type.no_value and not types.assignable(found, target: types.Type.boolean)
-            report(change state, line: sample.line, column: sample.column, message: "An example with `leaves files` is a call that gives nothing back, or true or false, but this is {types.show(found)}.")
+            report(change state, line: sample.line, column: sample.column, message: "An example with `leaves files` or `prints` is a call that gives nothing back, or true or false, but this is {types.show(found)}.")
         else if not leaves and not types.assignable(found, target: types.Type.boolean)
             report(change state, line: sample.line, column: sample.column, message: "An example must be true or false, but this is {types.show(found)}.")
         end
@@ -3448,6 +3454,9 @@ function check_function(change state: State, world: World, declaration: tree.Fun
         end
         for variables in given.environment
             stray_in(change state, e: variables)
+        end
+        for printed in given.prints
+            stray_in(change state, e: printed)
         end
     end
     stray_in_block(change state, statements: declaration.body)
@@ -3847,8 +3856,9 @@ end
 function effect_declared(change state: State, line: Integer, column: Integer, effect: Text, what: Text) returns Boolean
     if state.in_example
         // an example may call a function that logs, uses the virtual clock, uses files, in the folder of its own
-        // that it runs in, or reads the environment it is given
-        if effect != "log" and effect != "clock" and effect != "files" and effect != "environment"
+        // that it runs in, reads the environment it is given, prints, which is kept for `prints`, or uses random
+        // numbers, which are the same each time it is tried
+        if effect != "log" and effect != "clock" and effect != "files" and effect != "environment" and effect != "console" and effect != "random"
             report(change state, line: line, column: column, message: "An example cannot call {what}, because it uses `{effect}`.")
         end
         return false

@@ -26,6 +26,7 @@ import format
 import insight
 import lexer
 import library
+import parser
 import project
 import tree
 
@@ -523,6 +524,163 @@ end
 
 // The file in the layout: one change that puts the new text in place of the old. Nothing for a file
 // that is in the layout already, or that is not well formed and so has none.
+// ----- the outline of a file, and what of it can be folded -----
+
+// A declaration as an editor's outline shows it: its name, its kind as the protocol numbers them, and where
+// it is, from its first line to its `end`.
+record Declared
+    name: Text
+    kind: Integer  // 12 a function, 6 a method, 23 a record, 10 a variant, 11 an interface
+    line: Integer  // as the compiler counts: from 1
+    column: Integer
+end
+
+// The declarations of a file, in the order they are written (textDocument/documentSymbol). Empty while the
+// file cannot be read as a program.
+function outline(desk: Desk, params: json.Value) returns json.Value
+    const address = params.get("textDocument").get("uri").as_text() else return json.Value.list(items: [])
+    const path = url.to_path(address) else return json.Value.list(items: [])
+    const written = desk.open.get(path) else return json.Value.list(items: [])
+    const program = parser.parse(written) else return json.Value.list(items: [])
+    const found = declared_in(program)
+    const lines = lines_of(written)
+    var symbols: List<json.Value> = []
+    for one in found
+        const last = declaration_end(lines, line: one.line)
+        const whole = object_of(["start": position_of(one.line - 1, units: 0), "end": position_of(last - 1, units: units_of(lines[last - 1]))])
+        const named = stretch_of(lines, line: one.line, column: one.column, length: one.name.length())
+        symbols.add(object_of(["name": text_of(one.name), "kind": number_of(one.kind), "range": whole.copy(), "selectionRange": named.copy()]))
+    end
+    return json.Value.list(items: move symbols)
+end
+
+// The declarations of a program, in the order they are written.
+function declared_in(program: tree.Program) returns List<Declared>
+    var found: List<Declared> = []
+    for one in program.functions
+        var kind = 12
+        if not one.params.is_empty() and one.params[0].name == "self"
+            kind = 6
+        end
+        found.add(Declared(name: one.name.copy(), kind: kind, line: one.line, column: one.column))
+    end
+    for one in program.records
+        found.add(Declared(name: one.name.copy(), kind: 23, line: one.line, column: one.column))
+    end
+    for one in program.variants
+        found.add(Declared(name: one.name.copy(), kind: 10, line: one.line, column: one.column))
+    end
+    for one in program.interfaces
+        found.add(Declared(name: one.name.copy(), kind: 11, line: one.line, column: one.column))
+    end
+    return found.sort_by(function(declared) declared.line)
+end
+
+// The declarations of the open programs, and of the modules they import, whose name has what was asked,
+// whatever its letters' case (workspace/symbol): each once, by its file and line, and at most 200.
+function symbols_found(desk: Desk, params: json.Value) returns json.Value
+    const asked = (params.get("query").as_text() else "").to_lower()
+    var none: List<Text> = []
+    var seen = none.to_set()
+    var found: List<json.Value> = []
+    for kept in desk.kept
+        for one in kept.seen
+            for source in one.sources
+                const lines = lines_of(source.text)
+                for declared in declared_in(source.program)
+                    const key = "{source.path}:{declared.line}"
+                    if found.length() >= 200 or seen.contains(key) or not declared.name.to_lower().contains(asked)
+                        continue
+                    end
+                    seen.add(key.copy())
+                    const place = object_of(["uri": text_of(address_of(desk, path: source.path)), "range": stretch_of(lines, line: declared.line, column: declared.column, length: declared.name.length())])
+                    found.add(object_of(["name": text_of(declared.name), "kind": number_of(declared.kind), "location": place.copy(), "containerName": text_of(source.program.name)]))
+                end
+            end
+        end
+    end
+    return json.Value.list(items: move found)
+end
+
+// The line of the `end` of the declaration that begins on `line`, or that line for one with no `end`, such as a
+// foreign function.
+function declaration_end(lines: List<Text>, line: Integer) returns Integer
+    example declaration_end(["function f()", "    return", "end", "", "record R"], line: 1) == 3
+    example declaration_end(["foreign function sqrt(value: Float) returns Float", "    uses foreign \"m\""], line: 1) == 1
+
+    if lines[line - 1].starts_with("foreign ")
+        return line
+    end
+    var at = line
+    while at < lines.length()
+        if lines[at] == "end"
+            return at + 1
+        end
+        at = at + 1
+    end
+    return line
+end
+
+// What can be folded (textDocument/foldingRange): every line that has lines more indented after it, up to the
+// last of them, so that the `end` stays in sight, and every run of two or more comment lines.
+function foldings(desk: Desk, params: json.Value) returns json.Value
+    const address = params.get("textDocument").get("uri").as_text() else return json.Value.list(items: [])
+    const path = url.to_path(address) else return json.Value.list(items: [])
+    const written = desk.open.get(path) else return json.Value.list(items: [])
+    var ranges: List<json.Value> = []
+    for one in fold_ranges(lines_of(written))
+        var fields = ["startLine": number_of(one.start), "endLine": number_of(one.last)]
+        if one.comment
+            fields.set("kind", value: text_of("comment"))
+        end
+        ranges.add(object_of(fields))
+    end
+    return json.Value.list(items: move ranges)
+end
+
+// A part of a file that can be folded, by its lines as the protocol counts them: from 0.
+record Fold
+    start: Integer
+    last: Integer
+    comment: Boolean
+end
+
+function fold_ranges(lines: List<Text>) returns List<Fold>
+    example fold_ranges(["function f()", "    if x", "        y()", "    end", "end"]).length() == 2
+    example fold_ranges(["// one", "// two", "module m"])[0].comment
+    example fold_ranges(["a", "b"]).is_empty()
+
+    var made: List<Fold> = []
+    var at = 0
+    while at < lines.length()
+        const line = lines[at]
+        if line.trim().starts_with("//")  // a run of comments
+            var last = at
+            while last + 1 < lines.length() and lines[last + 1].trim().starts_with("//") and document.indent_of(lines[last + 1]) == document.indent_of(line)
+                last = last + 1
+            end
+            if last > at and (at == 0 or not lines[at - 1].trim().starts_with("//") or document.indent_of(lines[at - 1]) != document.indent_of(line))
+                made.add(Fold(start: at, last: last, comment: true))
+            end
+        else if not line.trim().is_empty()
+            const indent = document.indent_of(line)
+            var last = at
+            var next = at + 1
+            while next < lines.length() and (lines[next].trim().is_empty() or document.indent_of(lines[next]) > indent)
+                if not lines[next].trim().is_empty()
+                    last = next
+                end
+                next = next + 1
+            end
+            if last > at
+                made.add(Fold(start: at, last: last, comment: false))
+            end
+        end
+        at = at + 1
+    end
+    return made
+end
+
 function formatting(desk: Desk, params: json.Value) returns json.Value
     const address = params.get("textDocument").get("uri").as_text() else return json.Value.null
     const path = url.to_path(address) else return json.Value.null
@@ -662,6 +820,9 @@ function abilities() returns json.Value
         "referencesProvider": json.Value.boolean(value: true),
         "renameProvider": json.Value.boolean(value: true),
         "documentFormattingProvider": json.Value.boolean(value: true),
+        "documentSymbolProvider": json.Value.boolean(value: true),
+        "foldingRangeProvider": json.Value.boolean(value: true),
+        "workspaceSymbolProvider": json.Value.boolean(value: true),
     ])
     return object_of(["capabilities": can.copy(), "serverInfo": object_of(["name": text_of("primer")])])
 end
@@ -731,6 +892,12 @@ function handle(change desk: Desk, message: Message) returns Boolean
         send(answer(message.id, result: rename(desk, params: message.params)))
     else if message.method == "textDocument/formatting"
         send(answer(message.id, result: formatting(desk, params: message.params)))
+    else if message.method == "textDocument/documentSymbol"
+        send(answer(message.id, result: outline(desk, params: message.params)))
+    else if message.method == "textDocument/foldingRange"
+        send(answer(message.id, result: foldings(desk, params: message.params)))
+    else if message.method == "workspace/symbol"
+        send(answer(message.id, result: symbols_found(desk, params: message.params)))
     else
         send(refusal(message.id, code: -32601, message: "`primer language-server` does not answer `{message.method}`."))
     end
