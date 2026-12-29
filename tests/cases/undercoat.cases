@@ -14,10 +14,10 @@ round 2000: off by 0.00022
 === undercoat: the examples in its files hold
 --- primer test $PRIMER/library/undercoat.primer
 --- prints
-25 example(s) passed, 0 failed.
+51 example(s) passed, 0 failed.
 --- primer test $PRIMER/library/undercoat_gpu.primer
 --- prints
-5 example(s) passed, 0 failed.
+9 example(s) passed, 0 failed.
 --- primer test $PRIMER/examples/undercoat/language_model.primer
 --- prints
 7 example(s) passed, 0 failed.
@@ -59,6 +59,58 @@ end
 --- prints
 [[14.0, 32.0], [32.0, 77.0]]
 12.0 7.0
+[0, 1, 1, 0]
+=== undercoat: a network saved halfway, with its learner, and taken up again learns to the same numbers
+--- file main.primer
+module main
+
+import primer.console
+import primer.files
+import primer.rng
+import primer.undercoat
+
+// Learns "one or the other, but not both" from step `first` to step `last` of 200, from where `network` and
+// `learner` are.
+function learned(change network: undercoat.Network, change learner: undercoat.Learner, first: Integer, last: Integer) fails undercoat.ShapeError
+    const questions = try undercoat.tensor([0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0], shape: [4, 2])
+    for step in range(first, to: last)
+        const rate = undercoat.warm_then_cosine(step, of: 200, warm: 20, most: 0.05, least: 0.005)
+        const wrong = try network.learn(questions.copy(), labels: [0, 1, 1, 0], learner: change learner, rate: rate)
+    end
+end
+
+function main()
+    uses console, files
+    either_way() else console.print("not learned: {error.message}")
+end
+
+function either_way() fails undercoat.ShapeError
+    uses console, files
+    var generator = rng.from_seed(1)
+    var whole = undercoat.network([2, 16, 2], generator: change generator)
+    var whole_learner = undercoat.adamw(0.01).clipped_at(1.0)
+    var halves = whole.copy()
+    var halves_learner = whole_learner.copy()
+
+    try learned(change whole, learner: change whole_learner, first: 1, last: 200)
+
+    try learned(change halves, learner: change halves_learner, first: 1, last: 100)
+    files.write_bytes("halfway.checkpoint", contents: halves.checkpoint(halves_learner, steps: 100).to_bytes()) else fail undercoat.ShapeError(message: error.message.copy())
+    const saved = files.read_bytes("halfway.checkpoint") else fail undercoat.ShapeError(message: error.message.copy())
+    const back = undercoat.checkpoint_from(saved) else fail undercoat.ShapeError(message: error.message.copy())
+    var network = back.network_of() else fail undercoat.ShapeError(message: error.message.copy())
+    var learner = back.learner.copy()
+    console.print("taken up again after {back.steps} steps")
+    try learned(change network, learner: change learner, first: back.steps + 1, last: 200)
+
+    console.print("the same to the last bit: {network == whole and learner == whole_learner}")
+    const questions = try undercoat.tensor([0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0], shape: [4, 2])
+    console.print("{undercoat.answers(try network.scores(questions))}")
+end
+--- primer run main.primer
+--- prints
+taken up again after 100 steps
+the same to the last bit: true
 [0, 1, 1, 0]
 === undercoat: shapes that do not go together, and what else is refused
 --- file main.primer
@@ -258,6 +310,13 @@ $PRIMER/examples/undercoat/check_accelerated.primer: no errors.
 accelerator
 console
 environment
+--- primer check $PRIMER/examples/undercoat/check_tape.primer
+--- prints
+$PRIMER/examples/undercoat/check_tape.primer: no errors.
+--- primer check --effects $PRIMER/examples/undercoat/check_tape.primer
+--- prints
+accelerator
+console
 === undercoat: networks learn on the GPU as they do on the processor
 --- needs an accelerator
 --- file close.primer
@@ -291,6 +350,49 @@ adagrad: true
 rmsprop: true
 adam: true
 adamw: true
+=== undercoat: a tape on the GPU works out what one on the processor does, step for step, learns as it does, and is taken up again
+--- needs an accelerator
+--- primer build $PRIMER/examples/undercoat/check_tape.primer -o made
+--- prints
+Built made
+--- start made
+--- prints
+holds: add, a row to each row
+holds: subtract, a column from each column
+holds: multiply, repeated in the middle
+holds: divide, by a single number
+holds: the same value twice
+holds: products of tables
+holds: a stack by a table
+holds: a stack by a stack
+holds: one number at a time
+holds: totals and means
+holds: a total of many numbers, in two rounds
+holds: reshaped, transposed and swapped
+holds: rows looked up, some more than once
+holds: chances and evened out
+holds: how wrong, and a variable it does not depend on
+holds: gelu and rms_norm
+holds: squared error and binary cross-entropy
+holds: tanh and gelu of large numbers
+holds: conv2d with a stride and padding
+holds: max pooling
+holds: max pooling where many are the same: the first of them is taken
+holds: average pooling, the windows over each other
+holds: a small network for images
+holds: attention, with heads, as the language model has it
+24 cases, 0 failed
+adam, step 1: as wrong on the GPU as on the processor: true
+adam, step 25: as wrong on the GPU as on the processor: true
+adam, step 50: as wrong on the GPU as on the processor: true
+adam, step 75: as wrong on the GPU as on the processor: true
+adam, step 100: as wrong on the GPU as on the processor: true
+adam, clipped, step 1: as wrong on the GPU as on the processor: true
+adam, clipped, step 25: as wrong on the GPU as on the processor: true
+adam, clipped, step 50: as wrong on the GPU as on the processor: true
+adam, clipped, step 75: as wrong on the GPU as on the processor: true
+adam, clipped, step 100: as wrong on the GPU as on the processor: true
+taken up again on the GPU after 50 steps, with a learner that clips: the same: true
 === undercoat: the programs for a language model on the GPU have no errors, and say what they touch
 --- primer check $PRIMER/examples/undercoat/shakespeare_fast.primer
 --- prints

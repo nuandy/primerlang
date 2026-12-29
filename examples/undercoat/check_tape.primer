@@ -1,0 +1,589 @@
+// Calculations on a tape of the GPU and on one of the processor, step for step: each kind of step, attention
+// with heads as the language model has it, and a network written on a tape that learns. The results and every
+// gradient have to be within a thousandth of each other (the GPU has 32 bits), and a second round from the same
+// tables the same as the first to the last bit.
+//
+//     primer build check_tape.primer -o /tmp/check_tape && /tmp/check_tape
+module check_tape
+
+import primer.console
+import primer.rng
+import primer.undercoat
+import primer.undercoat_gpu
+
+// One step of a calculation, done on both tapes: `a` and `b` are the places of what it reads.
+record Op
+    name: Text
+    a: Integer
+    b: Integer
+    by: Float
+    shape: List<Integer>
+    places: List<Integer>
+end
+
+function op(name: Text, a: Integer, b: Integer) returns Op
+    return Op(name: name.copy(), a: a, b: b, by: 0.0, shape: [], places: [])
+end
+
+function shaped(name: Text, a: Integer, shape: List<Integer>) returns Op
+    return Op(name: name.copy(), a: a, b: 0, by: 0.0, shape: shape.copy(), places: [])
+end
+
+function placed(name: Text, a: Integer, places: List<Integer>) returns Op
+    return Op(name: name.copy(), a: a, b: 0, by: 0.0, shape: [], places: places.copy())
+end
+
+function windowed(name: Text, a: Integer, b: Integer, shape: List<Integer>) returns Op
+    return Op(name: name.copy(), a: a, b: b, by: 0.0, shape: shape.copy(), places: [])
+end
+
+function scaled(a: Integer, by: Float) returns Op
+    return Op(name: "scale", a: a, b: 0, by: by, shape: [], places: [])
+end
+
+function on_cpu(change tape: undercoat.Tape, values: List<undercoat.Value>, one: Op) returns undercoat.Value fails undercoat.ShapeError
+    const a = values[one.a]
+    const b = values[one.b]
+    if one.name == "add"
+        return try tape.add(a, with: b)
+    else if one.name == "subtract"
+        return try tape.subtract(a, less: b)
+    else if one.name == "multiply"
+        return try tape.multiply(a, by: b)
+    else if one.name == "divide"
+        return try tape.divide(a, by: b)
+    else if one.name == "matrix"
+        return try tape.matrix_multiply(a, by: b)
+    else if one.name == "scale"
+        return tape.scale(a, by: one.by)
+    else if one.name == "exp"
+        return tape.exp(a)
+    else if one.name == "log"
+        return tape.log(a)
+    else if one.name == "tanh"
+        return tape.tanh(a)
+    else if one.name == "sigmoid"
+        return tape.sigmoid(a)
+    else if one.name == "relu"
+        return tape.relu(a)
+    else if one.name == "total"
+        return tape.total(a)
+    else if one.name == "along"
+        return try tape.total_along(a, axis: one.shape[0])
+    else if one.name == "mean"
+        return tape.mean(a)
+    else if one.name == "reshape"
+        return try tape.reshape(a, shape: one.shape)
+    else if one.name == "transpose"
+        return try tape.transpose(a)
+    else if one.name == "swap"
+        return try tape.swap(a, side: one.shape[0], with: one.shape[1])
+    else if one.name == "rows"
+        return try tape.rows_at(a, places: one.places)
+    else if one.name == "chances"
+        return try tape.chances(a)
+    else if one.name == "even"
+        return try tape.even_out(a)
+    else if one.name == "judge"
+        return try tape.cross_entropy(a, labels: one.places)
+    else if one.name == "gelu"
+        return tape.gelu(a)
+    else if one.name == "rms"
+        return try tape.rms_norm(a)
+    else if one.name == "squared"
+        return try tape.squared_error(a, targets: b)
+    else if one.name == "binary"
+        return try tape.binary_cross_entropy(a, targets: b)
+    else if one.name == "conv"
+        return try tape.conv2d(a, kernels: b, stride: one.shape[0], padding: one.shape[1])
+    else if one.name == "most"
+        return try tape.max_pool(a, side: one.shape[0], stride: one.shape[1])
+    else if one.name == "mean pool"
+        return try tape.average_pool(a, side: one.shape[0], stride: one.shape[1])
+    end
+    fail undercoat.ShapeError(message: "no step {one.name}")
+end
+
+function on_gpu(change tape: undercoat_gpu.Tape, values: List<undercoat_gpu.Value>, one: Op) returns undercoat_gpu.Value fails AcceleratorError
+    uses accelerator
+    const a = values[one.a]
+    const b = values[one.b]
+    if one.name == "add"
+        return try tape.add(a, with: b)
+    else if one.name == "subtract"
+        return try tape.subtract(a, less: b)
+    else if one.name == "multiply"
+        return try tape.multiply(a, by: b)
+    else if one.name == "divide"
+        return try tape.divide(a, by: b)
+    else if one.name == "matrix"
+        return try tape.matrix_multiply(a, by: b)
+    else if one.name == "scale"
+        return try tape.scale(a, by: one.by)
+    else if one.name == "exp"
+        return try tape.exp(a)
+    else if one.name == "log"
+        return try tape.log(a)
+    else if one.name == "tanh"
+        return try tape.tanh(a)
+    else if one.name == "sigmoid"
+        return try tape.sigmoid(a)
+    else if one.name == "relu"
+        return try tape.relu(a)
+    else if one.name == "total"
+        return try tape.total(a)
+    else if one.name == "along"
+        return try tape.total_along(a, axis: one.shape[0])
+    else if one.name == "mean"
+        return try tape.mean(a)
+    else if one.name == "reshape"
+        return try tape.reshape(a, shape: one.shape)
+    else if one.name == "transpose"
+        return try tape.transpose(a)
+    else if one.name == "swap"
+        return try tape.swap(a, side: one.shape[0], with: one.shape[1])
+    else if one.name == "rows"
+        return try tape.rows_at(a, places: one.places)
+    else if one.name == "chances"
+        return try tape.chances(a)
+    else if one.name == "even"
+        return try tape.even_out(a)
+    else if one.name == "judge"
+        return try tape.cross_entropy(a, labels: one.places)
+    else if one.name == "gelu"
+        return try tape.gelu(a)
+    else if one.name == "rms"
+        return try tape.rms_norm(a)
+    else if one.name == "squared"
+        return try tape.squared_error(a, targets: b)
+    else if one.name == "binary"
+        return try tape.binary_cross_entropy(a, targets: b)
+    else if one.name == "conv"
+        return try tape.conv2d(a, kernels: b, stride: one.shape[0], padding: one.shape[1])
+    else if one.name == "most"
+        return try tape.max_pool(a, side: one.shape[0], stride: one.shape[1])
+    else if one.name == "mean pool"
+        return try tape.average_pool(a, side: one.shape[0], stride: one.shape[1])
+    end
+    fail AcceleratorError(message: "no step {one.name}")
+end
+
+function close(got: undercoat.Tensor, wanted: undercoat.Tensor) returns Text
+    if got.shape != wanted.shape
+        return "shape {got.shape}, wanted {wanted.shape}"
+    end
+    for index, number in got.numbers
+        const off = (number - wanted.numbers[index]).absolute()
+        if off > 0.001 * wanted.numbers[index].absolute().maximum(1.0)
+            return "at {index}: {number}, wanted {wanted.numbers[index]}"
+        end
+    end
+    return ""
+end
+
+// Runs the steps on both tapes, from `inputs` (the first `variables` of them learn), and a last step that adds up
+// the last result times numbers of its shape. Says what differs, or nothing.
+function tried(name: Text, inputs: List<undercoat.Tensor>, variables: Integer, steps: List<Op>, change generator: rng.Rng) returns Text fails AcceleratorError
+    uses accelerator
+    var cpu = undercoat.tape()
+    var cpu_values: List<undercoat.Value> = []
+    var weights = try undercoat_gpu.weights(undercoat.plain_steps())
+    var gpu = undercoat_gpu.tape()
+    var gpu_values: List<undercoat_gpu.Value> = []
+    for index, input in inputs
+        if index < variables
+            cpu_values.add(cpu.variable(input.copy()))
+            try weights.add(1, columns: input.numbers.length(), numbers: input.numbers)
+            gpu_values.add(try gpu.variable(weights, at: index, shape: input.shape))
+        else
+            cpu_values.add(cpu.constant(input.copy()))
+            gpu_values.add(try gpu.constant(input))
+        end
+    end
+    for one in steps
+        cpu_values.add(on_cpu(change cpu, values: cpu_values, one: one) else return "{name}: the processor refused: {error.message}")
+        gpu_values.add(try on_gpu(change gpu, values: gpu_values, one: one))
+    end
+    const last = cpu.shape_of(cpu_values[cpu_values.length() - 1])
+    var wrong_cpu = cpu_values[cpu_values.length() - 1].copy()
+    var wrong_gpu = gpu_values[gpu_values.length() - 1].copy()
+    const mix = undercoat.random(last, spread: 1.0, generator: change generator)
+    if undercoat.size_of(last) != 1
+        const mix_cpu = cpu.constant(mix.copy())
+        const mix_gpu = try gpu.constant(mix.copy())
+        wrong_cpu = cpu.total(cpu.multiply(wrong_cpu, by: mix_cpu) else return "{name}: mix")
+        wrong_gpu = try gpu.total(try gpu.multiply(wrong_gpu, by: mix_gpu))
+    end
+    const slopes = cpu.backward(wrong_cpu) else return "{name}: the processor's way back: {error.message}"
+    try gpu.backward(wrong_gpu)
+    var said = close(try gpu.result(wrong_gpu), wanted: cpu.result(wrong_cpu))
+    if not said.is_empty()
+        said = "{name}: the result {said}"
+    end
+    for index in range(0, below: variables)
+        const got = undercoat.tensor(try weights.slopes[index].take_floats(), shape: inputs[index].shape) else return "{name}: shape"
+        const off = close(got, wanted: slopes.for_value(cpu_values[index]))
+        if said.is_empty() and not off.is_empty()
+            said = "{name}: the gradient by input {index} {off}"
+        end
+    end
+    // the same again from the same tables, after `start_again`: to the last bit
+    const first = try gpu.result(wrong_gpu)
+    const first_slopes = try weights.slopes[0].take_floats()
+    gpu.start_again()
+    var again: List<undercoat_gpu.Value> = []
+    for index, input in inputs
+        if index < variables
+            again.add(try gpu.variable(weights, at: index, shape: input.shape))
+        else
+            again.add(try gpu.constant(input))
+        end
+    end
+    for one in steps
+        again.add(try on_gpu(change gpu, values: again, one: one))
+    end
+    var wrong_again = again[again.length() - 1].copy()
+    if undercoat.size_of(last) != 1
+        wrong_again = try gpu.total(try gpu.multiply(wrong_again, by: try gpu.constant(mix)))
+    end
+    if said.is_empty()
+        try gpu.backward(wrong_again)
+        if (try gpu.result(wrong_again)) != first or (try weights.slopes[0].take_floats()) != first_slopes
+            said = "{name}: not the same the second time"
+        end
+    end
+    gpu.free()
+    weights.free()
+    return said
+end
+
+function main()
+    uses accelerator, console
+    const card = undercoat_gpu.ready() else
+        console.print("no GPU: {error.message}")
+        return
+    end
+    every() else console.print("stopped: {error.message}")
+    learned(undercoat.adam(), name: "adam") else console.print("stopped: {error.message}")
+    learned(undercoat.adam().clipped_at(0.1), name: "adam, clipped") else console.print("stopped: {error.message}")
+    resumed() else console.print("stopped: {error.message}")
+end
+
+function every() fails AcceleratorError
+    uses accelerator, console
+    var generator = rng.from_seed(5)
+    var failed = 0
+    var tried_count = 0
+    // each case: a name, its inputs, how many learn, its steps
+    var names: List<Text> = []
+    var all_inputs: List<List<undercoat.Tensor>> = []
+    var learning: List<Integer> = []
+    var all_steps: List<List<Op>> = []
+
+    names.add("add, a row to each row")
+    all_inputs.add([undercoat.random([2, 3, 4], spread: 1.0, generator: change generator), undercoat.random([4], spread: 1.0, generator: change generator)])
+    learning.add(2)
+    all_steps.add([op("add", a: 0, b: 1)])
+
+    names.add("subtract, a column from each column")
+    all_inputs.add([undercoat.random([3, 4], spread: 1.0, generator: change generator), undercoat.random([3, 1], spread: 1.0, generator: change generator)])
+    learning.add(2)
+    all_steps.add([op("subtract", a: 0, b: 1)])
+
+    names.add("multiply, repeated in the middle")
+    all_inputs.add([undercoat.random([2, 3, 4], spread: 1.0, generator: change generator), undercoat.random([1, 3, 1], spread: 1.0, generator: change generator)])
+    learning.add(2)
+    all_steps.add([op("multiply", a: 0, b: 1)])
+
+    names.add("divide, by a single number")
+    var positive = undercoat.random([3], spread: 1.0, generator: change generator).each(function(x) x.absolute() + 0.5)
+    all_inputs.add([undercoat.random([2, 3], spread: 1.0, generator: change generator), undercoat.single(1.7), move positive])
+    learning.add(3)
+    all_steps.add([op("divide", a: 0, b: 1), op("divide", a: 3, b: 2)])
+
+    names.add("the same value twice")
+    all_inputs.add([undercoat.random([4, 4], spread: 1.0, generator: change generator)])
+    learning.add(1)
+    all_steps.add([op("multiply", a: 0, b: 0), op("matrix", a: 0, b: 0), op("add", a: 1, b: 2)])
+
+    names.add("products of tables")
+    all_inputs.add([undercoat.random([5, 4], spread: 1.0, generator: change generator), undercoat.random([4, 3], spread: 1.0, generator: change generator)])
+    learning.add(2)
+    all_steps.add([op("matrix", a: 0, b: 1)])
+
+    names.add("a stack by a table")
+    all_inputs.add([undercoat.random([2, 5, 4], spread: 1.0, generator: change generator), undercoat.random([4, 3], spread: 1.0, generator: change generator)])
+    learning.add(2)
+    all_steps.add([op("matrix", a: 0, b: 1)])
+
+    names.add("a stack by a stack")
+    all_inputs.add([undercoat.random([2, 3, 5, 4], spread: 1.0, generator: change generator), undercoat.random([2, 3, 4, 6], spread: 1.0, generator: change generator)])
+    learning.add(2)
+    all_steps.add([op("matrix", a: 0, b: 1)])
+
+    names.add("one number at a time")
+    var above = undercoat.random([3, 5], spread: 1.0, generator: change generator).each(function(x) x.absolute() + 0.2)
+    all_inputs.add([undercoat.random([3, 5], spread: 2.0, generator: change generator), move above])
+    learning.add(2)
+    all_steps.add([scaled(0, by: 1.5), op("exp", a: 2, b: 0), op("log", a: 1, b: 0), op("tanh", a: 0, b: 0), op("sigmoid", a: 0, b: 0), op("relu", a: 0, b: 0), op("add", a: 3, b: 4), op("add", a: 8, b: 5), op("add", a: 9, b: 6), op("add", a: 10, b: 7)])
+
+    names.add("totals and means")
+    all_inputs.add([undercoat.random([2, 3, 4], spread: 1.0, generator: change generator)])
+    learning.add(1)
+    all_steps.add([shaped("along", a: 0, shape: [1]), op("total", a: 1, b: 0), op("mean", a: 0, b: 0), op("add", a: 2, b: 3)])
+
+    names.add("a total of many numbers, in two rounds")
+    all_inputs.add([undercoat.random([5000, 3], spread: 1.0, generator: change generator)])
+    learning.add(1)
+    all_steps.add([op("multiply", a: 0, b: 0), op("total", a: 1, b: 0)])
+
+    names.add("reshaped, transposed and swapped")
+    all_inputs.add([undercoat.random([2, 3, 4, 5], spread: 1.0, generator: change generator), undercoat.random([6, 4], spread: 1.0, generator: change generator)])
+    learning.add(2)
+    all_steps.add([shaped("swap", a: 0, shape: [1, 3]), shaped("swap", a: 2, shape: [0, 2]), shaped("reshape", a: 1, shape: [4, 6]), op("transpose", a: 4, b: 0), shaped("reshape", a: 5, shape: [4, 1, 2, 3]), op("add", a: 3, b: 6)])
+
+    names.add("rows looked up, some more than once")
+    all_inputs.add([undercoat.random([7, 3], spread: 1.0, generator: change generator)])
+    learning.add(1)
+    all_steps.add([placed("rows", a: 0, places: [2, 0, 2, 6, 2, 1])])
+
+    names.add("chances and evened out")
+    all_inputs.add([undercoat.random([2, 5, 7], spread: 2.0, generator: change generator)])
+    learning.add(1)
+    all_steps.add([op("chances", a: 0, b: 0), op("even", a: 0, b: 0), op("add", a: 1, b: 2)])
+
+    names.add("how wrong, and a variable it does not depend on")
+    all_inputs.add([undercoat.random([5, 7], spread: 2.0, generator: change generator), undercoat.random([3], spread: 1.0, generator: change generator)])
+    learning.add(2)
+    all_steps.add([placed("judge", a: 0, places: [3, 0, 6, 2, 2])])
+
+    names.add("gelu and rms_norm")
+    all_inputs.add([undercoat.random([3, 6], spread: 2.0, generator: change generator)])
+    learning.add(1)
+    all_steps.add([op("gelu", a: 0, b: 0), op("rms", a: 0, b: 0), op("add", a: 1, b: 2)])
+
+    names.add("squared error and binary cross-entropy")
+    var chances = undercoat.random([4, 5], spread: 1.0, generator: change generator).each(function(x) (x + 1.0).maximum(0.0).minimum(1.0))
+    all_inputs.add([undercoat.random([4, 5], spread: 3.0, generator: change generator), move chances])
+    learning.add(1)
+    all_steps.add([op("squared", a: 0, b: 1), op("binary", a: 0, b: 1), op("add", a: 2, b: 3)])
+
+    names.add("tanh and gelu of large numbers")
+    all_inputs.add([undercoat.tensor([-80.0, -60.0, -50.0, -1.0, 0.0, 1.0, 50.0, 60.0, 80.0], shape: [9]) else undercoat.single(0.0)])
+    learning.add(1)
+    all_steps.add([op("tanh", a: 0, b: 0), op("gelu", a: 0, b: 0), op("add", a: 1, b: 2)])
+
+    names.add("conv2d with a stride and padding")
+    all_inputs.add([undercoat.random([2, 3, 6, 5], spread: 1.0, generator: change generator), undercoat.random([4, 3, 3, 2], spread: 1.0, generator: change generator)])
+    learning.add(2)
+    all_steps.add([windowed("conv", a: 0, b: 1, shape: [2, 1])])
+
+    names.add("max pooling")
+    all_inputs.add([undercoat.random([2, 3, 7, 6], spread: 1.0, generator: change generator)])
+    learning.add(1)
+    all_steps.add([windowed("most", a: 0, b: 0, shape: [3, 2])])
+
+    names.add("max pooling where many are the same: the first of them is taken")
+    all_inputs.add([undercoat.random([1, 2, 6, 6], spread: 1.0, generator: change generator).each(function(x) (x * 2.0).floor() / 2.0)])
+    learning.add(1)
+    all_steps.add([windowed("most", a: 0, b: 0, shape: [2, 2])])
+
+    names.add("average pooling, the windows over each other")
+    all_inputs.add([undercoat.random([2, 3, 6, 6], spread: 1.0, generator: change generator)])
+    learning.add(1)
+    all_steps.add([windowed("mean pool", a: 0, b: 0, shape: [3, 1])])
+
+    names.add("a small network for images")
+    all_inputs.add([undercoat.random([4, 1, 3, 3], spread: 0.5, generator: change generator), undercoat.random([4, 1, 1], spread: 0.1, generator: change generator), undercoat.random([64, 3], spread: 0.2, generator: change generator), undercoat.random([2, 1, 8, 8], spread: 1.0, generator: change generator)])
+    learning.add(3)
+    all_steps.add([
+        windowed("conv", a: 3, b: 0, shape: [1, 1]),  // 4: [2, 4, 8, 8]
+        op("add", a: 4, b: 1),                        // 5: and a bias for each kernel
+        op("relu", a: 5, b: 0),                       // 6
+        windowed("most", a: 6, b: 0, shape: [2, 2]),  // 7: [2, 4, 4, 4]
+        shaped("reshape", a: 7, shape: [2, 64]),      // 8
+        op("matrix", a: 8, b: 2),                     // 9: [2, 3]
+        placed("judge", a: 9, places: [1, 2])])
+
+    names.add("attention, with heads, as the language model has it")
+    // rows [2 pieces, 4 letters, 8 wide]; 2 heads of 4
+    var hidden: List<Float> = []
+    for row in range(0, below: 4)
+        for column in range(0, below: 4)
+            if column > row
+                hidden.add(-1000000000.0)
+            else
+                hidden.add(0.0)
+            end
+        end
+    end
+    all_inputs.add([undercoat.random([2, 4, 8], spread: 1.0, generator: change generator), undercoat.random([8, 8], spread: 0.5, generator: change generator), undercoat.random([8, 8], spread: 0.5, generator: change generator), undercoat.random([8, 8], spread: 0.5, generator: change generator), undercoat.tensor_from(move hidden, shape: [4, 4]) else undercoat.single(0.0)])
+    learning.add(4)
+    all_steps.add([
+        op("even", a: 0, b: 0),                        // 5
+        op("matrix", a: 5, b: 1),                      // 6 questions
+        op("matrix", a: 5, b: 2),                      // 7 keys
+        op("matrix", a: 5, b: 3),                      // 8 gifts
+        shaped("reshape", a: 6, shape: [2, 4, 2, 4]),  // 9
+        shaped("swap", a: 9, shape: [1, 2]),           // 10 [2, 2, 4, 4]
+        shaped("reshape", a: 7, shape: [2, 4, 2, 4]),  // 11
+        shaped("swap", a: 11, shape: [1, 2]),          // 12
+        shaped("reshape", a: 8, shape: [2, 4, 2, 4]),  // 13
+        shaped("swap", a: 13, shape: [1, 2]),          // 14
+        shaped("swap", a: 12, shape: [2, 3]),          // 15 keys turned
+        op("matrix", a: 10, b: 15),                    // 16 fits [2, 2, 4, 4]
+        scaled(16, by: 0.5),                           // 17
+        op("add", a: 17, b: 4),                        // 18 the later letters hidden
+        op("chances", a: 18, b: 0),                    // 19
+        op("matrix", a: 19, b: 14),                    // 20 taken [2, 2, 4, 4]
+        shaped("swap", a: 20, shape: [1, 2]),          // 21
+        shaped("reshape", a: 21, shape: [2, 4, 8]),    // 22
+        op("add", a: 0, b: 22)])                       // 23
+
+    for index, name in names
+        tried_count = tried_count + 1
+        const said = try tried(name, inputs: all_inputs[index], variables: learning[index], steps: all_steps[index], generator: change generator)
+        if said.is_empty()
+            console.print("holds: {name}")
+        else
+            failed = failed + 1
+            console.print("FAILS: {said}")
+        end
+    end
+    console.print("{tried_count} cases, {failed} failed")
+end
+
+// Points of a plane, each in one of 3 parts of it: inside a circle, or on one side of a line or the other.
+record Points
+    questions: undercoat.Tensor
+    labels: List<Integer>
+end
+
+function points() returns Points fails AcceleratorError
+    var generator = rng.from_seed(9)
+    var numbers: List<Float> = []
+    var labels: List<Integer> = []
+    for index in range(0, below: 64)
+        const x = generator.float() * 2.0 - 1.0
+        const y = generator.float() * 2.0 - 1.0
+        numbers.add_all([x, y])
+        if x * x + y * y < 0.3
+            labels.add(0)
+        else if x > y
+            labels.add(1)
+        else
+            labels.add(2)
+        end
+    end
+    return Points(questions: undercoat.tensor(numbers, shape: [64, 2]) else fail AcceleratorError(message: error.message.copy()), labels: move labels)
+end
+
+// The weights of a network with 16 numbers between its layers, which knows nothing yet.
+function first_tables() returns List<undercoat.Tensor>
+    var generator = rng.from_seed(10)
+    return [undercoat.random([2, 16], spread: 0.7, generator: change generator), undercoat.zeros([16]), undercoat.random([16, 3], spread: 0.3, generator: change generator), undercoat.zeros([3])]
+end
+
+function shapes_of(tables: List<undercoat.Tensor>) returns List<List<Integer>>
+    return tables.map(function(one) one.shape.copy())
+end
+
+// The same weights on the GPU.
+function on_the_gpu(tables: List<undercoat.Tensor>, learner: undercoat.Learner) returns undercoat_gpu.Weights fails AcceleratorError
+    uses accelerator
+    var weights = try undercoat_gpu.weights(learner)
+    for one in tables
+        try weights.add(1, columns: one.numbers.length(), numbers: one.numbers)
+    end
+    return weights
+end
+
+// One step of learning on the GPU, with tanh between the layers. Gives how wrong the network was before it.
+function gpu_step(change tape: undercoat_gpu.Tape, change weights: undercoat_gpu.Weights, shapes: List<List<Integer>>, data: Points) returns Float fails AcceleratorError
+    uses accelerator
+    tape.start_again()
+    var on: List<undercoat_gpu.Value> = []
+    for index, shape in shapes
+        on.add(try tape.variable(weights, at: index, shape: shape))
+    end
+    const x = try tape.constant(data.questions)
+    const hidden = try tape.tanh(try tape.add(try tape.matrix_multiply(x, by: on[0]), with: on[1]))
+    const scores = try tape.add(try tape.matrix_multiply(hidden, by: on[2]), with: on[3])
+    const wrong = try tape.cross_entropy(scores, labels: data.labels)
+    try tape.backward(wrong)
+    const off = (try tape.result(wrong)).numbers[0]
+    try weights.improve(0.05)
+    return off
+end
+
+// The same on the processor.
+function cpu_step(change tables: List<undercoat.Tensor>, change learner: undercoat.Learner, data: Points) returns Float fails undercoat.ShapeError
+    var tape = undercoat.tape()
+    var values: List<undercoat.Value> = []
+    for one in tables
+        values.add(tape.variable(one.copy()))
+    end
+    const x = tape.constant(data.questions.copy())
+    const hidden = tape.tanh(try tape.add(try tape.matrix_multiply(x, by: values[0]), with: values[1]))
+    const scores = try tape.add(try tape.matrix_multiply(hidden, by: values[2]), with: values[3])
+    const wrong = try tape.cross_entropy(scores, labels: data.labels)
+    const off = tape.result(wrong).numbers[0]
+    tables = try learner.improve(change tape, values: values, wrong: wrong, rate: 0.05)
+    return off
+end
+
+// A network written on a tape learns on the processor and on the GPU, from the same weights, with a learner.
+function learned(from: undercoat.Learner, name: Text) fails AcceleratorError
+    uses accelerator, console
+    const data = try points()
+    var tables = first_tables()
+    const shapes = shapes_of(tables)
+    var cpu_learner = from.copy()
+    var weights = try on_the_gpu(tables, learner: from)
+    var gpu = undercoat_gpu.tape()
+    for step in range(1, to: 100)
+        const off_cpu = cpu_step(change tables, learner: change cpu_learner, data: data) else fail AcceleratorError(message: error.message.copy())
+        const off_gpu = try gpu_step(change gpu, weights: change weights, shapes: shapes, data: data)
+        if step == 1 or step % 25 == 0
+            console.print("{name}, step {step}: as wrong on the GPU as on the processor: {(off_gpu - off_cpu).absolute() < 0.001}")
+        end
+    end
+    gpu.free()
+    weights.free()
+end
+
+// Learning on the GPU that is saved after 50 steps, read back from the bytes, and taken up again, against learning
+// that did not stop.
+function resumed() fails AcceleratorError
+    uses accelerator, console
+    const data = try points()
+    const tables = first_tables()
+    const shapes = shapes_of(tables)
+    const learner = undercoat.adamw(0.01).clipped_at(0.5)
+    var whole = try on_the_gpu(tables, learner: learner)
+    var halves = try on_the_gpu(tables, learner: learner)
+    var gpu = undercoat_gpu.tape()
+    for step in range(1, to: 100)
+        const off = try gpu_step(change gpu, weights: change whole, shapes: shapes, data: data)
+    end
+    for step in range(1, to: 50)
+        const off = try gpu_step(change gpu, weights: change halves, shapes: shapes, data: data)
+    end
+    const saved = (try halves.checkpoint(shapes, steps: 50)).to_bytes()
+    halves.free()
+    const back = undercoat.checkpoint_from(saved) else fail AcceleratorError(message: error.message.copy())
+    var again = try undercoat_gpu.weights_from(back)
+    for step in range(back.steps + 1, to: 100)
+        const off = try gpu_step(change gpu, weights: change again, shapes: shapes, data: data)
+    end
+    const one = try whole.checkpoint(shapes, steps: 100)
+    const other = try again.checkpoint(shapes, steps: 100)
+    var same = true
+    for index, table in one.tables
+        same = same and table.is_close(other.tables[index], within: 0.000001)
+    end
+    console.print("taken up again on the GPU after {back.steps} steps, with a learner that clips: the same: {same}")
+    gpu.free()
+    whole.free()
+    again.free()
+end

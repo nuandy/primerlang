@@ -39,14 +39,31 @@ const wrong = try network.learn(images, labels: labels, learner: change learner,
 const scores = try network.scores(images)                     // a row for each image
 ```
 
+A learner can keep each step from being too large, and the rate can change from step to step:
+
+```
+var learner = undercoat.adamw(0.01).clipped_at(1.0)           // gradients no longer than 1, together
+const rate = undercoat.warm_then_cosine(step, of: 10000, warm: 100, most: 0.001, least: 0.0001)
+```
+
+A checkpoint is the weights, what the learner remembers about them, and how many steps were taken, as bytes
+to write to a file; learning that goes on from one comes to the same numbers as learning that never stopped:
+
+```
+const saved = network.checkpoint(learner, steps: step).to_bytes()
+const back = try undercoat.checkpoint_from(saved)             // only numbers are read: nothing in it runs
+network = try back.network_of()
+learner = back.learner.copy()
+```
+
 Nothing here touches the outside world, and the same program gives the same numbers on every machine.
 `primer.undercoat_gpu` has networks learn on the GPU of a Mac.
 
 Its functions use no effects.
 
-Types: `Tensor`, `ShapeError`, `Tape`, `Value`, `Step`, `Operation`, `Gradients`, `Learner`, `Way`, `Network`
+Types: `Tensor`, `ShapeError`, `Tape`, `Value`, `Step`, `Operation`, `Gradients`, `Window`, `Learner`, `Way`, `Network`, `Checkpoint`, `CheckpointError`
 
-Functions: `tensor`, `tensor_from`, `single`, `filled`, `zeros`, `random`, `size_of`, `shape_together`, `starts`, `tape`, `chances_of`, `plain_steps`, `momentum`, `adagrad`, `rmsprop`, `adam`, `adamw`, `learner_named`, `network`, `answers`
+Functions: `tensor`, `tensor_from`, `single`, `filled`, `zeros`, `random`, `size_of`, `shape_together`, `starts`, `tape`, `window_of`, `chances_of`, `plain_steps`, `momentum`, `adagrad`, `rmsprop`, `adam`, `adamw`, `learner_named`, `clip`, `warm_then_cosine`, `falling`, `network`, `answers`, `checkpoint_from`
 
 ## Types
 
@@ -427,6 +444,32 @@ function swap(change self: Tape, value: Value, side: Integer, with: Integer) ret
 
 Two sides changed for each other.
 
+#### `conv2d`
+
+```
+function conv2d(change self: Tape, value: Value, kernels: Value, stride: Integer, padding: Integer) returns Value fails ShapeError
+```
+
+The kernels, \[outputs, channels, height, width], put down on images at each place `stride` apart, with
+`padding` zeros around them: \[images, outputs, out_height, out_width]. What PyTorch calls conv2d. A bias is
+added after it, as a tensor of \[outputs, 1, 1].
+
+#### `max_pool`
+
+```
+function max_pool(change self: Tape, value: Value, side: Integer, stride: Integer) returns Value fails ShapeError
+```
+
+The largest number in each window of `side` by `side`, the windows `stride` apart: max pooling.
+
+#### `average_pool`
+
+```
+function average_pool(change self: Tape, value: Value, side: Integer, stride: Integer) returns Value fails ShapeError
+```
+
+The mean of each window of `side` by `side`, the windows `stride` apart: average pooling.
+
 #### `rows_at`
 
 ```
@@ -452,6 +495,42 @@ function even_out(change self: Tape, value: Value) returns Value fails ShapeErro
 
 Each row along the last side moved and stretched, so that its mean is 0 and the mean of its squares is 1: layer
 norm, without the numbers that are learned.
+
+#### `rms_norm`
+
+```
+function rms_norm(change self: Tape, value: Value) returns Value fails ShapeError
+```
+
+Each row along the last side divided by the root of the mean of its squares: RMSNorm, as Llama has it, without
+the numbers that are learned. 0.00001 is added to that mean, so that a row of zeros can be divided by it.
+
+#### `gelu`
+
+```
+function gelu(change self: Tape, value: Value) returns Value
+```
+
+x times the chance that a number from the normal distribution is below it, worked out with tanh as GPT-2 and
+PyTorch's `GELU(approximate="tanh")` do: a smoother relu.
+
+#### `squared_error`
+
+```
+function squared_error(change self: Tape, value: Value, targets: Value) returns Value fails ShapeError
+```
+
+How far `value` is from `targets`, of the same shape: the mean of the squares of the differences.
+
+#### `binary_cross_entropy`
+
+```
+function binary_cross_entropy(change self: Tape, value: Value, targets: Value) returns Value fails ShapeError
+```
+
+How wrong scores are about answers that are each 0 or 1 (or a chance between), of the same shape: the mean of
+what cross-entropy comes to for each, with the score made a chance by `sigmoid`. It is worked out from the
+scores, as PyTorch's `BCEWithLogitsLoss` does, so that a large one is never made a chance of exactly 0 or 1.
 
 #### `cross_entropy`
 
@@ -543,14 +622,19 @@ variant Operation
     hyperbolic_tangent(from: Integer)
     logistic(from: Integer)
     rectified(from: Integer)
-    added_up(from: Integer)                       // over all, or along some sides
-    rearranged(from: Integer)                     // the same numbers in another shape
+    added_up(from: Integer)                                                            // over all, or along some sides
+    rearranged(from: Integer)                                                          // the same numbers in another shape
     transposed(from: Integer)
     swapped(from: Integer, side: Integer, with: Integer)
     looked_up(from: Integer, places: List<Integer>)
-    shared_out(from: Integer)                     // made into chances
-    evened(from: Integer)                         // around 0, and as far from it everywhere
-    judged(from: Integer, labels: List<Integer>)  // how wrong scores are about the right answers
+    shared_out(from: Integer)                                                          // made into chances
+    evened(from: Integer)                                                              // around 0, and as far from it everywhere
+    root_evened(from: Integer)                                                         // as far from 0 everywhere
+    convolved(from: Integer, kernels: Integer, stride: Integer, padding: Integer)
+    pooled_most(from: Integer, side: Integer, stride: Integer, places: List<Integer>)  // where each largest one was
+    pooled_mean(from: Integer, side: Integer, stride: Integer)
+    smoothly_rectified(from: Integer)
+    judged(from: Integer, labels: List<Integer>)                                       // how wrong scores are about the right answers
 end
 ```
 
@@ -591,6 +675,25 @@ function begin_with(change self: Gradients, value: Value, move slope: Tensor) fa
 
 What the gradient by a value is added to.
 
+### record `Window`
+
+```
+record Window
+    images: Integer
+    channels: Integer
+    height: Integer
+    width: Integer
+    across: Integer   // the kernel's height, or the pool's side
+    along: Integer    // its width
+    stride: Integer
+    padding: Integer  // zeros all around
+    out_height: Integer
+    out_width: Integer
+end
+```
+
+How a convolution or a pool goes over images.
+
 ### record `Learner`
 
 ```
@@ -599,6 +702,7 @@ record Learner
     keep: Float                  // how much of a pace is still there a step later
     keep_squares: Float          // and of what the squares came to
     shrink: Float                // how much is taken off every number in a step, times the rate
+    longest: Float               // how long the gradients of a step may be together, or 0 for any length
     shapes: List<List<Integer>>  // of the tensors it changes, once it has seen them
     paces: List<Tensor>          // for each of them, how it has been moving
     squares: List<Tensor>        // and what the squares of its gradients came to
@@ -608,6 +712,16 @@ end
 ```
 
 It remembers something for each number that it changes, so each network needs a learner of its own.
+
+#### `clipped_at`
+
+```
+function clipped_at(self: Learner, longest: Float) returns Learner
+```
+
+The same learner, whose gradients are made shorter, all of them together, when they are longer than `longest`
+(the square root of the sum of their squares), as PyTorch's `clip_grad_norm_` does. It keeps one step that
+came out much too large from undoing what was learned. `longest` of 0 or less takes them as they are.
 
 #### `get_ready`
 
@@ -656,6 +770,9 @@ Examples:
 (improved_with(plain_steps(), times: 1) else []) == (improved(plain_steps(), times: 1) else [])
 (improved_with(momentum(0.5), times: 3) else []) == (improved(momentum(0.5), times: 3) else [])
 (improved_with(adamw(0.1), times: 3) else []) == (improved(adamw(0.1), times: 3) else [])
+(improved_with(momentum(0.5).clipped_at(1.0), times: 3) else []) == (improved(momentum(0.5).clipped_at(1.0), times: 3) else [])
+(improved_with(adam().clipped_at(0.5), times: 3) else []) == (improved(adam().clipped_at(0.5), times: 3) else [])
+(improved(plain_steps().clipped_at(1.0), times: 1) else []) != (improved(plain_steps(), times: 1) else [])
 ```
 
 ### variant `Way`
@@ -707,6 +824,52 @@ function learn(change self: Network, move questions: Tensor, labels: List<Intege
 
 One step of learning from a table of questions and the number of the right answer to each. Gives how wrong the
 network was before the step.
+
+#### `checkpoint`
+
+```
+function checkpoint(self: Network, learner: Learner, steps: Integer) returns Checkpoint
+```
+
+A checkpoint of a network and its learner: the weights, and then the biases, as `learn` gives them to it.
+
+### record `Checkpoint`
+
+```
+record Checkpoint
+    tables: List<Tensor>  // the tensors that learn, in the order in which the learner is given them
+    learner: Learner
+    steps: Integer        // how many steps of learning were taken, 0 or more
+end
+```
+
+What is needed to go on learning.
+
+#### `network_of`
+
+```
+function network_of(self: Checkpoint) returns Network fails CheckpointError
+```
+
+The network that `checkpoint` was given.
+
+#### `to_bytes`
+
+```
+function to_bytes(self: Checkpoint) returns Bytes
+```
+
+The checkpoint as bytes: a line that says what this is, and then each number in 8 bytes, the lowest first.
+
+### record `CheckpointError`
+
+```
+record CheckpointError
+    message: Text
+end
+```
+
+What is wrong with bytes that were to be a checkpoint.
 
 ## Functions
 
@@ -812,6 +975,21 @@ function tape() returns Tape
 
 A tape with nothing on it yet.
 
+### `window_of`
+
+```
+function window_of(shape: List<Integer>, across: Integer, along: Integer, stride: Integer, padding: Integer) returns Window fails ShapeError
+```
+
+The window for images of `shape`, or the reason it does not fit them.
+
+Examples:
+
+```
+(window_of([2, 3, 8, 8], across: 3, along: 3, stride: 1, padding: 1) else Window(images: 0, channels: 0, height: 0, width: 0, across: 0, along: 0, stride: 0, padding: 0, out_height: 0, out_width: 0)).out_height == 8
+(window_of([1, 1, 7, 7], across: 2, along: 2, stride: 2, padding: 0) else Window(images: 0, channels: 0, height: 0, width: 0, across: 0, along: 0, stride: 0, padding: 0, out_height: 0, out_width: 0)).out_width == 3
+```
+
 ### `chances_of`
 
 ```
@@ -878,6 +1056,60 @@ function learner_named(name: Text) returns Learner?
 
 A learner by its name: `steps`, `momentum`, `adagrad`, `rmsprop`, `adam` or `adamw`.
 
+### `clip`
+
+```
+function clip(change slopes: List<Tensor>, longest: Float) returns Float
+```
+
+Makes gradients shorter, all of them together, when they are longer than `longest`: the square root of the
+sum of all their squares, added up in order. Gives how long they were.
+
+Examples:
+
+```
+clipped_length([3.0, 4.0], longest: 10.0) == 5.0
+clipped_length([3.0, 4.0], longest: 1.0) == 5.0
+(clipped_to([3.0, 4.0], longest: 1.0)).is_close(tensor([0.6, 0.8], shape: [2]) else single(0.0), within: 0.000001)
+(clipped_to([3.0, 4.0], longest: 10.0)) == (tensor([3.0, 4.0], shape: [2]) else single(0.0))
+```
+
+### `warm_then_cosine`
+
+```
+function warm_then_cosine(step: Integer, of: Integer, warm: Integer, most: Float, least: Float) returns Float
+```
+
+The rate of step `step` of `of`, counted from 1: rising evenly to `most` over the first `warm` steps, and then
+falling along half a cosine to `least` at the last step.
+
+Examples:
+
+```
+warm_then_cosine(1, of: 100, warm: 10, most: 1.0, least: 0.0) == 0.1
+warm_then_cosine(10, of: 100, warm: 10, most: 1.0, least: 0.0) == 1.0
+((warm_then_cosine(55, of: 100, warm: 10, most: 1.0, least: 0.0)) - 0.5).absolute() < 0.000000001
+((warm_then_cosine(100, of: 100, warm: 10, most: 1.0, least: 0.1)) - 0.1).absolute() < 0.000000001
+((warm_then_cosine(500, of: 100, warm: 10, most: 1.0, least: 0.1)) - 0.1).absolute() < 0.000000001
+```
+
+### `falling`
+
+```
+function falling(step: Integer, of: Integer, most: Float) returns Float
+```
+
+The rate of step `step` of `of`, counted from 1: falling evenly from `most` at the first step to `most` divided
+by `of` at the last.
+
+Examples:
+
+```
+falling(1, of: 4, most: 1.0) == 1.0
+falling(4, of: 4, most: 1.0) == 0.25
+falling(9, of: 4, most: 1.0) == 0.25
+```
+
 ### `network`
 
 ```
@@ -894,3 +1126,22 @@ function answers(table: Tensor) returns List<Integer>
 ```
 
 The number of the largest score of each row.
+
+### `checkpoint_from`
+
+```
+function checkpoint_from(data: Bytes) returns Checkpoint fails CheckpointError
+```
+
+The checkpoint that `to_bytes` was given, number for number.
+
+Examples:
+
+```
+read_back_the_same(adam())
+read_back_the_same(plain_steps())  // which remembers the shapes, and no numbers after them
+read_back_the_same(rmsprop().clipped_at(0.25))
+goes_on_the_same()
+not is_checkpoint("primer undercoat checkpoint 1\n".to_bytes())
+not is_checkpoint("a weight file\n".to_bytes())
+```

@@ -53,6 +53,7 @@ console.print("{tape.result(y)} {slopes.for_value(x)}")         // 12.0 7.0
 | `check_layers.primer`, `check/layers_against_torch.py` | Random networks that learn, each in one of the six ways, here and in PyTorch, and every weight compared |
 | `check_language_model.primer`, `check/language_model_against_torch.py` | The same for random language models |
 | `check_accelerated.primer`, `check_accelerated_model.primer` | Random networks and language models that learn on the GPU and on the processor, and how far apart they end up |
+| `check_tape.primer` | Every kind of step of a tape, attention with heads, and a network written on a tape, on the GPU and on the processor, and every gradient compared |
 
 ## A language model
 
@@ -237,6 +238,7 @@ taking plain steps, half ended up less than 0.0000003 apart, and all less than 0
 
 ## What it does not do
 
-There is one loss function, for choosing among answers. Only a `Network` and the language model
-learn on the GPU, not any calculation on a `Tape`, and only on a Mac. The language model is saved without what its
-learner remembers, so learning cannot be taken up again where it stopped.
+There are three loss functions: `cross_entropy`, `binary_cross_entropy` and `squared_error`. The GPU is only a Mac's, and a tape on it
+(`undercoat_gpu.Tape`) has tensors of up to four sides. A `Checkpoint` of the tables and what their
+learner remembers lets learning be taken up again where it stopped: on the processor to the last bit, and on the GPU
+from its `Weights` (`checkpoint`, `weights_from`). The language model's own file still holds only its weights.

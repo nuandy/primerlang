@@ -11,6 +11,12 @@
 // `brief`, the products of layers are those of 16-bit numbers (bfloat), and the weights keep their 32: that is
 // what the tensor cores are fastest at, and is for large networks, on an M5 or later.
 //
+// Any calculation can be written on a tape of the GPU, with the steps of `primer.undercoat`'s tape under the same
+// names, and learn with its learners (see "a tape on the GPU" below):
+//
+//     const wrong = try tape.cross_entropy(try tape.matrix_multiply(x, by: w), labels: labels)
+//     try tape.backward(wrong)
+//
 // What a network is made of can be used on its own, for one of another kind: tables of numbers that the GPU
 // works on.
 //
@@ -282,7 +288,7 @@ end
 public function ready() returns Text fails AcceleratorError
     uses accelerator
     const name = try accelerator.name()
-    try accelerator.build(programs())
+    try accelerator.build("{programs()}{tape_programs()}")
     return name
 end
 
@@ -713,11 +719,11 @@ public function soften(self: Table, span: Integer, by: Float) fails AcceleratorE
 end
 
 // Slopes of the chances that `soften` made become, in their place, those of the fits it made them of. `by` is the same.
-public function soften_back(self: Table, chances: Table, span: Integer, by: Float) fails AcceleratorError
+public function soften_back(self: Table, shares: Table, span: Integer, by: Float) fails AcceleratorError
     uses accelerator
     const rows = try self.seen_as(span)
-    try alike([rows.copy(), chances.copy()])
-    try each("soften_back", tables: [rows.copy(), chances.copy()], sides: [span, 0, 0, 0], numbers: [by, 0.0, 0.0, 0.0], times: rows.rows)
+    try alike([rows.copy(), shares.copy()])
+    try each("soften_back", tables: [rows.copy(), shares.copy()], sides: [span, 0, 0, 0], numbers: [by, 0.0, 0.0, 0.0], times: rows.rows)
 end
 
 // ----- what the Neural Engine does -----
@@ -750,6 +756,7 @@ public record Weights
     slopes: List<Table>
     paces: List<Table>
     squares: List<Table>
+    sums: List<Table>           // for a learner that clips: a sum for each 1024 numbers of the slopes, and the sum of those
 end
 
 // Room for weights. The learner has to be a new one.
@@ -757,7 +764,7 @@ public function weights(learner: undercoat.Learner) returns Weights fails Accele
     if not learner.shapes.is_empty()
         fail AcceleratorError(message: "This learner has been changing another network")
     end
-    return Weights(learner: learner.copy(), tables: [], slopes: [], paces: [], squares: [])
+    return Weights(learner: learner.copy(), tables: [], slopes: [], paces: [], squares: [], sums: [])
 end
 
 // Puts a table of weights, a row after the other, with those that learn.
@@ -778,16 +785,20 @@ end
 // Gives back all the memory that they have of the GPU.
 public function free(self: Weights)
     uses accelerator
-    for tables in [self.tables.copy(), self.slopes.copy(), self.paces.copy(), self.squares.copy()]
+    for tables in [self.tables.copy(), self.slopes.copy(), self.paces.copy(), self.squares.copy(), self.sums.copy()]
         for one in tables
             one.free()
         end
     end
 end
 
-// Changes the weights by their slopes, as `Learner.improve` does.
+// Changes the weights by their slopes, as `Learner.improve` does: made shorter first, all together, by a learner
+// that clips them.
 public function improve(change self: Weights, rate: Float) fails AcceleratorError
     uses accelerator
+    if self.learner.longest > 0.0
+        try self.clip()
+    end
     self.learner.early = self.learner.early * self.learner.keep
     self.learner.early_squares = self.learner.early_squares * self.learner.keep_squares
     for index, one in self.tables
@@ -803,6 +814,87 @@ public function improve(change self: Weights, rate: Float) fails AcceleratorErro
             try one.blend(slope, keep: 1.0, by: 0.0 - rate)
         end
     end
+end
+
+// Makes the slopes shorter, all of them together, when they are longer than the learner's `longest`, as
+// `undercoat.clip` does. All of it is done on the GPU, which is not waited for.
+function clip(change self: Weights) fails AcceleratorError
+    uses accelerator
+    var count = 0
+    for one in self.slopes
+        count = count + (one.held() + 1023).divided_by(1024)
+    end
+    if self.sums.is_empty() or self.sums[0].held() != count  // the first time, or after more tables were added
+        for one in self.sums
+            one.free()
+        end
+        self.sums = [try floats(1, columns: count), try floats(1, columns: 1)]
+    end
+    var at = 0
+    for one in self.slopes
+        const parts = (one.held() + 1023).divided_by(1024)
+        try each("tape_squares", tables: [self.sums[0].copy(), one.copy()], sides: [1024, one.held(), at], numbers: [0.0], times: parts)
+        at = at + parts
+    end
+    try each("tape_sum", tables: [self.sums[1].copy(), self.sums[0].copy()], sides: [count, count], numbers: [1.0], times: 1)
+    for one in self.slopes
+        try each("tape_clip", tables: [one.copy(), self.sums[1].copy()], sides: [0], numbers: [self.learner.longest], times: one.held())
+    end
+end
+
+// What the weights have come to, with what their learner remembers about them and how many steps were taken, as a
+// checkpoint of `primer.undercoat`, for a file. `shapes` are those of the tables, as a tape was given them. It waits
+// for the GPU.
+public function checkpoint(self: Weights, shapes: List<List<Integer>>, steps: Integer) returns undercoat.Checkpoint fails AcceleratorError
+    uses accelerator
+    if shapes.length() != self.tables.length()
+        fail wrong("The weights have {self.tables.length()} tables, and {shapes.length()} shapes were given")
+    end
+    var learner = self.learner.copy()
+    var tables: List<undercoat.Tensor> = []
+    for index, one in self.tables
+        tables.add(try tensor_of(one, shape: shapes[index]))
+    end
+    for index, one in self.paces
+        learner.paces.add(try tensor_of(one, shape: shapes[index]))
+    end
+    for index, one in self.squares
+        learner.squares.add(try tensor_of(one, shape: shapes[index]))
+    end
+    learner.shapes = shapes.copy()
+    return undercoat.Checkpoint(tables: move tables, learner: move learner, steps: steps)
+end
+
+function tensor_of(kept: Table, shape: List<Integer>) returns undercoat.Tensor fails AcceleratorError
+    uses accelerator
+    if undercoat.size_of(shape) != kept.held()
+        fail wrong("A table of {kept.held()} numbers is not one of {shape}")
+    end
+    return undercoat.tensor_from(try kept.take_floats(), shape: shape) else fail wrong(error.message.copy())
+end
+
+// The weights of a checkpoint on the GPU, with what their learner remembers, to go on learning from there.
+public function weights_from(saved: undercoat.Checkpoint) returns Weights fails AcceleratorError
+    uses accelerator
+    var learner = saved.learner.copy()
+    learner.shapes = []
+    learner.paces = []
+    learner.squares = []
+    var made = try weights(learner)
+    for one in saved.tables
+        try made.add(1, columns: one.numbers.length(), numbers: one.numbers)
+    end
+    if made.paces.length() != saved.learner.paces.length() or made.squares.length() != saved.learner.squares.length()
+        made.free()
+        fail wrong("The learner of the checkpoint does not remember as much as a learner of its kind does")
+    end
+    for index, one in saved.learner.paces
+        try made.paces[index].put_floats(one.numbers)
+    end
+    for index, one in saved.learner.squares
+        try made.squares[index].put_floats(one.numbers)
+    end
+    return made
 end
 
 // ----- networks -----
@@ -1049,4 +1141,1340 @@ public function to_core_ml(self: Network, batch: Integer) returns Bytes fails Ac
     parts.add(number_field(5, value: 1))  // the shapes are those that are said
     const about = together([field_of(1, value: feature("questions", rows: batch, columns: self.sizes[0])), field_of(10, value: feature("scores", rows: batch, columns: self.sizes[layers]))])
     return together([number_field(1, value: 4), field_of(2, value: about), field_of(500, value: together(parts))])
+end
+
+// ----- a tape on the GPU -----
+//
+// A calculation of `primer.undercoat`'s kind, step by step, on the GPU: the same steps under the same names, and the
+// way back through them for the gradients. A tensor has up to four sides here, and the sides of two go together
+// as they do there. What learns is a table of `Weights`, so that every learner of `primer.undercoat` takes its
+// steps:
+//
+//     var weights = try undercoat_gpu.weights(undercoat.adam())
+//     try weights.add(784, columns: 128, numbers: first.numbers)
+//     var tape = undercoat_gpu.tape()
+//     const w = try tape.variable(weights, at: 0, shape: [784, 128])
+//     const x = try tape.constant(images)                         // an `undercoat.Tensor`
+//     const wrong = try tape.cross_entropy(try tape.relu(try tape.matrix_multiply(x, by: w)), labels: labels)
+//     try tape.backward(wrong)                                    // into the slopes of the weights
+//     try weights.improve(0.001)
+//     tape.start_again()                                          // for the next step, with the same tables
+//
+// The products of two tables are Apple's (`matmul2d`); those of stacks of tables, and everything else, are worked
+// out by programs that have each number made by one thread, which adds up what goes into it in one order. A tape
+// keeps the tables that its steps made: `start_again` lets the next round use them again, and `free` gives them back.
+
+// A calculation on the GPU.
+public record Tape
+    steps: List<Step>
+    spare: List<Table>  // made before `start_again`, to be used again
+    used: List<Table>   // made since, which the tape gives back in `free`
+end
+
+// A result on a tape.
+public record Value
+    step: Integer
+end
+
+// A step of a tape: what was done, and the table of what it came to, which is the tape's own but for what is given.
+public record Step
+    made_by: Operation
+    shape: List<Integer>
+    result: Table
+    slope: Table          // what the way back has found for it, once `has_slope`
+    has_slope: Boolean
+    is_followed: Boolean  // whether a variable went into it
+end
+
+// What a step did, and to which steps before it.
+public variant Operation
+    given
+    sum(left: Integer, right: Integer)
+    difference(left: Integer, right: Integer)
+    product(left: Integer, right: Integer)
+    quotient(left: Integer, right: Integer)
+    matrix_product(left: Integer, right: Integer)
+    one_by_one(from: Integer, what: Integer, by: Float)                                   // a program of `tape_one`: scaled, exp, log, tanh, sigmoid, relu, gelu
+    added_up(from: Integer)
+    rearranged(from: Integer)
+    swapped(from: Integer, side: Integer, with: Integer)
+    looked_up(from: Integer, starts: Table, taken: Table)                                 // for each row, where its places begin in `taken`
+    shared_out(from: Integer)
+    evened(from: Integer)
+    root_evened(from: Integer)
+    judged(from: Integer, labels: Table)
+    convolved(from: Integer, kernels: Integer, window: undercoat.Window, columns: Table)  // what each place covered
+    pooled_most(from: Integer, window: undercoat.Window, places: Table)                   // where each largest one was
+    pooled_mean(from: Integer, window: undercoat.Window)
+end
+
+// A tape with nothing on it yet.
+public function tape() returns Tape
+    return Tape(steps: [], spare: [], used: [])
+end
+
+// Lets the next round of the calculation use the tables of this one: the steps are forgotten, and the values of
+// this round cannot be used after it.
+public function start_again(change self: Tape)
+    self.steps = []
+    self.spare.add_all(self.used)
+    self.used = []
+end
+
+// Gives back all the memory that the tape has of the GPU. What it was given is not its own, and is kept.
+public function free(self: Tape)
+    uses accelerator
+    for one in self.used
+        one.free()
+    end
+    for one in self.spare
+        one.free()
+    end
+end
+
+// What a step came to. It waits for the GPU.
+public function result(self: Tape, value: Value) returns undercoat.Tensor fails AcceleratorError
+    uses accelerator
+    const step = self.steps[value.step]
+    const numbers = try step.result.take_floats()
+    return undercoat.tensor_from(numbers.slice(0, length: undercoat.size_of(step.shape)), shape: step.shape) else fail wrong(error.message.copy())
+end
+
+// The shape of what a step came to.
+public function shape_of(self: Tape, value: Value) returns List<Integer>
+    return self.steps[value.step].shape.copy()
+end
+
+function no_table() returns Table
+    return Table(number: -1, rows: 1, columns: 1, kind: Kind.float)
+end
+
+// A table of the tape's own, of so many numbers: one that was made before, if one is spare.
+function room_of(change self: Tape, count: Integer, kind: Kind) returns Table fails AcceleratorError
+    uses accelerator
+    var place = -1
+    for index, one in self.spare
+        if place < 0 and one.held() == count and one.kind == kind
+            place = index
+        end
+    end
+    if place >= 0
+        const found = self.spare.take_at(place)
+        self.used.add(found.copy())
+        return found
+    end
+    const made = try table(1, columns: count, kind: kind)
+    self.used.add(made.copy())
+    return made
+end
+
+// A table of whole numbers with these in it.
+function integers_of(change self: Tape, numbers: List<Integer>) returns Table fails AcceleratorError
+    uses accelerator
+    const made = try self.room_of(numbers.length().maximum(1), kind: Kind.integer)
+    try made.put_integers(numbers)
+    return made
+end
+
+function add_step(change self: Tape, move operation: Operation, shape: List<Integer>, made: Table, is_followed: Boolean) returns Value
+    self.steps.add(Step(made_by: move operation, shape: shape.copy(), result: made.copy(), slope: no_table(), has_slope: false, is_followed: is_followed))
+    return Value(step: self.steps.length() - 1)
+end
+
+// ----- what goes in -----
+
+// A table of weights whose gradient is wanted, as a tensor of this shape. Each table is put on a tape once.
+public function variable(change self: Tape, from: Weights, at: Integer, shape: List<Integer>) returns Value fails AcceleratorError
+    if at < 0 or at >= from.tables.length()
+        fail wrong("The weights have no table {at}")
+    end
+    const kept = from.tables[at].copy()
+    try fits(shape)
+    if undercoat.size_of(shape) != kept.held()
+        fail wrong("Table {at} of the weights holds {kept.held()} numbers, and {shape} holds {undercoat.size_of(shape)}")
+    end
+    if self.steps.any(function(step) step.result.number == kept.number)
+        fail wrong("Table {at} of the weights is on the tape already: use the value it was given")
+    end
+    self.steps.add(Step(made_by: Operation.given, shape: shape.copy(), result: kept.copy(), slope: from.slopes[at].copy(), has_slope: false, is_followed: true))
+    return Value(step: self.steps.length() - 1)
+end
+
+// A tensor that stays as it is, such as the data, which is written to the GPU.
+public function constant(change self: Tape, numbers: undercoat.Tensor) returns Value fails AcceleratorError
+    uses accelerator
+    try fits(numbers.shape)
+    const made = try self.room_of(numbers.numbers.length(), kind: Kind.float)
+    try made.put_floats(numbers.numbers)
+    return self.add_step(Operation.given, shape: numbers.shape, made: made, is_followed: false)
+end
+
+// A table that is on the GPU already, as a tensor of this shape that stays as it is. It stays the caller's.
+public function constant_table(change self: Tape, kept: Table, shape: List<Integer>) returns Value fails AcceleratorError
+    try fits(shape)
+    if kept.kind != Kind.float or undercoat.size_of(shape) != kept.held()
+        fail wrong("The table does not hold the {undercoat.size_of(shape)} numbers of 32 bits of {shape}")
+    end
+    return self.add_step(Operation.given, shape: shape, made: kept, is_followed: false)
+end
+
+// ----- shapes -----
+
+// Whether the GPU takes a tensor of this shape.
+function fits(shape: List<Integer>) fails AcceleratorError
+    if shape.length() > 4
+        fail wrong("A tensor on the GPU has up to 4 sides, and {shape} has {shape.length()}")
+    end
+    if shape.any(function(side) side < 1)
+        fail wrong("A side of a tensor is 1 or more, and {shape} has one that is not")
+    end
+end
+
+// The shape with four sides, those in front 1.
+function four(shape: List<Integer>) returns List<Integer>
+    example four([2, 3]) == [1, 1, 2, 3]
+    example four([]) == [1, 1, 1, 1]
+    var made: List<Integer> = []
+    for index in range(shape.length(), below: 4)
+        made.add(1)
+    end
+    made.add_all(shape)
+    return made
+end
+
+// How far apart the numbers of each side of a shape are where it is read as a larger one: 0 for a side that is
+// repeated. Both have four sides.
+function apart(shape: List<Integer>, within: List<Integer>) returns List<Integer>
+    example apart([1, 1, 2, 3], within: [1, 1, 2, 3]) == [6, 6, 3, 1]
+    example apart([1, 1, 1, 3], within: [1, 4, 2, 3]) == [3, 0, 0, 1]
+    var made = [0, 0, 0, 0]
+    var step = 1
+    for back in range(0, below: 4)
+        const side = 3 - back
+        if shape[side] == 1 and within[side] != 1
+            made[side] = 0
+        else
+            made[side] = step
+        end
+        step = step * shape[side]
+    end
+    return made
+end
+
+// ----- the steps -----
+
+function two(change self: Tape, value: Value, other: Value, what: Integer, move operation: Operation) returns Value fails AcceleratorError
+    uses accelerator
+    const left = self.steps[value.step].copy()
+    const right = self.steps[other.step].copy()
+    const sides = undercoat.shape_together(left.shape, second: right.shape) else fail wrong(error.message.copy())
+    try fits(sides)
+    const made = try self.room_of(undercoat.size_of(sides), kind: Kind.float)
+    const sides4 = four(sides)
+    var w = [what]
+    w.add_all(sides4)
+    w.add_all(apart(four(left.shape), within: sides4))
+    w.add_all(apart(four(right.shape), within: sides4))
+    try each("tape_two", tables: [made.copy(), left.result.copy(), right.result.copy()], sides: w, numbers: [0.0], times: made.held())
+    return self.add_step(move operation, shape: sides, made: made, is_followed: left.is_followed or right.is_followed)
+end
+
+// The sum of two results, whose sides go together as in `primer.undercoat`.
+public function add(change self: Tape, value: Value, with: Value) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.two(value, other: with, what: 0, operation: Operation.sum(left: value.step, right: with.step))
+end
+
+// One result less another.
+public function subtract(change self: Tape, value: Value, less: Value) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.two(value, other: less, what: 1, operation: Operation.difference(left: value.step, right: less.step))
+end
+
+// Number by number. `matrix_multiply` is the product of two tables.
+public function multiply(change self: Tape, value: Value, by: Value) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.two(value, other: by, what: 2, operation: Operation.product(left: value.step, right: by.step))
+end
+
+// One result divided by another, number by number.
+public function divide(change self: Tape, value: Value, by: Value) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.two(value, other: by, what: 3, operation: Operation.quotient(left: value.step, right: by.step))
+end
+
+function each_one(change self: Tape, value: Value, what: Integer, by: Float) returns Value fails AcceleratorError
+    uses accelerator
+    const from = self.steps[value.step].copy()
+    const made = try self.room_of(from.result.held(), kind: Kind.float)
+    try each("tape_one", tables: [made.copy(), from.result.copy()], sides: [what, 0], numbers: [by], times: made.held())
+    return self.add_step(Operation.one_by_one(from: value.step, what: what, by: by), shape: from.shape, made: made, is_followed: from.is_followed)
+end
+
+// A result with every number times `by`.
+public function scale(change self: Tape, value: Value, by: Float) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.each_one(value, what: 0, by: by)
+end
+
+// e to the power of each number.
+public function exp(change self: Tape, value: Value) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.each_one(value, what: 1, by: 0.0)
+end
+
+// The natural logarithm of each number. That of one that is not above 0 is not a number, which the GPU goes on
+// with: it is found when it is read.
+public function log(change self: Tape, value: Value) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.each_one(value, what: 2, by: 0.0)
+end
+
+// The hyperbolic tangent of each number.
+public function tanh(change self: Tape, value: Value) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.each_one(value, what: 3, by: 0.0)
+end
+
+// 1 / (1 + e^-x) of each number.
+public function sigmoid(change self: Tape, value: Value) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.each_one(value, what: 4, by: 0.0)
+end
+
+// What is below 0 becomes 0.
+public function relu(change self: Tape, value: Value) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.each_one(value, what: 5, by: 0.0)
+end
+
+// The product of two tables, or of stacks of them, as `matrix_multiply` of `primer.undercoat`: [a, b] by [b, c]
+// gives [a, c], and a stack is multiplied by one table, or by a stack of its own size.
+public function matrix_multiply(change self: Tape, value: Value, by: Value) returns Value fails AcceleratorError
+    uses accelerator
+    const left = self.steps[value.step].copy()
+    const right = self.steps[by.step].copy()
+    const sides = left.shape.length()
+    const own = right.shape.length()
+    if sides < 2 or own < 2 or left.shape[sides - 1] != right.shape[own - 2] or (own > 2 and left.shape.slice(0, length: sides - 2) != right.shape.slice(0, length: own - 2))
+        fail wrong("{left.shape} cannot be matrix multiplied by {right.shape}: it takes [a, b] by [b, c], or stacks of those")
+    end
+    const inner = left.shape[sides - 1]
+    const columns = right.shape[own - 1]
+    var shape = left.shape.slice(0, length: sides - 1)
+    shape.add(columns)
+    const made = try self.room_of(undercoat.size_of(shape), kind: Kind.float)
+    if own == 2  // all rows of the stack as those of one table
+        const rows = left.result.held().divided_by(inner)
+        try (view(made, rows: rows, columns: columns)).multiply(view(left.result, rows: rows, columns: inner), by: view(right.result, rows: inner, columns: columns))
+    else
+        const rows = left.shape[sides - 2]
+        const stack = left.result.held().divided_by(rows * inner)
+        try each("tape_product", tables: [made.copy(), left.result.copy(), right.result.copy()], sides: [stack, rows, inner, columns, rows * inner, inner, 1, inner * columns, columns, 1, 0], numbers: [0.0], times: made.held())
+    end
+    return self.add_step(Operation.matrix_product(left: value.step, right: by.step), shape: shape, made: made, is_followed: left.is_followed or right.is_followed)
+end
+
+// The same table seen as so many rows of so many columns.
+function view(of: Table, rows: Integer, columns: Integer) returns Table
+    return Table(number: of.number, rows: rows, columns: columns, kind: of.kind.copy())
+end
+
+// Adds up `count` numbers of a table into the first of another, times `by`: in two rounds when there are many.
+function sum_into(change self: Tape, into: Table, from: Table, count: Integer, by: Float) fails AcceleratorError
+    uses accelerator
+    if count <= 4096
+        try each("tape_sum", tables: [into.copy(), from.copy()], sides: [count, count], numbers: [by], times: 1)
+        return
+    end
+    const parts = (count + 1023).divided_by(1024)
+    const sums = try self.room_of(parts, kind: Kind.float)
+    try each("tape_sum", tables: [sums.copy(), from.copy()], sides: [1024, count], numbers: [1.0], times: parts)
+    try each("tape_sum", tables: [into.copy(), sums.copy()], sides: [parts, parts], numbers: [by], times: 1)
+end
+
+// All the numbers of a result added up.
+public function total(change self: Tape, value: Value) returns Value fails AcceleratorError
+    uses accelerator
+    const from = self.steps[value.step].copy()
+    const made = try self.room_of(1, kind: Kind.float)
+    try self.sum_into(made, from: from.result, count: from.result.held(), by: 1.0)
+    return self.add_step(Operation.added_up(from: value.step), shape: [], made: made, is_followed: from.is_followed)
+end
+
+// Along one side, which becomes 1.
+public function total_along(change self: Tape, value: Value, axis: Integer) returns Value fails AcceleratorError
+    uses accelerator
+    const from = self.steps[value.step].copy()
+    if axis < 0 or axis >= from.shape.length()
+        fail wrong("{from.shape} has no side {axis}")
+    end
+    var shape = from.shape.copy()
+    shape[axis] = 1
+    const made = try self.room_of(undercoat.size_of(shape), kind: Kind.float)
+    var w = four(shape)
+    w.add_all(four(from.shape))
+    w.add(0)
+    try each("tape_gather", tables: [made.copy(), from.result.copy()], sides: w, numbers: [0.0], times: made.held())
+    return self.add_step(Operation.added_up(from: value.step), shape: shape, made: made, is_followed: from.is_followed)
+end
+
+// The mean of all the numbers of a result.
+public function mean(change self: Tape, value: Value) returns Value fails AcceleratorError
+    uses accelerator
+    const count = self.steps[value.step].result.held()
+    const sum = try self.total(value)
+    return try self.scale(sum, by: 1.0 / count.to_float())
+end
+
+// The same numbers in another shape of the same size. It is the same table: nothing is done.
+public function reshape(change self: Tape, value: Value, shape: List<Integer>) returns Value fails AcceleratorError
+    const from = self.steps[value.step].copy()
+    try fits(shape)
+    if undercoat.size_of(shape) != undercoat.size_of(from.shape)
+        fail wrong("{from.shape} holds {undercoat.size_of(from.shape)} numbers, and {shape} holds {undercoat.size_of(shape)}")
+    end
+    return self.add_step(Operation.rearranged(from: value.step), shape: shape, made: from.result, is_followed: from.is_followed)
+end
+
+// A table with its rows as columns.
+public function transpose(change self: Tape, value: Value) returns Value fails AcceleratorError
+    uses accelerator
+    if self.steps[value.step].shape.length() != 2
+        fail wrong("Only a table of two sides can be transposed, and this is {self.steps[value.step].shape}")
+    end
+    return try self.swap(value, side: 0, with: 1)
+end
+
+// Two sides changed for each other: [2, 5, 3] with 0 and 1 swapped is [5, 2, 3].
+public function swap(change self: Tape, value: Value, side: Integer, with: Integer) returns Value fails AcceleratorError
+    uses accelerator
+    const from = self.steps[value.step].copy()
+    if side.minimum(with) < 0 or side.maximum(with) >= from.shape.length()
+        fail wrong("{from.shape} has no sides {side} and {with} to swap")
+    end
+    var shape = from.shape.copy()
+    shape[side] = from.shape[with]
+    shape[with] = from.shape[side]
+    const made = try self.room_of(from.result.held(), kind: Kind.float)
+    try self.arrange(made, from: from.result, shape: shape, reading: from.shape, side: side, with: with, adding: false)
+    return self.add_step(Operation.swapped(from: value.step, side: side, with: with), shape: shape, made: made, is_followed: from.is_followed)
+end
+
+// Makes a table of `shape` of one of `reading`, which is it with two sides swapped.
+function arrange(change self: Tape, into: Table, from: Table, shape: List<Integer>, reading: List<Integer>, side: Integer, with: Integer, adding: Boolean) fails AcceleratorError
+    uses accelerator
+    const before = 4 - shape.length()
+    var w = four(shape)
+    var far = apart(four(reading), within: four(reading))
+    const kept = far[before + side]
+    far[before + side] = far[before + with]
+    far[before + with] = kept
+    w.add_all(far)
+    w.add(flag(adding))
+    try each("tape_arrange", tables: [into.copy(), from.copy()], sides: w, numbers: [1.0], times: into.held())
+end
+
+function flag(on: Boolean) returns Integer
+    if on
+        return 1
+    end
+    return 0
+end
+
+// The rows of a table that `places` names: an embedding.
+public function rows_at(change self: Tape, value: Value, places: List<Integer>) returns Value fails AcceleratorError
+    uses accelerator
+    const from = self.steps[value.step].copy()
+    if from.shape.length() != 2 or places.is_empty() or places.any(function(place) place < 0 or place >= from.shape[0])
+        fail wrong("{from.shape} does not have all the rows that are asked for")
+    end
+    const width = from.shape[1]
+    const made = try self.room_of(places.length() * width, kind: Kind.float)
+    const asked = try self.integers_of(places)
+    try each("tape_rows", tables: [made.copy(), from.result.copy(), asked.copy()], sides: [width], numbers: [0.0], times: made.held())
+    var starts = no_table()
+    var taken = no_table()
+    if from.is_followed  // for the way back: for each row, the places that came from it, in order
+        var begins = [0]
+        var found: List<Integer> = []
+        var of_row: List<List<Integer>> = []
+        for row in range(0, below: from.shape[0])
+            of_row.add([])
+        end
+        for at, place in places
+            of_row[place].add(at)
+        end
+        for row in of_row
+            found.add_all(row)
+            begins.add(found.length())
+        end
+        starts = try self.integers_of(begins)
+        taken = try self.integers_of(found)
+    end
+    return self.add_step(Operation.looked_up(from: value.step, starts: starts.copy(), taken: taken.copy()), shape: [places.length(), width], made: made, is_followed: from.is_followed)
+end
+
+function by_rows(change self: Tape, value: Value, program: Text, move operation: Operation) returns Value fails AcceleratorError
+    uses accelerator
+    const from = self.steps[value.step].copy()
+    if from.shape.is_empty()
+        fail wrong("This is done to rows, and this is a single number")
+    end
+    const width = from.shape[from.shape.length() - 1]
+    const made = try self.room_of(from.result.held(), kind: Kind.float)
+    try each(program, tables: [made.copy(), from.result.copy()], sides: [width], numbers: [0.0], times: made.held().divided_by(width))
+    return self.add_step(move operation, shape: from.shape, made: made, is_followed: from.is_followed)
+end
+
+// Each row along the last side made into chances: softmax.
+public function chances(change self: Tape, value: Value) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.by_rows(value, program: "tape_chances", operation: Operation.shared_out(from: value.step))
+end
+
+// Each row along the last side moved and stretched, so that its mean is 0 and the mean of its squares is 1: layer
+// norm, without the numbers that are learned.
+public function even_out(change self: Tape, value: Value) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.by_rows(value, program: "tape_even", operation: Operation.evened(from: value.step))
+end
+
+// Each row along the last side divided by the root of the mean of its squares: RMSNorm, as in `primer.undercoat`.
+public function rms_norm(change self: Tape, value: Value) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.by_rows(value, program: "tape_root_even", operation: Operation.root_evened(from: value.step))
+end
+
+// A smoother relu, worked out with tanh as in `primer.undercoat`.
+public function gelu(change self: Tape, value: Value) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.each_one(value, what: 6, by: 0.0)
+end
+
+// The mean of the squares of how far `value` is from `targets`, as in `primer.undercoat`.
+public function squared_error(change self: Tape, value: Value, targets: Value) returns Value fails AcceleratorError
+    uses accelerator
+    const off = try self.subtract(value, less: targets)
+    return try self.mean(try self.multiply(off, by: off))
+end
+
+// How wrong scores are about answers of 0 or 1, as in `primer.undercoat`: from the scores, so that none is made a
+// chance of exactly 0 or 1.
+public function binary_cross_entropy(change self: Tape, value: Value, targets: Value) returns Value fails AcceleratorError
+    uses accelerator
+    const above = try self.relu(value)
+    const far = try self.add(above, with: try self.relu(try self.scale(value, by: -1.0)))
+    const one = try self.constant(undercoat.single(1.0))
+    const rest = try self.log(try self.add(try self.exp(try self.scale(far, by: -1.0)), with: one))
+    return try self.mean(try self.add(try self.subtract(above, less: try self.multiply(value, by: targets)), with: rest))
+end
+
+// ----- images -----
+
+// What the programs of images are told about a window, and whether they add on.
+function window_sides(window: undercoat.Window, adding: Boolean) returns List<Integer>
+    const w = window
+    return [w.images, w.channels, w.height, w.width, w.across, w.along, w.stride, w.padding, w.out_height, w.out_width, flag(adding)]
+end
+
+// The kernels put down on images, as `conv2d` of `primer.undercoat`: [images, channels, height, width] and kernels
+// of [outputs, channels, height, width] give [images, outputs, out_height, out_width].
+public function conv2d(change self: Tape, value: Value, kernels: Value, stride: Integer, padding: Integer) returns Value fails AcceleratorError
+    uses accelerator
+    const images = self.steps[value.step].copy()
+    const by = self.steps[kernels.step].copy()
+    if by.shape.length() != 4 or images.shape.length() != 4 or by.shape[1] != images.shape[1]
+        fail wrong("Kernels of [outputs, channels, height, width] go over images of [images, channels, height, width], and these are {by.shape} and {images.shape}")
+    end
+    const w = undercoat.window_of(images.shape, across: by.shape[2], along: by.shape[3], stride: stride, padding: padding) else fail wrong(error.message.copy())
+    const outputs = by.shape[0]
+    const covered = w.channels * w.across * w.along
+    const places = w.out_height * w.out_width
+    const rows = w.images * places
+    const columns = try self.room_of(rows * covered, kind: Kind.float)
+    try each("tape_columns", tables: [columns.copy(), images.result.copy()], sides: window_sides(w, adding: false), numbers: [0.0], times: columns.held())
+    const product = try self.room_of(rows * outputs, kind: Kind.float)
+    try (view(product, rows: rows, columns: outputs)).multiply_by_turned(view(columns, rows: rows, columns: covered), by: view(by.result, rows: outputs, columns: covered))
+    const made = try self.room_of(rows * outputs, kind: Kind.float)
+    try each("tape_arrange", tables: [made.copy(), product.copy()], sides: [w.images, outputs, w.out_height, w.out_width, places * outputs, 1, w.out_width * outputs, outputs, 0], numbers: [1.0], times: made.held())
+    return self.add_step(Operation.convolved(from: value.step, kernels: kernels.step, window: w.copy(), columns: columns.copy()), shape: [w.images, outputs, w.out_height, w.out_width], made: made, is_followed: images.is_followed or by.is_followed)
+end
+
+function pool(change self: Tape, value: Value, side: Integer, stride: Integer, most: Boolean) returns Value fails AcceleratorError
+    uses accelerator
+    const from = self.steps[value.step].copy()
+    const w = undercoat.window_of(from.shape, across: side, along: side, stride: stride, padding: 0) else fail wrong(error.message.copy())
+    const count = w.images * w.channels * w.out_height * w.out_width
+    const made = try self.room_of(count, kind: Kind.float)
+    const shape = [w.images, w.channels, w.out_height, w.out_width]
+    if most
+        const places = try self.room_of(count, kind: Kind.integer)
+        try each("tape_most", tables: [made.copy(), from.result.copy(), places.copy()], sides: window_sides(w, adding: false), numbers: [0.0], times: count)
+        return self.add_step(Operation.pooled_most(from: value.step, window: w.copy(), places: places.copy()), shape: shape, made: made, is_followed: from.is_followed)
+    end
+    try each("tape_mean", tables: [made.copy(), from.result.copy()], sides: window_sides(w, adding: false), numbers: [0.0], times: count)
+    return self.add_step(Operation.pooled_mean(from: value.step, window: w.copy()), shape: shape, made: made, is_followed: from.is_followed)
+end
+
+// The largest number in each window of `side` by `side`, the windows `stride` apart: max pooling.
+public function max_pool(change self: Tape, value: Value, side: Integer, stride: Integer) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.pool(value, side: side, stride: stride, most: true)
+end
+
+// The mean of each window of `side` by `side`, the windows `stride` apart: average pooling.
+public function average_pool(change self: Tape, value: Value, side: Integer, stride: Integer) returns Value fails AcceleratorError
+    uses accelerator
+    return try self.pool(value, side: side, stride: stride, most: false)
+end
+
+// The slopes by the images and by the kernels of a convolution.
+function back_of_conv(change self: Tape, place: Integer, from: Integer, kernels: Integer, window: undercoat.Window, columns: Table) fails AcceleratorError
+    uses accelerator
+    const step = self.steps[place].copy()
+    const w = window
+    const outputs = self.steps[kernels].shape[0]
+    const covered = w.channels * w.across * w.along
+    const places = w.out_height * w.out_width
+    const rows = w.images * places
+    const by_place = try self.room_of(rows * outputs, kind: Kind.float)  // the slope as [images * places, outputs]
+    try each("tape_arrange", tables: [by_place.copy(), step.slope.copy()], sides: [w.images, w.out_height, w.out_width, outputs, outputs * places, w.out_width, 1, places, 0], numbers: [1.0], times: by_place.held())
+    if self.steps[kernels].is_followed
+        const adding = self.steps[kernels].has_slope
+        const into = try self.slope_of(kernels)
+        var part = into.copy()
+        if adding
+            part = try self.room_of(into.held(), kind: Kind.float)
+        end
+        try (view(part, rows: outputs, columns: covered)).multiply_turned(view(by_place, rows: rows, columns: outputs), by: view(columns, rows: rows, columns: covered))
+        if adding
+            try into.blend(part, keep: 1.0, by: 1.0)
+        end
+        self.steps[kernels].has_slope = true
+    end
+    if self.steps[from].is_followed
+        const back = try self.room_of(rows * covered, kind: Kind.float)
+        try (view(back, rows: rows, columns: covered)).multiply(view(by_place, rows: rows, columns: outputs), by: view(self.steps[kernels].result, rows: outputs, columns: covered))
+        const adding = self.steps[from].has_slope
+        const into = try self.slope_of(from)
+        try each("tape_columns_back", tables: [into.copy(), back.copy()], sides: window_sides(w, adding: adding), numbers: [0.0], times: into.held())
+        self.steps[from].has_slope = true
+    end
+end
+
+// How wrong a table of scores is about the right answers, as one number: cross-entropy, as in `primer.undercoat`.
+public function cross_entropy(change self: Tape, value: Value, labels: List<Integer>) returns Value fails AcceleratorError
+    uses accelerator
+    const from = self.steps[value.step].copy()
+    if from.shape.length() != 2 or from.shape[0] != labels.length()
+        fail wrong("{labels.length()} right answers go with a table of as many rows, and this is {from.shape}")
+    end
+    const columns = from.shape[1]
+    for row, label in labels
+        if label < 0 or label >= columns
+            fail wrong("The right answer of row {row} is {label}, and there are {columns} columns, from 0")
+        end
+    end
+    const right_answers = try self.integers_of(labels)
+    const rows = try self.room_of(labels.length(), kind: Kind.float)
+    try each("tape_judge", tables: [rows.copy(), from.result.copy(), right_answers.copy()], sides: [columns], numbers: [0.0], times: labels.length())
+    const made = try self.room_of(1, kind: Kind.float)
+    try self.sum_into(made, from: rows, count: labels.length(), by: 1.0 / labels.length().to_float())
+    return self.add_step(Operation.judged(from: value.step, labels: right_answers.copy()), shape: [], made: made, is_followed: from.is_followed)
+end
+
+// ----- the way back -----
+
+// The gradients of one number, the result of `value`, by the variables that went into it, which become the slopes
+// of their weights. A variable that it does not depend on has a slope of 0.
+public function backward(change self: Tape, value: Value) fails AcceleratorError
+    uses accelerator
+    try self.go_back(value, adding: false)
+end
+
+// The same, added to the slopes that the weights have: for gradients of several rounds, taken as one step.
+public function backward_adding(change self: Tape, value: Value) fails AcceleratorError
+    uses accelerator
+    try self.go_back(value, adding: true)
+end
+
+function go_back(change self: Tape, value: Value, adding: Boolean) fails AcceleratorError
+    uses accelerator
+    if self.steps[value.step].result.held() != 1
+        fail wrong("Gradients are those of one number, and this is {self.steps[value.step].shape}: take its total or its mean first")
+    end
+    for index in range(0, below: self.steps.length())
+        self.steps[index].has_slope = adding and self.is_variable(index)
+    end
+    if self.steps[value.step].is_followed
+        const first = try self.slope_of(value.step)
+        try each("tape_fill", tables: [first.copy()], sides: [0], numbers: [1.0], times: 1)
+        self.steps[value.step].has_slope = true
+        var place = value.step
+        while place >= 0
+            const step = self.steps[place].copy()
+            if step.is_followed and step.has_slope and not self.is_variable(place)
+                try self.pass_back(place)
+            end
+            place = place - 1
+        end
+    end
+    for index, step in self.steps
+        if self.is_variable(index) and not step.has_slope
+            try each("tape_fill", tables: [step.slope.copy()], sides: [0], numbers: [0.0], times: step.slope.held())
+        end
+    end
+end
+
+function is_variable(self: Tape, index: Integer) returns Boolean
+    const step = self.steps[index]
+    return step.is_followed and is_given(step.made_by)
+end
+
+function is_given(operation: Operation) returns Boolean
+    match operation
+        case given
+            return true
+        else
+            return false
+    end
+end
+
+// The table of a step's slope, which is made the first time.
+function slope_of(change self: Tape, step: Integer) returns Table fails AcceleratorError
+    uses accelerator
+    if self.steps[step].slope.number < 0
+        self.steps[step].slope = try self.room_of(self.steps[step].result.held(), kind: Kind.float)
+    end
+    return self.steps[step].slope.copy()
+end
+
+// What one step passes back to each step it read: its own slope, times how much it changes with that one.
+function pass_back(change self: Tape, place: Integer) fails AcceleratorError
+    uses accelerator
+    const step = self.steps[place].copy()
+    match step.made_by
+        case given
+            return
+        case sum(left, right)
+            try self.back_of_two(place, to: left, what: 0)
+            try self.back_of_two(place, to: right, what: 0)
+        case difference(left, right)
+            try self.back_of_two(place, to: left, what: 0)
+            try self.back_of_two(place, to: right, what: 1)
+        case product(left, right)
+            try self.back_of_two(place, to: left, what: 2)
+            try self.back_of_two(place, to: right, what: 3)
+        case quotient(left, right)
+            try self.back_of_two(place, to: left, what: 4)
+            try self.back_of_two(place, to: right, what: 5)
+        case matrix_product(left, right)
+            try self.back_of_product(place, left: left, right: right)
+        case one_by_one(from, what, by)
+            if self.steps[from].is_followed
+                const from_step = self.steps[from].copy()
+                const adding = from_step.has_slope
+                const into = try self.slope_of(from)
+                try each("tape_one_back", tables: [into.copy(), step.slope.copy(), step.result.copy(), from_step.result.copy()], sides: [what, flag(adding)], numbers: [by], times: step.result.held())
+                self.steps[from].has_slope = true
+            end
+        case added_up(from)  // the slope is spread over all that was added up
+            if self.steps[from].is_followed
+                const shape = self.steps[from].shape.copy()
+                const adding = self.steps[from].has_slope
+                const into = try self.slope_of(from)
+                var w = four(shape)
+                w.add_all(apart(four(step.shape), within: four(shape)))
+                w.add(flag(adding))
+                try each("tape_arrange", tables: [into.copy(), step.slope.copy()], sides: w, numbers: [1.0], times: into.held())
+                self.steps[from].has_slope = true
+            end
+        case rearranged(from)
+            if self.steps[from].is_followed
+                const adding = self.steps[from].has_slope
+                const into = try self.slope_of(from)
+                try each("tape_arrange", tables: [into.copy(), step.slope.copy()], sides: [1, 1, 1, into.held(), 0, 0, 0, 1, flag(adding)], numbers: [1.0], times: into.held())
+                self.steps[from].has_slope = true
+            end
+        case swapped(from, side, with)
+            if self.steps[from].is_followed
+                const shape = self.steps[from].shape.copy()
+                const adding = self.steps[from].has_slope
+                const into = try self.slope_of(from)
+                try self.arrange(into, from: step.slope, shape: shape, reading: step.shape, side: side, with: with, adding: adding)
+                self.steps[from].has_slope = true
+            end
+        case looked_up(from, starts, taken)
+            if self.steps[from].is_followed
+                const adding = self.steps[from].has_slope
+                const into = try self.slope_of(from)
+                try each("tape_rows_back", tables: [into.copy(), step.slope.copy(), starts.copy(), taken.copy()], sides: [step.shape[1], flag(adding)], numbers: [0.0], times: into.held())
+                self.steps[from].has_slope = true
+            end
+        case shared_out(from)
+            try self.back_by_rows(place, from: from, program: "tape_chances_back", with_from: false)
+        case evened(from)
+            try self.back_by_rows(place, from: from, program: "tape_even_back", with_from: true)
+        case root_evened(from)
+            try self.back_by_rows(place, from: from, program: "tape_root_even_back", with_from: true)
+        case convolved(from, kernels, window, columns)
+            try self.back_of_conv(place, from: from, kernels: kernels, window: window, columns: columns)
+        case pooled_most(from, window, places)
+            if self.steps[from].is_followed
+                const adding = self.steps[from].has_slope
+                const into = try self.slope_of(from)
+                try each("tape_most_back", tables: [into.copy(), step.slope.copy(), places.copy()], sides: window_sides(window, adding: adding), numbers: [0.0], times: into.held())
+                self.steps[from].has_slope = true
+            end
+        case pooled_mean(from, window)
+            if self.steps[from].is_followed
+                const adding = self.steps[from].has_slope
+                const into = try self.slope_of(from)
+                try each("tape_mean_back", tables: [into.copy(), step.slope.copy()], sides: window_sides(window, adding: adding), numbers: [0.0], times: into.held())
+                self.steps[from].has_slope = true
+            end
+        case judged(from, labels)
+            if self.steps[from].is_followed
+                const from_step = self.steps[from].copy()
+                const adding = from_step.has_slope
+                const into = try self.slope_of(from)
+                try each("tape_judge_back", tables: [into.copy(), step.slope.copy(), from_step.result.copy(), labels.copy()], sides: [from_step.shape[1], from_step.shape[0], flag(adding)], numbers: [0.0], times: from_step.shape[0])
+                self.steps[from].has_slope = true
+            end
+    end
+end
+
+// The slope by one of the two that a step of `tape_two` read, added up again along the sides that were repeated.
+function back_of_two(change self: Tape, place: Integer, to: Integer, what: Integer) fails AcceleratorError
+    uses accelerator
+    if not self.steps[to].is_followed
+        return
+    end
+    const step = self.steps[place].copy()
+    var left = 0
+    var right = 0
+    match step.made_by
+        case sum(l, r)
+            left = l
+            right = r
+        case difference(l, r)
+            left = l
+            right = r
+        case product(l, r)
+            left = l
+            right = r
+        case quotient(l, r)
+            left = l
+            right = r
+        else
+            return
+    end
+    const sides4 = four(step.shape)
+    const target = self.steps[to].shape.copy()
+    const adding = self.steps[to].has_slope
+    const into = try self.slope_of(to)
+    var w = [what]
+    var same = four(target) == sides4
+    var part = into.copy()
+    if same
+        w.add(flag(adding))
+    else
+        part = try self.room_of(step.result.held(), kind: Kind.float)
+        w.add(0)
+    end
+    w.add_all(sides4)
+    w.add_all(apart(four(self.steps[left].shape), within: sides4))
+    w.add_all(apart(four(self.steps[right].shape), within: sides4))
+    try each("tape_two_back", tables: [part.copy(), step.slope.copy(), self.steps[left].result.copy(), self.steps[right].result.copy(), step.result.copy()], sides: w, numbers: [0.0], times: step.result.held())
+    if not same
+        var g = four(target)
+        g.add_all(sides4)
+        g.add(flag(adding))
+        try each("tape_gather", tables: [into.copy(), part.copy()], sides: g, numbers: [0.0], times: into.held())
+    end
+    self.steps[to].has_slope = true
+end
+
+// The slopes by the two tables of a product.
+function back_of_product(change self: Tape, place: Integer, left: Integer, right: Integer) fails AcceleratorError
+    uses accelerator
+    const step = self.steps[place].copy()
+    const first = self.steps[left].copy()
+    const second = self.steps[right].copy()
+    const sides = first.shape.length()
+    const inner = first.shape[sides - 1]
+    const columns = second.shape[second.shape.length() - 1]
+    if second.shape.length() > 2  // two stacks
+        const rows = first.shape[sides - 2]
+        const stack = first.result.held().divided_by(rows * inner)
+        if first.is_followed  // the slope times the second, turned
+            const adding = self.steps[left].has_slope  // now, as the two may be one
+            const into = try self.slope_of(left)
+            try each("tape_product", tables: [into.copy(), step.slope.copy(), second.result.copy()], sides: [stack, rows, columns, inner, rows * columns, columns, 1, inner * columns, 1, columns, flag(adding)], numbers: [0.0], times: into.held())
+            self.steps[left].has_slope = true
+        end
+        if second.is_followed  // the first, turned, times the slope
+            const adding = self.steps[right].has_slope
+            const into = try self.slope_of(right)
+            try each("tape_product", tables: [into.copy(), first.result.copy(), step.slope.copy()], sides: [stack, inner, rows, columns, rows * inner, 1, inner, rows * columns, columns, 1, flag(adding)], numbers: [0.0], times: into.held())
+            self.steps[right].has_slope = true
+        end
+        return
+    end
+    const rows = first.result.held().divided_by(inner)
+    const slope = view(step.slope, rows: rows, columns: columns)
+    if first.is_followed
+        const adding = self.steps[left].has_slope  // now, as the two may be one
+        const into = try self.slope_of(left)
+        if adding
+            const part = try self.room_of(into.held(), kind: Kind.float)
+            try (view(part, rows: rows, columns: inner)).multiply_by_turned(slope, by: view(second.result, rows: inner, columns: columns))
+            try into.blend(part, keep: 1.0, by: 1.0)
+        else
+            try (view(into, rows: rows, columns: inner)).multiply_by_turned(slope, by: view(second.result, rows: inner, columns: columns))
+        end
+        self.steps[left].has_slope = true
+    end
+    if second.is_followed
+        const adding = self.steps[right].has_slope
+        const into = try self.slope_of(right)
+        if adding
+            const part = try self.room_of(into.held(), kind: Kind.float)
+            try (view(part, rows: inner, columns: columns)).multiply_turned(view(first.result, rows: rows, columns: inner), by: slope)
+            try into.blend(part, keep: 1.0, by: 1.0)
+        else
+            try (view(into, rows: inner, columns: columns)).multiply_turned(view(first.result, rows: rows, columns: inner), by: slope)
+        end
+        self.steps[right].has_slope = true
+    end
+end
+
+// The slope by a step that worked on rows.
+function back_by_rows(change self: Tape, place: Integer, from: Integer, program: Text, with_from: Boolean) fails AcceleratorError
+    uses accelerator
+    if not self.steps[from].is_followed
+        return
+    end
+    const step = self.steps[place].copy()
+    const width = step.shape[step.shape.length() - 1]
+    const adding = self.steps[from].has_slope
+    const into = try self.slope_of(from)
+    var tables = [into.copy(), step.slope.copy(), step.result.copy()]
+    if with_from
+        tables.add(self.steps[from].result.copy())
+    end
+    try each(program, tables: tables, sides: [width, flag(adding)], numbers: [0.0], times: step.result.held().divided_by(width))
+    self.steps[from].has_slope = true
+end
+
+// What the GPU runs for a tape. Shapes have four sides, those in front 1 when there are fewer: `w` has them, and how
+// far apart the numbers of each side are in a table that is read (0 for a side that is repeated). Every number is
+// worked out by one thread, which adds up what goes into it in one order, so it comes out the same each time.
+function tape_programs() returns Text
+    return '
+static int tape_place(int i, constant int *shape, constant int *apart) {
+    int place = 0;
+    for (int k = 3; k >= 0; k--) {
+        place += (i % shape[k]) * apart[k];
+        i /= shape[k];
+    }
+    return place;
+}
+
+kernel void tape_fill(device float *to [[buffer(0)]], constant int *w [[buffer(1)]], constant float *p [[buffer(2)]],
+                      uint i [[thread_position_in_grid]]) {
+    to[i] = p[0];
+}
+
+// w: what is done to each number, and whether it is added to what is there; p: by how much, for `scale`.
+kernel void tape_one(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], constant int *w [[buffer(2)]],
+                     constant float *p [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    float x = from[i];
+    float y = x;
+    switch (w[0]) {
+        case 0: y = x * p[0]; break;
+        case 1: y = exp(x); break;
+        case 2: y = log(x); break;
+        case 3: y = precise::tanh(x); break;  // the fast one is not a number from 50 on
+        case 4: y = x >= 0 ? 1 / (1 + exp(-x)) : exp(x) / (1 + exp(x)); break;
+        case 5: y = max(x, 0.0f); break;
+        case 6: y = 0.5f * x * (1 + precise::tanh(0.7978845608f * (x + 0.044715f * x * x * x))); break;
+    }
+    to[i] = (w[1] != 0 ? to[i] : 0) + y;
+}
+
+// The slope by what `tape_one` read: `made` is what it made of `from`.
+kernel void tape_one_back(device float *to [[buffer(0)]], device const float *slope [[buffer(1)]], device const float *made [[buffer(2)]],
+                          device const float *from [[buffer(3)]], constant int *w [[buffer(4)]], constant float *p [[buffer(5)]],
+                          uint i [[thread_position_in_grid]]) {
+    float s = slope[i];
+    float y = made[i];
+    float d = s;
+    switch (w[0]) {
+        case 0: d = s * p[0]; break;
+        case 1: d = s * y; break;
+        case 2: d = s / from[i]; break;
+        case 3: d = s * (1 - y * y); break;
+        case 4: d = s * y * (1 - y); break;
+        case 5: d = y > 0 ? s : 0; break;
+        case 6: {
+            const float x = from[i];
+            const float t = precise::tanh(0.7978845608f * (x + 0.044715f * x * x * x));
+            d = s * (0.5f * (1 + t) + 0.5f * x * (1 - t * t) * 0.7978845608f * (1 + 0.134145f * x * x));
+            break;
+        }
+    }
+    to[i] = (w[1] != 0 ? to[i] : 0) + d;
+}
+
+// w: what is done, the shape that is made (1 to 4), and how far apart the numbers of `a` (5 to 8) and `b` (9 to 12) are.
+kernel void tape_two(device float *to [[buffer(0)]], device const float *a [[buffer(1)]], device const float *b [[buffer(2)]],
+                     constant int *w [[buffer(3)]], constant float *p [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    float x = a[tape_place(i, w + 1, w + 5)];
+    float y = b[tape_place(i, w + 1, w + 9)];
+    float made = x + y;
+    switch (w[0]) {
+        case 1: made = x - y; break;
+        case 2: made = x * y; break;
+        case 3: made = x / y; break;
+    }
+    to[i] = made;
+}
+
+// The slope by `a` or by `b`, in the shape that `tape_two` made. w: which (0 the slope, 1 less it, 2 times b,
+// 3 times a, 4 over b, 5 less it times what was made over b), whether it is added on, then as for `tape_two`.
+kernel void tape_two_back(device float *to [[buffer(0)]], device const float *slope [[buffer(1)]], device const float *a [[buffer(2)]],
+                          device const float *b [[buffer(3)]], device const float *made [[buffer(4)]], constant int *w [[buffer(5)]],
+                          constant float *p [[buffer(6)]], uint i [[thread_position_in_grid]]) {
+    float s = slope[i];
+    float d = s;
+    switch (w[0]) {
+        case 1: d = -s; break;
+        case 2: d = s * b[tape_place(i, w + 2, w + 10)]; break;
+        case 3: d = s * a[tape_place(i, w + 2, w + 6)]; break;
+        case 4: d = s / b[tape_place(i, w + 2, w + 10)]; break;
+        case 5: d = -s * made[i] / b[tape_place(i, w + 2, w + 10)]; break;
+    }
+    to[i] = (w[1] != 0 ? to[i] : 0) + d;
+}
+
+// The numbers of a table read in another order, or repeated, times p[0]. w: the shape that is made (0 to 3), how far
+// apart the numbers of `from` are (4 to 7), whether they are added on (8).
+kernel void tape_arrange(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], constant int *w [[buffer(2)]],
+                         constant float *p [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    to[i] = (w[8] != 0 ? to[i] : 0) + p[0] * from[tape_place(i, w, w + 4)];
+}
+
+// A larger table added up to a smaller shape: each side that is 1 in the smaller is added up along. w: the smaller
+// shape (0 to 3), the larger (4 to 7), whether it is added on (8).
+kernel void tape_gather(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], constant int *w [[buffer(2)]],
+                        constant float *p [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    int low[4];
+    int high[4];
+    int rest = i;
+    for (int k = 3; k >= 0; k--) {
+        const int at = rest % w[k];
+        rest /= w[k];
+        const bool along = w[k] == 1 && w[4 + k] != 1;
+        low[k] = along ? 0 : at;
+        high[k] = along ? w[4 + k] : at + 1;
+    }
+    float sum = 0;
+    for (int a = low[0]; a < high[0]; a++)
+        for (int b = low[1]; b < high[1]; b++)
+            for (int c = low[2]; c < high[2]; c++)
+                for (int d = low[3]; d < high[3]; d++)
+                    sum += from[((a * w[5] + b) * w[6] + c) * w[7] + d];
+    to[i] = (w[8] != 0 ? to[i] : 0) + sum;
+}
+
+// Each part of `count` numbers added up, one after the other. w: count, how many numbers in all.
+kernel void tape_sum(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], constant int *w [[buffer(2)]],
+                     constant float *p [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    const int last = min((int(i) + 1) * w[0], w[1]);
+    float sum = 0;
+    for (int at = i * w[0]; at < last; at++) sum += from[at];
+    to[i] = sum * p[0];
+}
+
+// The squares of each part of `count` numbers added up, into the place `at` on. w: count, how many in all, at.
+kernel void tape_squares(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], constant int *w [[buffer(2)]],
+                         constant float *p [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    const int last = min((int(i) + 1) * w[0], w[1]);
+    float sum = 0;
+    for (int at = i * w[0]; at < last; at++) sum += from[at] * from[at];
+    to[w[2] + i] = sum;
+}
+
+// Each number made shorter by what `squares` adds up to, when its root is longer than p[0], as PyTorch does it.
+kernel void tape_clip(device float *t [[buffer(0)]], device const float *squares [[buffer(1)]], constant int *w [[buffer(2)]],
+                      constant float *p [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    const float part = p[0] / (sqrt(squares[0]) + 0.000001f);
+    if (part < 1) t[i] = t[i] * part;
+}
+
+// Products of stacks of tables, read with any distances between their numbers. w: how many in the stack, rows, the
+// side in between, columns; for `a` how far apart its tables, rows and numbers along are; for `b` its tables, the
+// side in between and its columns; whether it is added on.
+kernel void tape_product(device float *c [[buffer(0)]], device const float *a [[buffer(1)]], device const float *b [[buffer(2)]],
+                         constant int *w [[buffer(3)]], constant float *p [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    const int column = i % w[3];
+    const int row = (i / w[3]) % w[1];
+    const int table = i / (w[3] * w[1]);
+    device const float *x = a + table * w[4] + row * w[5];
+    device const float *y = b + table * w[7] + column * w[9];
+    float sum = 0;
+    for (int k = 0; k < w[2]; k++) sum += x[k * w[6]] * y[k * w[8]];
+    c[i] = (w[10] != 0 ? c[i] : 0) + sum;
+}
+
+// Rows of a table, those that `places` names. w: how wide a row is.
+kernel void tape_rows(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], device const int *places [[buffer(2)]],
+                      constant int *w [[buffer(3)]], constant float *p [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    to[i] = from[places[i / w[0]] * w[0] + i % w[0]];
+}
+
+// The slopes of rows that were looked up, added up for each row that they came from: `starts` says where in
+// `uses` the places that came from each row begin. w: how wide a row is, whether it is added on.
+kernel void tape_rows_back(device float *to [[buffer(0)]], device const float *slope [[buffer(1)]], device const int *starts [[buffer(2)]],
+                           device const int *uses [[buffer(3)]], constant int *w [[buffer(4)]], constant float *p [[buffer(5)]],
+                           uint i [[thread_position_in_grid]]) {
+    const int row = i / w[0];
+    const int column = i % w[0];
+    float sum = 0;
+    for (int at = starts[row]; at < starts[row + 1]; at++) sum += slope[uses[at] * w[0] + column];
+    to[i] = (w[1] != 0 ? to[i] : 0) + sum;
+}
+
+// Each row made into chances: softmax. w: how wide a row is.
+kernel void tape_chances(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], constant int *w [[buffer(2)]],
+                         constant float *p [[buffer(3)]], uint r [[thread_position_in_grid]]) {
+    const int width = w[0];
+    device const float *x = from + r * width;
+    device float *y = to + r * width;
+    float most = x[0];
+    for (int c = 1; c < width; c++) most = max(most, x[c]);
+    float sum = 0;
+    for (int c = 0; c < width; c++) {
+        y[c] = exp(x[c] - most);
+        sum += y[c];
+    }
+    for (int c = 0; c < width; c++) y[c] = y[c] / sum;
+}
+
+// w: how wide a row is, whether it is added on.
+kernel void tape_chances_back(device float *to [[buffer(0)]], device const float *slope [[buffer(1)]], device const float *made [[buffer(2)]],
+                              constant int *w [[buffer(3)]], constant float *p [[buffer(4)]], uint r [[thread_position_in_grid]]) {
+    const int width = w[0];
+    const int start = r * width;
+    float sum = 0;
+    for (int c = 0; c < width; c++) sum += slope[start + c] * made[start + c];
+    for (int c = 0; c < width; c++) to[start + c] = (w[1] != 0 ? to[start + c] : 0) + (slope[start + c] - sum) * made[start + c];
+}
+
+// The mean of a row, and how far its numbers are from it, as `primer.undercoat` works them out.
+static float2 tape_spread(device const float *x, int width) {
+    float sum = 0;
+    for (int c = 0; c < width; c++) sum += x[c];
+    const float middle = sum / width;
+    float squares = 0;
+    for (int c = 0; c < width; c++) squares += (x[c] - middle) * (x[c] - middle);
+    return float2(middle, sqrt(squares / width + 0.00001f));
+}
+
+// Each row moved and stretched so that its mean is 0 and the mean of its squares 1. w: how wide a row is.
+kernel void tape_even(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], constant int *w [[buffer(2)]],
+                      constant float *p [[buffer(3)]], uint r [[thread_position_in_grid]]) {
+    const int width = w[0];
+    device const float *x = from + r * width;
+    const float2 found = tape_spread(x, width);
+    for (int c = 0; c < width; c++) to[r * width + c] = (x[c] - found.x) / found.y;
+}
+
+// w: how wide a row is, whether it is added on.
+kernel void tape_even_back(device float *to [[buffer(0)]], device const float *slope [[buffer(1)]], device const float *made [[buffer(2)]],
+                           device const float *from [[buffer(3)]], constant int *w [[buffer(4)]], constant float *p [[buffer(5)]],
+                           uint r [[thread_position_in_grid]]) {
+    const int width = w[0];
+    const int start = r * width;
+    const float spread = tape_spread(from + start, width).y;
+    float sum = 0;
+    float along = 0;
+    for (int c = 0; c < width; c++) {
+        sum += slope[start + c];
+        along += slope[start + c] * made[start + c];
+    }
+    const float middle = sum / width;
+    along = along / width;
+    for (int c = 0; c < width; c++) to[start + c] = (w[1] != 0 ? to[start + c] : 0) + (slope[start + c] - middle - along * made[start + c]) / spread;
+}
+
+// Images: w is how many, their channels, height and width, the height and width of the window, its stride, the padding,
+// the height and width that come out, and whether it is added on.
+
+// What each place of the kernels covers, a row for each place: 0 where it covers the padding.
+kernel void tape_columns(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], constant int *w [[buffer(2)]],
+                         constant float *p [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    const int covered = w[1] * w[4] * w[5];
+    const int k = i % covered;
+    const int m = i / covered;
+    const int x = m % w[9];
+    const int y = (m / w[9]) % w[8];
+    const int image = m / (w[9] * w[8]);
+    const int over = k % w[5];
+    const int down = (k / w[5]) % w[4];
+    const int channel = k / (w[5] * w[4]);
+    const int row = y * w[6] - w[7] + down;
+    const int column = x * w[6] - w[7] + over;
+    to[i] = row < 0 || row >= w[2] || column < 0 || column >= w[3] ? 0 : from[((image * w[1] + channel) * w[2] + row) * w[3] + column];
+}
+
+// The slope of each number of the images: what came back to each place that covered it, place after place.
+kernel void tape_columns_back(device float *to [[buffer(0)]], device const float *back [[buffer(1)]], constant int *w [[buffer(2)]],
+                              constant float *p [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    const int column = i % w[3];
+    const int row = (i / w[3]) % w[2];
+    const int channel = (i / (w[3] * w[2])) % w[1];
+    const int image = i / (w[3] * w[2] * w[1]);
+    const int covered = w[1] * w[4] * w[5];
+    float sum = 0;
+    for (int y = 0; y < w[8]; y++) {
+        const int down = row + w[7] - y * w[6];
+        if (down < 0 || down >= w[4]) continue;
+        for (int x = 0; x < w[9]; x++) {
+            const int over = column + w[7] - x * w[6];
+            if (over < 0 || over >= w[5]) continue;
+            sum += back[((image * w[8] + y) * w[9] + x) * covered + (channel * w[4] + down) * w[5] + over];
+        }
+    }
+    to[i] = (w[10] != 0 ? to[i] : 0) + sum;
+}
+
+// The largest number of each window, the first of them if there are more, and where it was.
+kernel void tape_most(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], device int *places [[buffer(2)]],
+                      constant int *w [[buffer(3)]], constant float *p [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    const int x = i % w[9];
+    const int y = (i / w[9]) % w[8];
+    const int plane = i / (w[9] * w[8]);
+    int best = (plane * w[2] + y * w[6]) * w[3] + x * w[6];
+    for (int down = 0; down < w[4]; down++)
+        for (int over = 0; over < w[5]; over++) {
+            const int place = (plane * w[2] + y * w[6] + down) * w[3] + x * w[6] + over;
+            if (from[place] > from[best]) best = place;
+        }
+    to[i] = from[best];
+    places[i] = best;
+}
+
+// The windows that a number of the images is in, as many as there can be.
+static int2 tape_windows(int at, int side, int stride, int count) {
+    const int low = at - side + 1 > 0 ? (at - side + stride) / stride : 0;
+    return int2(low, min(count - 1, at / stride));
+}
+
+// The slope of each number: those of the windows whose largest it was.
+kernel void tape_most_back(device float *to [[buffer(0)]], device const float *slope [[buffer(1)]], device const int *places [[buffer(2)]],
+                           constant int *w [[buffer(3)]], constant float *p [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    const int column = i % w[3];
+    const int row = (i / w[3]) % w[2];
+    const int plane = i / (w[3] * w[2]);
+    const int2 ys = tape_windows(row, w[4], w[6], w[8]);
+    const int2 xs = tape_windows(column, w[5], w[6], w[9]);
+    float sum = 0;
+    for (int y = ys.x; y <= ys.y; y++)
+        for (int x = xs.x; x <= xs.y; x++) {
+            const int out = (plane * w[8] + y) * w[9] + x;
+            if (places[out] == int(i)) sum += slope[out];
+        }
+    to[i] = (w[10] != 0 ? to[i] : 0) + sum;
+}
+
+// The mean of each window.
+kernel void tape_mean(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], constant int *w [[buffer(2)]],
+                      constant float *p [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    const int x = i % w[9];
+    const int y = (i / w[9]) % w[8];
+    const int plane = i / (w[9] * w[8]);
+    float sum = 0;
+    for (int down = 0; down < w[4]; down++)
+        for (int over = 0; over < w[5]; over++) sum += from[(plane * w[2] + y * w[6] + down) * w[3] + x * w[6] + over];
+    to[i] = sum * (1.0f / (w[4] * w[5]));
+}
+
+// The slope of each number: a share of those of the windows it is in.
+kernel void tape_mean_back(device float *to [[buffer(0)]], device const float *slope [[buffer(1)]], constant int *w [[buffer(2)]],
+                           constant float *p [[buffer(3)]], uint i [[thread_position_in_grid]]) {
+    const int column = i % w[3];
+    const int row = (i / w[3]) % w[2];
+    const int plane = i / (w[3] * w[2]);
+    const int2 ys = tape_windows(row, w[4], w[6], w[8]);
+    const int2 xs = tape_windows(column, w[5], w[6], w[9]);
+    float sum = 0;
+    for (int y = ys.x; y <= ys.y; y++)
+        for (int x = xs.x; x <= xs.y; x++) sum += slope[(plane * w[8] + y) * w[9] + x] * (1.0f / (w[4] * w[5]));
+    to[i] = (w[10] != 0 ? to[i] : 0) + sum;
+}
+
+// The root of the mean of the squares of a row, as `primer.undercoat` works it out.
+static float tape_root(device const float *x, int width) {
+    float squares = 0;
+    for (int c = 0; c < width; c++) squares += x[c] * x[c];
+    return sqrt(squares / width + 0.00001f);
+}
+
+// Each row divided by that: RMSNorm. w: how wide a row is.
+kernel void tape_root_even(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], constant int *w [[buffer(2)]],
+                           constant float *p [[buffer(3)]], uint r [[thread_position_in_grid]]) {
+    const int width = w[0];
+    device const float *x = from + r * width;
+    const float root = tape_root(x, width);
+    for (int c = 0; c < width; c++) to[r * width + c] = x[c] / root;
+}
+
+// w: how wide a row is, whether it is added on.
+kernel void tape_root_even_back(device float *to [[buffer(0)]], device const float *slope [[buffer(1)]], device const float *made [[buffer(2)]],
+                                device const float *from [[buffer(3)]], constant int *w [[buffer(4)]], constant float *p [[buffer(5)]],
+                                uint r [[thread_position_in_grid]]) {
+    const int width = w[0];
+    const int start = r * width;
+    const float root = tape_root(from + start, width);
+    float along = 0;
+    for (int c = 0; c < width; c++) along += slope[start + c] * made[start + c];
+    along = along / width;
+    for (int c = 0; c < width; c++) to[start + c] = (w[1] != 0 ? to[start + c] : 0) + (slope[start + c] - along * made[start + c]) / root;
+}
+
+// How wrong each row of scores is about its right answer: the logarithm of the chance that this got, less. w: how
+// wide a row is.
+kernel void tape_judge(device float *to [[buffer(0)]], device const float *from [[buffer(1)]], device const int *labels [[buffer(2)]],
+                       constant int *w [[buffer(3)]], constant float *p [[buffer(4)]], uint r [[thread_position_in_grid]]) {
+    const int width = w[0];
+    device const float *x = from + r * width;
+    float most = x[0];
+    for (int c = 1; c < width; c++) most = max(most, x[c]);
+    float sum = 0;
+    for (int c = 0; c < width; c++) sum += exp(x[c] - most);
+    to[r] = log(sum) + most - x[labels[r]];
+}
+
+// The slopes by the scores: the chances, less 1 for the right answer, times the slope of the mean over the rows.
+// w: how wide a row is, how many rows, whether it is added on.
+kernel void tape_judge_back(device float *to [[buffer(0)]], device const float *slope [[buffer(1)]], device const float *from [[buffer(2)]],
+                            device const int *labels [[buffer(3)]], constant int *w [[buffer(4)]], constant float *p [[buffer(5)]],
+                            uint r [[thread_position_in_grid]]) {
+    const int width = w[0];
+    const int start = r * width;
+    device const float *x = from + start;
+    float most = x[0];
+    for (int c = 1; c < width; c++) most = max(most, x[c]);
+    float sum = 0;
+    for (int c = 0; c < width; c++) sum += exp(x[c] - most);
+    const float by = slope[0] / w[1];
+    for (int c = 0; c < width; c++) {
+        const float off = exp(x[c] - most) / sum - (c == labels[r] ? 1.0f : 0.0f);
+        to[start + c] = (w[2] != 0 ? to[start + c] : 0) + off * by;
+    }
+}
+'
 end

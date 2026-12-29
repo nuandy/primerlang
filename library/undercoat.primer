@@ -31,6 +31,19 @@
 //     const wrong = try network.learn(images, labels: labels, learner: change learner, rate: 0.001)  // one step
 //     const scores = try network.scores(images)                     // a row for each image
 //
+// A learner can keep each step from being too large, and the rate can change from step to step:
+//
+//     var learner = undercoat.adamw(0.01).clipped_at(1.0)           // gradients no longer than 1, together
+//     const rate = undercoat.warm_then_cosine(step, of: 10000, warm: 100, most: 0.001, least: 0.0001)
+//
+// A checkpoint is the weights, what the learner remembers about them, and how many steps were taken, as bytes
+// to write to a file; learning that goes on from one comes to the same numbers as learning that never stopped:
+//
+//     const saved = network.checkpoint(learner, steps: step).to_bytes()
+//     const back = try undercoat.checkpoint_from(saved)             // only numbers are read: nothing in it runs
+//     network = try back.network_of()
+//     learner = back.learner.copy()
+//
 // Nothing here touches the outside world, and the same program gives the same numbers on every machine.
 // `primer.undercoat_gpu` has networks learn on the GPU of a Mac.
 module undercoat
@@ -589,14 +602,19 @@ public variant Operation
     hyperbolic_tangent(from: Integer)
     logistic(from: Integer)
     rectified(from: Integer)
-    added_up(from: Integer)                       // over all, or along some sides
-    rearranged(from: Integer)                     // the same numbers in another shape
+    added_up(from: Integer)                                                            // over all, or along some sides
+    rearranged(from: Integer)                                                          // the same numbers in another shape
     transposed(from: Integer)
     swapped(from: Integer, side: Integer, with: Integer)
     looked_up(from: Integer, places: List<Integer>)
-    shared_out(from: Integer)                     // made into chances
-    evened(from: Integer)                         // around 0, and as far from it everywhere
-    judged(from: Integer, labels: List<Integer>)  // how wrong scores are about the right answers
+    shared_out(from: Integer)                                                          // made into chances
+    evened(from: Integer)                                                              // around 0, and as far from it everywhere
+    root_evened(from: Integer)                                                         // as far from 0 everywhere
+    convolved(from: Integer, kernels: Integer, stride: Integer, padding: Integer)
+    pooled_most(from: Integer, side: Integer, stride: Integer, places: List<Integer>)  // where each largest one was
+    pooled_mean(from: Integer, side: Integer, stride: Integer)
+    smoothly_rectified(from: Integer)
+    judged(from: Integer, labels: List<Integer>)                                       // how wrong scores are about the right answers
 end
 
 // What `backward` found.
@@ -750,6 +768,138 @@ public function swap(change self: Tape, value: Value, side: Integer, with: Integ
     return self.from_one(value, operation: Operation.swapped(from: value.step, side: side, with: with), made: move made)
 end
 
+// ----- images -----
+//
+// An image is [channels, height, width], and a batch of them [images, channels, height, width], as in PyTorch.
+
+// How a convolution or a pool goes over images.
+public record Window
+    images: Integer
+    channels: Integer
+    height: Integer
+    width: Integer
+    across: Integer   // the kernel's height, or the pool's side
+    along: Integer    // its width
+    stride: Integer
+    padding: Integer  // zeros all around
+    out_height: Integer
+    out_width: Integer
+end
+
+// The window for images of `shape`, or the reason it does not fit them.
+public function window_of(shape: List<Integer>, across: Integer, along: Integer, stride: Integer, padding: Integer) returns Window fails ShapeError
+    example (window_of([2, 3, 8, 8], across: 3, along: 3, stride: 1, padding: 1) else Window(images: 0, channels: 0, height: 0, width: 0, across: 0, along: 0, stride: 0, padding: 0, out_height: 0, out_width: 0)).out_height == 8
+    example (window_of([1, 1, 7, 7], across: 2, along: 2, stride: 2, padding: 0) else Window(images: 0, channels: 0, height: 0, width: 0, across: 0, along: 0, stride: 0, padding: 0, out_height: 0, out_width: 0)).out_width == 3
+    if shape.length() != 4
+        fail ShapeError(message: "Images go in as [images, channels, height, width], and this is {shape}")
+    end
+    if stride < 1 or padding < 0 or across < 1 or along < 1 or across > shape[2] + 2 * padding or along > shape[3] + 2 * padding
+        fail ShapeError(message: "A window of {across} by {along}, with a stride of {stride} and padding of {padding}, does not go over images of {shape[2]} by {shape[3]}")
+    end
+    return Window(images: shape[0], channels: shape[1], height: shape[2], width: shape[3], across: across, along: along, stride: stride, padding: padding, out_height: (shape[2] + 2 * padding - across).divided_by(stride) + 1, out_width: (shape[3] + 2 * padding - along).divided_by(stride) + 1)
+end
+
+// Each place that a kernel is put down on, as a row of what it covers: [images * out_height * out_width,
+// channels * across * along], with 0 where it covers the padding.
+function columns_of(numbers: List<Float>, window: Window) returns Tensor
+    const w = window
+    var made: List<Float> = []
+    for image in range(0, below: w.images)
+        for y in range(0, below: w.out_height)
+            for x in range(0, below: w.out_width)
+                for channel in range(0, below: w.channels)
+                    for down in range(0, below: w.across)
+                        for over in range(0, below: w.along)
+                            const row = y * w.stride - w.padding + down
+                            const column = x * w.stride - w.padding + over
+                            if row < 0 or row >= w.height or column < 0 or column >= w.width
+                                made.add(0.0)
+                            else
+                                made.add(numbers[((image * w.channels + channel) * w.height + row) * w.width + column])
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return Tensor(shape: [w.images * w.out_height * w.out_width, w.channels * w.across * w.along], numbers: move made)
+end
+
+// The kernels, [outputs, channels, height, width], put down on images at each place `stride` apart, with
+// `padding` zeros around them: [images, outputs, out_height, out_width]. What PyTorch calls conv2d. A bias is
+// added after it, as a tensor of [outputs, 1, 1].
+public function conv2d(change self: Tape, value: Value, kernels: Value, stride: Integer, padding: Integer) returns Value fails ShapeError
+    const images = self.steps[value.step].result
+    const by = self.steps[kernels.step].result
+    if by.shape.length() != 4 or images.shape.length() != 4 or by.shape[1] != images.shape[1]
+        fail ShapeError(message: "Kernels of [outputs, channels, height, width] go over images of [images, channels, height, width], and these are {by.shape} and {images.shape}")
+    end
+    const w = try window_of(images.shape, across: by.shape[2], along: by.shape[3], stride: stride, padding: padding)
+    const outputs = by.shape[0]
+    const columns = columns_of(images.numbers, window: w)
+    const turned = try (try by.reshape([outputs, w.channels * w.across * w.along])).transpose()
+    const product = try columns.matrix_multiply(turned)  // [images * places, outputs]
+    const places = w.out_height * w.out_width
+    var numbers: List<Float> = []
+    for image in range(0, below: w.images)
+        for output in range(0, below: outputs)
+            for place in range(0, below: places)
+                numbers.add(product.numbers[(image * places + place) * outputs + output])
+            end
+        end
+    end
+    return self.from_two(value, right: kernels, operation: Operation.convolved(from: value.step, kernels: kernels.step, stride: stride, padding: padding), made: Tensor(shape: [w.images, outputs, w.out_height, w.out_width], numbers: move numbers))
+end
+
+// The largest number in each window of `side` by `side`, the windows `stride` apart: max pooling.
+public function max_pool(change self: Tape, value: Value, side: Integer, stride: Integer) returns Value fails ShapeError
+    const from = self.steps[value.step].result
+    const w = try window_of(from.shape, across: side, along: side, stride: stride, padding: 0)
+    var numbers: List<Float> = []
+    var places: List<Integer> = []
+    for plane in range(0, below: w.images * w.channels)
+        for y in range(0, below: w.out_height)
+            for x in range(0, below: w.out_width)
+                var best = (plane * w.height + y * stride) * w.width + x * stride
+                for down in range(0, below: side)
+                    for over in range(0, below: side)
+                        const place = (plane * w.height + y * stride + down) * w.width + x * stride + over
+                        if from.numbers[place] > from.numbers[best]
+                            best = place
+                        end
+                    end
+                end
+                numbers.add(from.numbers[best])
+                places.add(best)
+            end
+        end
+    end
+    return self.from_one(value, operation: Operation.pooled_most(from: value.step, side: side, stride: stride, places: move places), made: Tensor(shape: [w.images, w.channels, w.out_height, w.out_width], numbers: move numbers))
+end
+
+// The mean of each window of `side` by `side`, the windows `stride` apart: average pooling.
+public function average_pool(change self: Tape, value: Value, side: Integer, stride: Integer) returns Value fails ShapeError
+    const from = self.steps[value.step].result
+    const w = try window_of(from.shape, across: side, along: side, stride: stride, padding: 0)
+    var numbers: List<Float> = []
+    const part = 1.0 / (side * side).to_float()
+    for plane in range(0, below: w.images * w.channels)
+        for y in range(0, below: w.out_height)
+            for x in range(0, below: w.out_width)
+                var sum: Float = 0.0
+                for down in range(0, below: side)
+                    for over in range(0, below: side)
+                        sum = sum + from.numbers[(plane * w.height + y * stride + down) * w.width + x * stride + over]
+                    end
+                end
+                numbers.add(sum * part)
+            end
+        end
+    end
+    return self.from_one(value, operation: Operation.pooled_mean(from: value.step, side: side, stride: stride), made: Tensor(shape: [w.images, w.channels, w.out_height, w.out_width], numbers: move numbers))
+end
+
 // The rows of a table that `places` names: what is called an embedding, when each letter or word has a row of
 // numbers of its own, which are learned.
 public function rows_at(change self: Tape, value: Value, places: List<Integer>) returns Value fails ShapeError
@@ -768,6 +918,72 @@ end
 public function even_out(change self: Tape, value: Value) returns Value fails ShapeError
     const made = try evened_out(self.steps[value.step].result)
     return self.from_one(value, operation: Operation.evened(from: value.step), made: move made)
+end
+
+// Each row along the last side divided by the root of the mean of its squares: RMSNorm, as Llama has it, without
+// the numbers that are learned. 0.00001 is added to that mean, so that a row of zeros can be divided by it.
+public function rms_norm(change self: Tape, value: Value) returns Value fails ShapeError
+    const from = self.steps[value.step].result
+    if from.shape.is_empty()
+        fail ShapeError(message: "A single number cannot be evened out")
+    end
+    var made = from.copy()
+    const width = from.shape[from.shape.length() - 1]
+    for row in range(0, below: from.numbers.length().divided_by(width))
+        const root = root_of(from.numbers, start: row * width, width: width)
+        for place in range(row * width, below: (row + 1) * width)
+            made.numbers[place] = from.numbers[place] / root
+        end
+    end
+    return self.from_one(value, operation: Operation.root_evened(from: value.step), made: move made)
+end
+
+// The root of the mean of the squares of some numbers, and 0.00001.
+function root_of(numbers: List<Float>, start: Integer, width: Integer) returns Float
+    example (root_of([3.0, 4.0], start: 0, width: 2) - 3.535535320146017).absolute() < 0.0000000001
+    var squares: Float = 0.0
+    var place = start
+    while place < start + width
+        squares = squares + numbers[place] * numbers[place]
+        place = place + 1
+    end
+    return (squares / width.to_float() + 0.00001).square_root()
+end
+
+// x times the chance that a number from the normal distribution is below it, worked out with tanh as GPT-2 and
+// PyTorch's `GELU(approximate="tanh")` do: a smoother relu.
+public function gelu(change self: Tape, value: Value) returns Value
+    const made = self.steps[value.step].result.each(function(x) gelu_of(x))
+    return self.from_one(value, operation: Operation.smoothly_rectified(from: value.step), made: move made)
+end
+
+function gelu_of(x: Float) returns Float
+    example gelu_of(0.0) == 0.0
+    example (gelu_of(1.0) - 0.8411919906082768).absolute() < 0.0000000001
+    return 0.5 * x * (1.0 + math.tanh(0.7978845608028654 * (x + 0.044715 * x * x * x)))
+end
+
+// How much `gelu_of` changes with x.
+function gelu_slope(x: Float) returns Float
+    const t = math.tanh(0.7978845608028654 * (x + 0.044715 * x * x * x))
+    return 0.5 * (1.0 + t) + 0.5 * x * (1.0 - t * t) * 0.7978845608028654 * (1.0 + 0.134145 * x * x)
+end
+
+// How far `value` is from `targets`, of the same shape: the mean of the squares of the differences.
+public function squared_error(change self: Tape, value: Value, targets: Value) returns Value fails ShapeError
+    const off = try self.subtract(value, less: targets)
+    return self.mean(try self.multiply(off, by: off))
+end
+
+// How wrong scores are about answers that are each 0 or 1 (or a chance between), of the same shape: the mean of
+// what cross-entropy comes to for each, with the score made a chance by `sigmoid`. It is worked out from the
+// scores, as PyTorch's `BCEWithLogitsLoss` does, so that a large one is never made a chance of exactly 0 or 1.
+public function binary_cross_entropy(change self: Tape, value: Value, targets: Value) returns Value fails ShapeError
+    const above = self.relu(value)                                                       // max(x, 0)
+    const far = try self.add(above, with: self.relu(self.scale(value, by: -1.0)))        // |x|
+    const one = self.constant(single(1.0))
+    const rest = self.log(try self.add(self.exp(self.scale(far, by: -1.0)), with: one))  // log(1 + e^-|x|)
+    return self.mean(try self.add(try self.subtract(above, less: try self.multiply(value, by: targets)), with: rest))
 end
 
 function evened_out(from: Tensor) returns Tensor fails ShapeError
@@ -1077,6 +1293,96 @@ function pass_back(self: Tape, step: Integer, slope: Tensor, change slopes: List
                 end
             end
             try self.collect_made(from, part: move part, slopes: change slopes)
+        case convolved(from, kernels, stride, padding)
+            const images = self.steps[from].result
+            const by = self.steps[kernels].result
+            const w = try window_of(images.shape, across: by.shape[2], along: by.shape[3], stride: stride, padding: padding)
+            const outputs = by.shape[0]
+            const places = w.out_height * w.out_width
+            var rows: List<Float> = []  // the slope as [images * places, outputs]
+            for image in range(0, below: w.images)
+                for place in range(0, below: places)
+                    for output in range(0, below: outputs)
+                        rows.add(slope.numbers[(image * outputs + output) * places + place])
+                    end
+                end
+            end
+            const by_place = Tensor(shape: [w.images * places, outputs], numbers: move rows)
+            const flat = try by.reshape([outputs, w.channels * w.across * w.along])
+            if self.steps[kernels].is_followed
+                var part = zeros([outputs, w.channels * w.across * w.along])
+                try part.add_turned_product(by_place, by: columns_of(images.numbers, window: w))
+                try self.collect_made(kernels, part: try part.reshape(by.shape), slopes: change slopes)
+            end
+            if self.steps[from].is_followed  // each place's slope goes back to what it covered
+                const covered = try by_place.matrix_multiply(flat)
+                var part = zeros(images.shape)
+                var read = 0
+                for image in range(0, below: w.images)
+                    for y in range(0, below: w.out_height)
+                        for x in range(0, below: w.out_width)
+                            for channel in range(0, below: w.channels)
+                                for down in range(0, below: w.across)
+                                    for over in range(0, below: w.along)
+                                        const row = y * w.stride - w.padding + down
+                                        const column = x * w.stride - w.padding + over
+                                        if row >= 0 and row < w.height and column >= 0 and column < w.width
+                                            const place = ((image * w.channels + channel) * w.height + row) * w.width + column
+                                            part.numbers[place] = part.numbers[place] + covered.numbers[read]
+                                        end
+                                        read = read + 1
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+                try self.collect_made(from, part: move part, slopes: change slopes)
+            end
+        case pooled_most(from, side, stride, places)  // to the largest of each window
+            var part = zeros(self.steps[from].result.shape)
+            for index, place in places
+                part.numbers[place] = part.numbers[place] + slope.numbers[index]
+            end
+            try self.collect_made(from, part: move part, slopes: change slopes)
+        case pooled_mean(from, side, stride)  // a share to each number of each window
+            const shape = self.steps[from].result.shape
+            const w = try window_of(shape, across: side, along: side, stride: stride, padding: 0)
+            var part = zeros(shape)
+            const share = 1.0 / (side * side).to_float()
+            var read = 0
+            for plane in range(0, below: w.images * w.channels)
+                for y in range(0, below: w.out_height)
+                    for x in range(0, below: w.out_width)
+                        for down in range(0, below: side)
+                            for over in range(0, below: side)
+                                const place = (plane * w.height + y * stride + down) * w.width + x * stride + over
+                                part.numbers[place] = part.numbers[place] + slope.numbers[read] * share
+                            end
+                        end
+                        read = read + 1
+                    end
+                end
+            end
+            try self.collect_made(from, part: move part, slopes: change slopes)
+        case root_evened(from)  // each number also moves the root of its row
+            var part = slope.copy()
+            const numbers = self.steps[from].result.numbers
+            const width = made.shape[made.shape.length() - 1]
+            for row in range(0, below: made.numbers.length().divided_by(width))
+                const root = root_of(numbers, start: row * width, width: width)
+                var along: Float = 0.0
+                for place in range(row * width, below: (row + 1) * width)
+                    along = along + slope.numbers[place] * made.numbers[place]
+                end
+                along = along / width.to_float()
+                for place in range(row * width, below: (row + 1) * width)
+                    part.numbers[place] = (slope.numbers[place] - along * made.numbers[place]) / root
+                end
+            end
+            try self.collect_made(from, part: move part, slopes: change slopes)
+        case smoothly_rectified(from)
+            try self.collect_made(from, part: try slope.multiply(self.steps[from].result.each(function(x) gelu_slope(x))), slopes: change slopes)
         case judged(from, labels)  // the chances, less 1 for the right answer
             var off = try chances_of(self.steps[from].result)
             const columns = off.shape[1]
@@ -1121,6 +1427,7 @@ public record Learner
     keep: Float                  // how much of a pace is still there a step later
     keep_squares: Float          // and of what the squares came to
     shrink: Float                // how much is taken off every number in a step, times the rate
+    longest: Float               // how long the gradients of a step may be together, or 0 for any length
     shapes: List<List<Integer>>  // of the tensors it changes, once it has seen them
     paces: List<Tensor>          // for each of them, how it has been moving
     squares: List<Tensor>        // and what the squares of its gradients came to
@@ -1137,7 +1444,16 @@ public variant Way
 end
 
 function learner_of(way: Way, keep: Float, keep_squares: Float, shrink: Float) returns Learner
-    return Learner(way: way.copy(), keep: keep, keep_squares: keep_squares, shrink: shrink, shapes: [], paces: [], squares: [], early: 1.0, early_squares: 1.0)
+    return Learner(way: way.copy(), keep: keep, keep_squares: keep_squares, shrink: shrink, longest: 0.0, shapes: [], paces: [], squares: [], early: 1.0, early_squares: 1.0)
+end
+
+// The same learner, whose gradients are made shorter, all of them together, when they are longer than `longest`
+// (the square root of the sum of their squares), as PyTorch's `clip_grad_norm_` does. It keeps one step that
+// came out much too large from undoing what was learned. `longest` of 0 or less takes them as they are.
+public function clipped_at(self: Learner, longest: Float) returns Learner
+    var made = self.copy()
+    made.longest = longest.maximum(0.0)
+    return made
 end
 
 // Against the gradient, and nothing else.
@@ -1220,6 +1536,17 @@ public function improve(change self: Learner, change calculation: Tape, values: 
     end
     try self.get_ready(values.map(function(value) calculation.shape_of(value)))
     var slopes = calculation.room()
+    if self.longest > 0.0  // all the gradients are found first, as they are made shorter together
+        try calculation.backward_onto(wrong, slopes: change slopes)
+        var found: List<Tensor> = []
+        var tables: List<Tensor> = []
+        for value in values
+            found.add(slopes.take(value))
+            tables.add(calculation.take_result(value))
+        end
+        try self.improve_with(change tables, slopes: found, rate: rate)
+        return tables
+    end
     if self.way == Way.by_pace  // the gradients are added to the paces where those are
         for value in values
             var pace = self.paces.take_at(0)
@@ -1254,10 +1581,24 @@ public function improve_with(change self: Learner, change tables: List<Tensor>, 
     example (improved_with(plain_steps(), times: 1) else []) == (improved(plain_steps(), times: 1) else [])
     example (improved_with(momentum(0.5), times: 3) else []) == (improved(momentum(0.5), times: 3) else [])
     example (improved_with(adamw(0.1), times: 3) else []) == (improved(adamw(0.1), times: 3) else [])
+    example (improved_with(momentum(0.5).clipped_at(1.0), times: 3) else []) == (improved(momentum(0.5).clipped_at(1.0), times: 3) else [])
+    example (improved_with(adam().clipped_at(0.5), times: 3) else []) == (improved(adam().clipped_at(0.5), times: 3) else [])
+    example (improved(plain_steps().clipped_at(1.0), times: 1) else []) != (improved(plain_steps(), times: 1) else [])
     if tables.map(function(table) table.shape.copy()) != slopes.map(function(slope) slope.shape.copy())
         fail ShapeError(message: "Each table needs a gradient of its own shape")
     end
     try self.get_ready(slopes.map(function(slope) slope.shape.copy()))
+    if self.longest > 0.0
+        var shorter = slopes.copy()
+        const length = clip(change shorter, longest: self.longest)
+        self.step_all(change tables, slopes: shorter, rate: rate)
+        return
+    end
+    self.step_all(change tables, slopes: slopes, rate: rate)
+end
+
+// One step of each table, by gradients of the shapes it was made ready for.
+function step_all(change self: Learner, change tables: List<Tensor>, slopes: List<Tensor>, rate: Float)
     self.early = self.early * self.keep
     self.early_squares = self.early_squares * self.keep_squares
     for index in range(0, below: tables.length())
@@ -1267,12 +1608,76 @@ public function improve_with(change self: Learner, change tables: List<Tensor>, 
             self.step_by_both(change tables[index], slope: slopes[index].numbers, rate: rate)
         else if self.way == Way.by_pace
             self.paces[index].scale_on(self.keep)
-            try self.paces[index].add_on(slopes[index])
-            try tables[index].add_scaled(self.paces[index], by: 0.0 - rate)
+            self.paces[index].add_on(slopes[index]) else return  // the shapes were made ready, so they go together
+            tables[index].add_scaled(self.paces[index], by: 0.0 - rate) else return
         else
-            try tables[index].add_scaled(slopes[index], by: 0.0 - rate)
+            tables[index].add_scaled(slopes[index], by: 0.0 - rate) else return
         end
     end
+end
+
+// Makes gradients shorter, all of them together, when they are longer than `longest`: the square root of the
+// sum of all their squares, added up in order. Gives how long they were.
+public function clip(change slopes: List<Tensor>, longest: Float) returns Float
+    example clipped_length([3.0, 4.0], longest: 10.0) == 5.0
+    example clipped_length([3.0, 4.0], longest: 1.0) == 5.0
+    example (clipped_to([3.0, 4.0], longest: 1.0)).is_close(tensor([0.6, 0.8], shape: [2]) else single(0.0), within: 0.000001)
+    example (clipped_to([3.0, 4.0], longest: 10.0)) == (tensor([3.0, 4.0], shape: [2]) else single(0.0))
+    var sum: Float = 0.0
+    for slope in slopes
+        for number in slope.numbers
+            sum = sum + number * number
+        end
+    end
+    const length = sum.square_root()
+    const part = longest / (length + 0.000001)  // as PyTorch does it, so that nothing is divided by 0
+    if part < 1.0
+        for index in range(0, below: slopes.length())
+            slopes[index].scale_on(part)
+        end
+    end
+    return length
+end
+
+// For the examples: how long a gradient was, and what it was made.
+function clipped_length(numbers: List<Float>, longest: Float) returns Float
+    var slopes = [tensor(numbers, shape: [numbers.length()]) else single(0.0)]
+    return clip(change slopes, longest: longest)
+end
+
+function clipped_to(numbers: List<Float>, longest: Float) returns Tensor
+    var slopes = [tensor(numbers, shape: [numbers.length()]) else single(0.0)]
+    const length = clip(change slopes, longest: longest)
+    return slopes[0].copy()
+end
+
+// ----- how large the steps are -----
+
+// The rate of step `step` of `of`, counted from 1: rising evenly to `most` over the first `warm` steps, and then
+// falling along half a cosine to `least` at the last step.
+public function warm_then_cosine(step: Integer, of: Integer, warm: Integer, most: Float, least: Float) returns Float
+    example warm_then_cosine(1, of: 100, warm: 10, most: 1.0, least: 0.0) == 0.1
+    example warm_then_cosine(10, of: 100, warm: 10, most: 1.0, least: 0.0) == 1.0
+    example ((warm_then_cosine(55, of: 100, warm: 10, most: 1.0, least: 0.0)) - 0.5).absolute() < 0.000000001
+    example ((warm_then_cosine(100, of: 100, warm: 10, most: 1.0, least: 0.1)) - 0.1).absolute() < 0.000000001
+    example ((warm_then_cosine(500, of: 100, warm: 10, most: 1.0, least: 0.1)) - 0.1).absolute() < 0.000000001
+    if step <= warm
+        return most * step.maximum(0).to_float() / warm.to_float()
+    end
+    if of <= warm
+        return most
+    end
+    const done = ((step - warm).to_float() / (of - warm).to_float()).minimum(1.0)
+    return least + (most - least) * 0.5 * (1.0 + (done * math.pi()).cos())
+end
+
+// The rate of step `step` of `of`, counted from 1: falling evenly from `most` at the first step to `most` divided
+// by `of` at the last.
+public function falling(step: Integer, of: Integer, most: Float) returns Float
+    example falling(1, of: 4, most: 1.0) == 1.0
+    example falling(4, of: 4, most: 1.0) == 0.25
+    example falling(9, of: 4, most: 1.0) == 0.25
+    return most * (of - step.minimum(of) + 1).to_float() / of.to_float()
 end
 
 // Each number moves against its gradient, divided by the root of what the squares came to: of all of them
@@ -1456,4 +1861,301 @@ function suits(self: Network, questions: Tensor, labels: List<Integer>) fails Sh
     if labels.any(function(label) label < 0 or label >= last)
         fail ShapeError(message: "The right answers of this network are from 0 to {last - 1}, and one of these is not")
     end
+end
+
+// ----- saving, and going on later -----
+//
+// What learning has come to, as bytes for a file: the tables that learn, what the learner remembers about
+// them, and how many steps were taken. Every number is kept to the last bit, so learning that goes on from a
+// checkpoint comes to the same numbers as learning that never stopped. Reading one only reads numbers:
+// nothing in it is run.
+
+// What is needed to go on learning.
+public record Checkpoint
+    tables: List<Tensor>  // the tensors that learn, in the order in which the learner is given them
+    learner: Learner
+    steps: Integer        // how many steps of learning were taken, 0 or more
+end
+
+// What is wrong with bytes that were to be a checkpoint.
+public record CheckpointError
+    message: Text
+end
+
+// A checkpoint of a network and its learner: the weights, and then the biases, as `learn` gives them to it.
+public function checkpoint(self: Network, learner: Learner, steps: Integer) returns Checkpoint
+    var tables = self.weights.copy()
+    tables.add_all(self.biases.copy())
+    return Checkpoint(tables: move tables, learner: learner.copy(), steps: steps)
+end
+
+// The network that `checkpoint` was given.
+public function network_of(self: Checkpoint) returns Network fails CheckpointError
+    const count = self.tables.length().divided_by(2)
+    if count == 0 or self.tables.length() % 2 != 0
+        fail CheckpointError(message: "A network has a table of weights and one of biases for each layer, and this checkpoint has {self.tables.length()} tables")
+    end
+    for index in range(0, below: count)
+        const weights = self.tables[index].shape
+        const biases = self.tables[count + index].shape
+        if weights.length() != 2 or biases != [weights[weights.length() - 1]]
+            fail CheckpointError(message: "Layer {index + 1} of this checkpoint has weights of {weights} and biases of {biases}, which are not a layer")
+        end
+        if index > 0 and weights[0] != self.tables[index - 1].shape[1]
+            fail CheckpointError(message: "Layer {index + 1} of this checkpoint takes {weights[0]} numbers, and the layer before it makes {self.tables[index - 1].shape[1]}")
+        end
+    end
+    return Network(weights: self.tables.slice(0, length: count), biases: self.tables.slice(count, length: count))
+end
+
+// The checkpoint as bytes: a line that says what this is, and then each number in 8 bytes, the lowest first.
+public function to_bytes(self: Checkpoint) returns Bytes
+    var data = checkpoint_head().to_bytes()
+    add_whole(change data, number: self.steps)
+    add_whole(change data, number: way_number(self.learner.way))
+    for number in [self.learner.keep, self.learner.keep_squares, self.learner.shrink, self.learner.longest, self.learner.early, self.learner.early_squares]
+        add_float(change data, number: number)
+    end
+    add_tensors(change data, tensors: self.tables)
+    add_whole(change data, number: self.learner.shapes.length())
+    for shape in self.learner.shapes
+        add_shape(change data, shape: shape)
+    end
+    add_tensors(change data, tensors: self.learner.paces)
+    add_tensors(change data, tensors: self.learner.squares)
+    return data
+end
+
+// The checkpoint that `to_bytes` was given, number for number.
+public function checkpoint_from(data: Bytes) returns Checkpoint fails CheckpointError
+    example read_back_the_same(adam())
+    example read_back_the_same(plain_steps())  // which remembers the shapes, and no numbers after them
+    example read_back_the_same(rmsprop().clipped_at(0.25))
+    example goes_on_the_same()
+    example not is_checkpoint("primer undercoat checkpoint 1\n".to_bytes())
+    example not is_checkpoint("a weight file\n".to_bytes())
+    const head = checkpoint_head().to_bytes()
+    if data.length() < head.length() or data.slice(0, length: head.length()) != head
+        fail CheckpointError(message: "These bytes are not a checkpoint of `primer.undercoat`")
+    end
+    var place = head.length()
+    const steps = try read_whole(data, place: change place)
+    const way = try way_of(try read_whole(data, place: change place))
+    var learner = learner_of(way, keep: try read_float(data, place: change place), keep_squares: try read_float(data, place: change place), shrink: try read_float(data, place: change place))
+    learner.longest = try read_float(data, place: change place)
+    learner.early = try read_float(data, place: change place)
+    learner.early_squares = try read_float(data, place: change place)
+    const tables = try read_tensors(data, place: change place)
+    const shape_count = try read_whole(data, place: change place)
+    if shape_count > (data.length() - place).divided_by(8)
+        fail CheckpointError(message: "The checkpoint ends before its shapes do")
+    end
+    var largest = 1  // a shape that the learner remembers is one of the tables', so it is no larger than they are
+    for table in tables
+        largest = largest.maximum(table.numbers.length())
+    end
+    for index in range(0, below: shape_count)
+        learner.shapes.add(try read_shape(data, place: change place, most: largest))
+    end
+    learner.paces = try read_tensors(data, place: change place)
+    learner.squares = try read_tensors(data, place: change place)
+    if place != data.length()
+        fail CheckpointError(message: "The checkpoint has {data.length() - place} bytes after its end")
+    end
+    try check_learner(learner, tables: tables)
+    return Checkpoint(tables: move tables, learner: move learner, steps: steps)
+end
+
+function checkpoint_head() returns Text
+    return "primer undercoat checkpoint 1\n"
+end
+
+// That what a learner remembers goes with the tables, so that the next step finds all of it.
+function check_learner(learner: Learner, tables: List<Tensor>) fails CheckpointError
+    const shapes = tables.map(function(table) table.shape.copy())
+    if not learner.shapes.is_empty() and learner.shapes != shapes
+        fail CheckpointError(message: "The learner of this checkpoint has been changing tensors of {learner.shapes}, and its tables are {shapes}")
+    end
+    var wanted_paces = 0
+    var wanted_squares = 0
+    if not learner.shapes.is_empty()
+        if learner.way == Way.by_pace or learner.way == Way.by_both
+            wanted_paces = learner.shapes.length()
+        end
+        if learner.way == Way.by_squares or learner.way == Way.by_both
+            wanted_squares = learner.shapes.length()
+        end
+    end
+    if learner.paces.length() != wanted_paces or learner.squares.length() != wanted_squares
+        fail CheckpointError(message: "The learner of this checkpoint does not remember as much as a learner of its kind does")
+    end
+    for index, pace in learner.paces
+        if pace.shape != learner.shapes[index]
+            fail CheckpointError(message: "The learner of this checkpoint remembers a pace of {pace.shape} for a tensor of {learner.shapes[index]}")
+        end
+    end
+    for index, square in learner.squares
+        if square.shape != learner.shapes[index]
+            fail CheckpointError(message: "The learner of this checkpoint remembers squares of {square.shape} for a tensor of {learner.shapes[index]}")
+        end
+    end
+end
+
+function way_number(way: Way) returns Integer
+    if way == Way.by_pace
+        return 1
+    else if way == Way.by_squares
+        return 2
+    else if way == Way.by_both
+        return 3
+    end
+    return 0
+end
+
+function way_of(number: Integer) returns Way fails CheckpointError
+    if number == 0
+        return Way.plain
+    else if number == 1
+        return Way.by_pace
+    else if number == 2
+        return Way.by_squares
+    else if number == 3
+        return Way.by_both
+    end
+    fail CheckpointError(message: "The checkpoint has a learner of a kind that is not known")
+end
+
+// A whole number of 0 or more, in 8 bytes. One below 0 is written as 0.
+function add_whole(change data: Bytes, number: Integer)
+    var bits = number.to_uint64() else 0
+    for index in range(0, below: 8)
+        data.add(bits.wrapping_to_byte())
+        bits = bits.shifted_right(8)
+    end
+end
+
+function add_float(change data: Bytes, number: Float)
+    var bits = number.to_bits()
+    for index in range(0, below: 8)
+        data.add(bits.wrapping_to_byte())
+        bits = bits.shifted_right(8)
+    end
+end
+
+function add_shape(change data: Bytes, shape: List<Integer>)
+    add_whole(change data, number: shape.length())
+    for side in shape
+        add_whole(change data, number: side)
+    end
+end
+
+function add_tensors(change data: Bytes, tensors: List<Tensor>)
+    add_whole(change data, number: tensors.length())
+    for table in tensors
+        add_shape(change data, shape: table.shape)
+        for number in table.numbers
+            add_float(change data, number: number)
+        end
+    end
+end
+
+function read_bits(data: Bytes, change place: Integer) returns UInt64 fails CheckpointError
+    if place + 8 > data.length()
+        fail CheckpointError(message: "The checkpoint ends in the middle of a number")
+    end
+    var bits: UInt64 = 0
+    for part in range(0, below: 8)
+        bits = bits.shifted_left(8).bit_or(data[place + 7 - part].to_uint64())
+    end
+    place = place + 8
+    return bits
+end
+
+function read_whole(data: Bytes, change place: Integer) returns Integer fails CheckpointError
+    const bits = try read_bits(data, place: change place)
+    return bits.to_integer() else fail CheckpointError(message: "The checkpoint has a whole number that is too large")
+end
+
+function read_float(data: Bytes, change place: Integer) returns Float fails CheckpointError
+    const bits = try read_bits(data, place: change place)
+    return Float.from_bits(bits) else fail CheckpointError(message: "The checkpoint has a number that is infinite or not a number")
+end
+
+// A shape that holds no more than `most` numbers: so that nothing is made larger than the checkpoint could
+// hold, however its sides are.
+function read_shape(data: Bytes, change place: Integer, most: Integer) returns List<Integer> fails CheckpointError
+    const count = try read_whole(data, place: change place)
+    if count > (data.length() - place).divided_by(8)
+        fail CheckpointError(message: "The checkpoint ends before a shape does")
+    end
+    var shape: List<Integer> = []
+    var held = 1
+    for index in range(0, below: count)
+        const side = try read_whole(data, place: change place)
+        if side < 1
+            fail CheckpointError(message: "A side of a tensor is 1 or more, and the checkpoint has one that is not")
+        end
+        if side > most.divided_by(held)
+            fail CheckpointError(message: "The checkpoint has a tensor larger than it could hold")
+        end
+        held = held * side
+        shape.add(side)
+    end
+    return shape
+end
+
+function read_tensors(data: Bytes, change place: Integer) returns List<Tensor> fails CheckpointError
+    const count = try read_whole(data, place: change place)
+    if count > (data.length() - place).divided_by(8)
+        fail CheckpointError(message: "The checkpoint ends before its tensors do")
+    end
+    var tensors: List<Tensor> = []
+    for index in range(0, below: count)
+        const shape = try read_shape(data, place: change place, most: (data.length() - place).divided_by(8))
+        const held = size_of(shape)
+        if held > (data.length() - place).divided_by(8)
+            fail CheckpointError(message: "The checkpoint ends in the middle of a tensor")
+        end
+        var numbers: List<Float> = []
+        for number in range(0, below: held)
+            numbers.add(try read_float(data, place: change place))
+        end
+        tensors.add(Tensor(shape: move shape, numbers: move numbers))
+    end
+    return tensors
+end
+
+// For the examples: a network and its learner, after a step, are read back as they were.
+function read_back_the_same(from: Learner) returns Boolean
+    var generator = rng.from_seed(3)
+    var made = network([2, 3, 4], generator: change generator)
+    var learner = from.copy()
+    const questions = tensor([0.5, -1.0, 1.5, 2.0], shape: [2, 2]) else return false
+    const wrong = made.learn(move questions, labels: [0, 1], learner: change learner, rate: 0.01) else return false
+    const saved = made.checkpoint(learner, steps: 1)
+    const back = checkpoint_from(saved.to_bytes()) else return false
+    const again = back.network_of() else return false
+    return back == saved and again == made
+end
+
+// For the examples: learning that stops after a step, is saved, and goes on from what was read back, comes to
+// the same numbers as learning that did not stop.
+function goes_on_the_same() returns Boolean
+    var learner = adamw(0.1)
+    var tables = [tensor([1.0, -2.0], shape: [2]) else return false]
+    learner.improve_with(change tables, slopes: [tables[0].scale(2.0)], rate: 0.1) else return false
+    const back = checkpoint_from(Checkpoint(tables: tables.copy(), learner: learner.copy(), steps: 1).to_bytes()) else return false
+    var later_tables = back.tables.copy()
+    var later_learner = back.learner.copy()
+    for time in range(0, below: 2)
+        learner.improve_with(change tables, slopes: [tables[0].scale(2.0)], rate: 0.1) else return false
+        later_learner.improve_with(change later_tables, slopes: [later_tables[0].scale(2.0)], rate: 0.1) else return false
+    end
+    return later_tables == tables and later_learner == learner
+end
+
+// For the examples: whether bytes are read as a checkpoint.
+function is_checkpoint(data: Bytes) returns Boolean
+    const read = checkpoint_from(data) else return false
+    return true
 end
