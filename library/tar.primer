@@ -50,8 +50,13 @@ public function stays_inside(path: Text) returns Boolean
     example not stays_inside("..")
     example not stays_inside("")
 
-    if path.is_empty() or path.starts_with("/")
+    if path.is_empty() or path.starts_with("/") or path.contains("\\")
         return false
+    end
+    for byte in path.to_bytes()
+        if byte == 0
+            return false
+        end
     end
     return not path.split("/").contains("..")
 end
@@ -126,6 +131,7 @@ public function read(data: Bytes) returns List<Entry> fails TarError
     var position = 0
     var long_path = ""  // from an entry that only carries the name of the next one
     var long_target = ""
+    var pax_size = -1
     while position < data.length()
         if position + 512 > data.length()
             fail TarError(message: "The archive is cut off in the middle of an entry")
@@ -159,11 +165,15 @@ public function read(data: Bytes) returns List<Entry> fails TarError
             end
         end
         var size = try number_in(data, from: position + 124, length: 12)
+        if pax_size >= 0
+            size = pax_size
+            pax_size = -1
+        end
         var target = try text_in(data, from: position + 157, length: 100)
         const mode = (try number_in(data, from: position + 100, length: 8)).bit_and(4095)
         const flag = data[position + 156].to_integer()
         position = position + 512
-        if position + size > data.length()
+        if size < 0 or size > data.length() - position
             fail TarError(message: "The archive is cut off in the middle of {path}")
         end
         const contents = data.slice(position, length: size)
@@ -183,6 +193,13 @@ public function read(data: Bytes) returns List<Entry> fails TarError
             end
             if const leads = said.get("linkpath")
                 long_target = leads.copy()
+            end
+            if const raw_size = said.get("size")
+                const parsed_size = raw_size.to_integer() else fail TarError(message: "The archive holds a PAX size that is not a number")
+                if parsed_size < 0
+                    fail TarError(message: "The archive holds a negative PAX size")
+                end
+                pax_size = parsed_size
             end
             continue
         else if flag == 103  // g: lines about every entry, which say nothing that is read here
@@ -267,7 +284,13 @@ public function write(entries: List<Entry>) returns Bytes fails TarError
         var before = ""  // the first folders of a path that is longer than 100 bytes
         var bytes = name.to_bytes()
         while bytes.length() > 100
-            const cut = name.index_of("/") else fail TarError(message: "{entry.path} cannot be written to an archive: its name is longer than 100 bytes")
+            var search_from = 0
+            if before.is_empty() and name.starts_with("/")
+                search_from = 1
+            end
+            const rest_name = name.slice(search_from, length: name.length() - search_from)
+            const rel_cut = rest_name.index_of("/") else fail TarError(message: "{entry.path} cannot be written to an archive: its name is longer than 100 bytes")
+            const cut = search_from + rel_cut
             if cut + 1 >= name.length()
                 fail TarError(message: "{entry.path} cannot be written to an archive: its name is longer than 100 bytes")
             end

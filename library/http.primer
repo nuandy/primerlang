@@ -194,6 +194,35 @@ function nobody() returns Asked
     return Asked(method: "", to: "", headers: [:], body: [])
 end
 
+function validate_target(target: Text) fails HttpError
+    if target.is_empty()
+        fail HttpError(message: "A request needs a target, such as /")
+    end
+    for code in target.to_bytes()
+        if code <= 32 or code == 127
+            fail HttpError(message: "A request target has no spaces or control characters in it")
+        end
+    end
+end
+
+function valid_http_version(version: Text) returns Boolean
+    return version == "HTTP/1.1" or version == "HTTP/1.0"
+end
+
+function header_asks_close(headers: Map<Text, Text>) returns Boolean
+    for name in headers.keys()
+        if name.to_lower() == "connection"
+            const raw = (headers.get(name) else "").to_lower()
+            for part in raw.split(",")
+                if part.trim() == "close"
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
 // A request as it is sent: its first line, its headers and its body. `usual_port` is the port that the
 // header `host` leaves out: 80, or 443 over TLS.
 public function request_bytes(method: Text, address: Address, headers: Map<Text, Text>, body: Bytes, usual_port: Integer) returns Bytes fails HttpError
@@ -205,13 +234,17 @@ public function request_bytes(method: Text, address: Address, headers: Map<Text,
             fail HttpError(message: "A method is written in capital letters, such as GET, and this is {method}")
         end
     end
+    try validate_target(address.target)
     var all: Map<Text, Text> = [:]
     all.set("host", value: host_header(address, usual_port: usual_port))
+    for name in headers.keys()
+        const lower = name.to_lower()
+        if lower != "content-length" and lower != "transfer-encoding"
+            all.set(move lower, value: (headers.get(name) else "").copy())
+        end
+    end
     if not body.is_empty() or method == "POST" or method == "PUT" or method == "PATCH"
         all.set("content-length", value: "{body.length()}")
-    end
-    for name in headers.keys()
-        all.set(name.to_lower(), value: (headers.get(name) else "").copy())
     end
     all.set("connection", value: "close")  // one request on each connection
     const lines = try header_lines(all)
@@ -299,7 +332,7 @@ public function read_request(connection: network.Connection, limit: Integer) ret
     const head = (try read_head(change waiting, connection: connection)) else return nothing
     const lines = head.split("\r\n")
     const first = lines[0].split(" ")
-    if first.length() != 3 or not first[2].starts_with("HTTP/1.") or first[0].is_empty() or first[1].is_empty()
+    if first.length() != 3 or not valid_http_version(first[2]) or first[0].is_empty() or first[1].is_empty() or lines[0].contains("\r") or lines[0].contains("\n")
         fail HttpError(message: "The request does not begin as HTTP does: {lines[0]}")
     end
     const headers = try parse_headers(lines.slice(1, length: lines.length() - 1))
@@ -322,9 +355,14 @@ public function response_bytes(response: Response, keep_alive: Boolean) returns 
     end
     var all: Map<Text, Text> = [:]
     for name in response.headers.keys()
-        all.set(name.to_lower(), value: (response.headers.get(name) else "").copy())
+        const lower = name.to_lower()
+        if lower != "transfer-encoding" and lower != "content-length"
+            all.set(move lower, value: (response.headers.get(name) else "").copy())
+        end
     end
-    all.set("content-length", value: "{response.body.length()}")
+    if response.status >= 200 and response.status != 204
+        all.set("content-length", value: "{response.body.length()}")
+    end
     if keep_alive
         all.set("connection", value: "keep-alive")
     else
@@ -366,13 +404,17 @@ public function request_bytes_keep_alive(method: Text, address: Address, headers
             fail HttpError(message: "A method is written in capital letters, such as GET, and this is {method}")
         end
     end
+    try validate_target(address.target)
     var all: Map<Text, Text> = [:]
     all.set("host", value: host_header(address, usual_port: usual_port))
+    for name in headers.keys()
+        const lower = name.to_lower()
+        if lower != "content-length" and lower != "transfer-encoding"
+            all.set(move lower, value: (headers.get(name) else "").copy())
+        end
+    end
     if not body.is_empty() or method == "POST" or method == "PUT" or method == "PATCH"
         all.set("content-length", value: "{body.length()}")
-    end
-    for name in headers.keys()
-        all.set(name.to_lower(), value: (headers.get(name) else "").copy())
     end
     all.set("connection", value: "keep-alive")
     const lines = try header_lines(all)
@@ -401,7 +443,7 @@ public function serve_connection(connection: network.Connection, limit: Integer,
         const request = Request(method: first[0].copy(), target: first[1].copy(), headers: move headers, body: move body)
         const client_keep = request.wants_keep_alive() and first[2] == "HTTP/1.1"
         const response = try handle(request)
-        const server_close = (response.headers.get("connection") else "").to_lower() == "close"
+        const server_close = header_asks_close(response.headers)
         const keep = client_keep and not server_close
         try write_response_keep_alive(connection, response: response, keep_alive: keep)
         if not keep
@@ -449,22 +491,25 @@ public function exchange(change self: Client, method: Text, target: Text, header
         self.open = false
         fail HttpError(message: error.message.copy())
     end
+    var info_count = 0
     while answer.status < 200
+        info_count = info_count + 1
+        if info_count > 16
+            self.open = false
+            fail HttpError(message: "Too many 1xx informational responses")
+        end
         answer = read_start(change buf, connection: self.connection) else
             self.open = false
             fail HttpError(message: error.message.copy())
         end
     end
     const head_only = method == "HEAD"
-    var server_closes = false
-    const conn_hdr = (answer.headers.get("connection") else "").to_lower()
-    for part in conn_hdr.split(",")
-        if part.trim() == "close"
-            server_closes = true
-        end
-    end
+    var server_closes = header_asks_close(answer.headers)
     if not head_only and answer.status != 204 and answer.status != 304
-        const said = try length_said(answer.headers)
+        const said = length_said(answer.headers) else
+            self.open = false
+            fail HttpError(message: error.message.copy())
+        end
         const to_end = said == -2
         if to_end
             server_closes = true
@@ -511,7 +556,7 @@ public function read_request_head(connection: network.Connection, limit: Integer
     const head = (try read_head(change waiting, connection: connection)) else return nothing
     const lines = head.split("\r\n")
     const first = lines[0].split(" ")
-    if first.length() != 3 or not first[2].starts_with("HTTP/1.") or first[0].is_empty() or first[1].is_empty()
+    if first.length() != 3 or not valid_http_version(first[2]) or first[0].is_empty() or first[1].is_empty() or lines[0].contains("\r") or lines[0].contains("\n")
         fail HttpError(message: "The request does not begin as HTTP does: {lines[0]}")
     end
     const headers = try parse_headers(lines.slice(1, length: lines.length() - 1))
@@ -557,8 +602,13 @@ public function stream_request_body(connection: network.Connection, change head:
             end
             size = try piece_size(change head.waiting, connection: connection)
         end
+        var trailer_bytes = 0
         var last = try read_line(change head.waiting, connection: connection)
         while not last.is_empty()
+            trailer_bytes = trailer_bytes + last.to_bytes().length() + 2
+            if trailer_bytes > most_headers()
+                fail HttpError(message: "The trailers of the message are longer than {most_headers()} bytes")
+            end
             last = try read_line(change head.waiting, connection: connection)
         end
         return
@@ -591,6 +641,7 @@ public function write_streaming_request(connection: network.Connection, method: 
             fail HttpError(message: "A method is written in capital letters, such as POST, and this is {method}")
         end
     end
+    try validate_target(address.target)
     var all: Map<Text, Text> = [:]
     all.set("host", value: host_header(address, usual_port: 80))
     for name in headers.keys()
@@ -651,11 +702,15 @@ public function with_header(self: Response, name: Text, value: Text) returns Res
     return Response(status: self.status, headers: move next, body: self.body.copy())
 end
 
+function clean_cookie_piece(text: Text) returns Text
+    return text.replace(";", with: "").replace("\r", with: "").replace("\n", with: "")
+end
+
 // Returns a copy of this response with a `set-cookie` header formatted according to RFC 6265.
 public function with_cookie(self: Response, name: Text, value: Text, under: Text, http_only: Boolean, secure: Boolean, same_site: Text) returns Response
-    var parts = ["{name}={value}"]
+    var parts = ["{clean_cookie_piece(name)}={clean_cookie_piece(value)}"]
     if not under.is_empty()
-        parts.add("Path={under}")
+        parts.add("Path={clean_cookie_piece(under)}")
     end
     if http_only
         parts.add("HttpOnly")
@@ -664,7 +719,7 @@ public function with_cookie(self: Response, name: Text, value: Text, under: Text
         parts.add("Secure")
     end
     if not same_site.is_empty()
-        parts.add("SameSite={same_site}")
+        parts.add("SameSite={clean_cookie_piece(same_site)}")
     end
     return self.with_header("set-cookie", value: parts.join("; "))
 end
@@ -821,9 +876,25 @@ function split_route_path(p: Text) returns List<Text>
     return trimmed.split("/")
 end
 
+function split_route_raw(target: Text) returns List<Text>
+    var raw = target.copy()
+    if const mark = raw.index_of("?")
+        raw = raw.slice(0, length: mark)
+    end
+    var trimmed = raw.trim_prefix("/").trim_suffix("/")
+    if trimmed.is_empty()
+        return []
+    end
+    var decoded: List<Text> = []
+    for part in trimmed.split("/")
+        decoded.add(percent_decode(part))
+    end
+    return decoded
+end
+
 function match_route(pattern: Text, path_text: Text) returns Map<Text, Text>?
     const pat_parts = split_route_path(pattern)
-    const req_parts = split_route_path(path_text)
+    const req_parts = split_route_raw(path_text)
     var params: Map<Text, Text> = [:]
     var i = 0
     while i < pat_parts.length()
@@ -855,11 +926,10 @@ end
 // Dispatches a request to the first matching route, returning 405 if the path matches another method
 // or calling `self.not_found` if no route matches.
 public function dispatch(self: Router, request: Request) returns Response fails HttpError
-    const req_path = request.path()
     const req_method = request.method.to_upper()
     var allowed_methods: List<Text> = []
     for r in self.routes
-        if const params = match_route(r.pattern, path_text: req_path)
+        if const params = match_route(r.pattern, path_text: request.target)
             if r.method == req_method or r.method == "*"
                 const handler = r.handler
                 return try handler(request, params)
@@ -890,7 +960,7 @@ public function matches(self: Request, method: Text, pattern: Text) returns Map<
     if method != "*" and method.to_upper() != self.method.to_upper()
         return nothing
     end
-    return match_route(pattern, path_text: self.path())
+    return match_route(pattern, path_text: self.target)
 end
 
 // The path that a request asks for, without what follows the `?`, and with %20 and the like worked out.
@@ -1083,14 +1153,27 @@ end
 function parse_headers(lines: List<Text>) returns Map<Text, Text> fails HttpError
     var headers: Map<Text, Text> = [:]
     for line in lines
+        if line.contains("\r") or line.contains("\n")
+            fail HttpError(message: "This line of the message has a bare line end: {line}")
+        end
         const colon = line.index_of(":") else fail HttpError(message: "This line of the message is not a header: {line}")
         const name = line.slice(0, length: colon).to_lower()
-        if name.is_empty() or name != name.trim()
+        var valid_name = not name.is_empty()
+        for code in name.to_bytes()
+            if code <= 32 or code >= 127 or code == 58
+                valid_name = false
+            end
+        end
+        if not valid_name
             fail HttpError(message: "This line of the message is not a header: {line}")
         end
         var value = line.slice(colon + 1, length: line.length() - colon - 1).trim()
         if headers.has(name)
-            value = "{headers.get(name) else ""}, {value}"
+            if name == "cookie"
+                value = "{headers.get(name) else ""}; {value}"
+            else
+                value = "{headers.get(name) else ""}, {value}"
+            end
         end
         headers.set(name.copy(), value: move value)
     end
@@ -1152,6 +1235,9 @@ end
 
 // The length that such a line says.
 function size_in(line: Text) returns Integer fails HttpError
+    if line.contains("\r") or line.contains("\n")
+        fail HttpError(message: "The length of a piece of the message has a bare line end")
+    end
     var digits = line.trim()
     if const extra = line.index_of(";")
         digits = line.slice(0, length: extra).trim()
@@ -1273,7 +1359,7 @@ end
 function parse_start(head: Text) returns Response fails HttpError
     const lines = head.split("\r\n")
     const first = lines[0].split(" ")
-    if first.length() < 2 or not first[0].starts_with("HTTP/1.")
+    if first.length() < 2 or not valid_http_version(first[0]) or lines[0].contains("\r") or lines[0].contains("\n")
         fail HttpError(message: "The answer does not begin as HTTP does: {lines[0]}")
     end
     const status = first[1].to_integer() else fail HttpError(message: "The answer does not begin as HTTP does: {lines[0]}")
@@ -1346,10 +1432,11 @@ end
 // in pieces is looked at once, however many times it is asked.
 public function answer_after(data: Bytes, head_only: Boolean, ended: Boolean, change seen: Seen) returns Response? fails HttpError
     var from = 0
+    var info_count = 0
     while true
         const stop = head_end(data, from: from)
         if stop < 0
-            if data.length() - from > most_headers()
+            if data.length() > most_headers()
                 fail HttpError(message: "The first lines of the message are longer than {most_headers()} bytes")
             else if ended and data.is_empty()
                 fail HttpError(message: "The server closed the connection without answering")
@@ -1358,9 +1445,16 @@ public function answer_after(data: Bytes, head_only: Boolean, ended: Boolean, ch
             end
             return nothing
         end
+        if stop > most_headers()
+            fail HttpError(message: "The first lines of the message are longer than {most_headers()} bytes")
+        end
         const head = data.slice(from, length: stop - 4 - from).to_text() else fail HttpError(message: "The first lines of the message are not text")
         var answer = try parse_start(head)
         if answer.status < 200  // "go on": the real answer follows
+            info_count = info_count + 1
+            if info_count > 16
+                fail HttpError(message: "Too many 1xx informational responses")
+            end
             from = stop
             continue
         end
@@ -1469,10 +1563,11 @@ end
 // `consumed`). Gives `nothing` if the full response has not arrived yet.
 public function answer_consumed(data: Bytes, head_only: Boolean, ended: Boolean, change seen: Seen) returns ParsedResponse? fails HttpError
     var from = 0
+    var info_count = 0
     while true
         const stop = head_end(data, from: from)
         if stop < 0
-            if data.length() - from > most_headers()
+            if data.length() > most_headers()
                 fail HttpError(message: "The first lines of the message are longer than {most_headers()} bytes")
             else if ended and data.is_empty()
                 fail HttpError(message: "The server closed the connection without answering")
@@ -1481,9 +1576,16 @@ public function answer_consumed(data: Bytes, head_only: Boolean, ended: Boolean,
             end
             return nothing
         end
+        if stop > most_headers()
+            fail HttpError(message: "The first lines of the message are longer than {most_headers()} bytes")
+        end
         const head = data.slice(from, length: stop - 4 - from).to_text() else fail HttpError(message: "The first lines of the message are not text")
         var answer = try parse_start(head)
         if answer.status < 200
+            info_count = info_count + 1
+            if info_count > 16
+                fail HttpError(message: "Too many 1xx informational responses")
+            end
             from = stop
             continue
         end
@@ -1542,7 +1644,7 @@ public function parse_request_buffer(data: Bytes, limit: Integer, ended: Boolean
     const head = data.slice(0, length: stop - 4).to_text() else fail HttpError(message: "The first lines of the message are not text")
     const lines = head.split("\r\n")
     const first = lines[0].split(" ")
-    if first.length() != 3 or not first[2].starts_with("HTTP/1.") or first[0].is_empty() or first[1].is_empty()
+    if first.length() != 3 or not valid_http_version(first[2]) or first[0].is_empty() or first[1].is_empty() or lines[0].contains("\r") or lines[0].contains("\n")
         fail HttpError(message: "The request does not begin as HTTP does: {lines[0]}")
     end
     const headers = try parse_headers(lines.slice(1, length: lines.length() - 1))
@@ -1552,7 +1654,7 @@ public function parse_request_buffer(data: Bytes, limit: Integer, ended: Boolean
         const body = (try pieces_in(data, from: stop, limit: limit, ended: ended, seen: change seen)) else return nothing
         return ParsedRequest(request: Request(method: first[0].copy(), target: first[1].copy(), headers: move headers, body: move body), version: first[2].copy(), consumed: seen.at + 2)
     else if count >= 0
-        if limit > 0 and count > limit
+        if limit >= 0 and count > limit
             fail HttpError(message: "The message is {count} bytes long, and the most that is read is {limit}")
         end
         if data.length() - stop >= count
@@ -1576,6 +1678,7 @@ public function chunked_request_head(method: Text, address: Address, headers: Ma
             fail HttpError(message: "A method is written in capital letters, such as POST, and this is {method}")
         end
     end
+    try validate_target(address.target)
     var all: Map<Text, Text> = [:]
     all.set("host", value: host_header(address, usual_port: usual_port))
     for name in headers.keys()

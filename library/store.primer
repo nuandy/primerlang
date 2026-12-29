@@ -319,9 +319,22 @@ end
 public function open(path: Text) returns Store fails StoreError
     uses files
 
+    files.lock(path) else fail StoreError(message: error.message.replace("Cannot lock", with: "Cannot open"))
+    const result = open_locked(path) else
+        const open_err = error.copy()
+        files.unlock(path) else
+            fail open_err
+        end
+        fail open_err
+    end
+    return result
+end
+
+function open_locked(path: Text) returns Store fails StoreError
+    uses files
+
     var opened = Store(path: path.copy(), places: [:], size: 0, changes: 0, needed: 0, table: checksum_table(), usable: true, cut: 0)
     const begins = header()
-    files.lock(path) else fail StoreError(message: error.message.replace("Cannot lock", with: "Cannot open"))
     sweep(path)
     const size = files.size(path) else fail StoreError(message: error.message.copy())
     var window = try piece(path, from: 0, need: begins.length())
@@ -732,7 +745,10 @@ end
 
 // Closes the request channel, causing the `serve` task to finish and close the underlying store.
 public function stop(self: SharedStore)
-    self.requests.close()
+    if const tok = self.turn.receive()
+        self.requests.close()
+        self.turn.close()
+    end
 end
 
 function round_trip(self: SharedStore, move req: Request) returns Reply fails StoreError

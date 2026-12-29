@@ -64,7 +64,13 @@ trap 'exit 143' TERM
 # The command is a Primer program too, and PRIMER_RECORD or PRIMER_REPLAY in the environment is meant for
 # the program that is run, not for it: a recording of `primer key` or `primer publish` would hold the
 # signing key. So the command itself is started without them.
-if [ "$1" = run ] && [ "$2" = --record ]; then
+is_record=
+if [ "$1" = run ]; then
+    if [ "$2" = --record ] || { [ "$2" = --check-memory ] && [ "$3" = --record ]; }; then
+        is_record=yes
+    fi
+fi
+if [ -n "$is_record" ]; then
     # A recording holds everything the program reads, so the file is made for its owner alone.
     (umask 077; unset PRIMER_RECORD PRIMER_REPLAY; PRIMER_HOST=$host "$home/primerc" command "$home" "$work" "$compiler" "$@")
 else
@@ -77,7 +83,9 @@ fi
 read -r next < "$work/next"
 case "$next" in
     run)
-        shift 2                     # run FILE
+        shift                       # run
+        while [ "$1" = --check-memory ]; do shift; done
+        shift                       # FILE
         # One task at a time, in a fixed order, so that a run goes the same way every time. A program that
         # is built runs its tasks at the same time.
         PRIMER_TASKS=${PRIMER_TASKS:-in-turn} "$work/program" "$@"
@@ -100,8 +108,11 @@ case "$next" in
         exit "$status"
         ;;
     record)
-        trace=$3                    # run --record TRACE FILE
-        shift 4
+        shift                       # run
+        while [ "$1" = --check-memory ]; do shift; done
+        shift                       # --record
+        trace=$1
+        shift 2                     # TRACE FILE
         PRIMER_RECORD=$trace "$work/program" "$@"
         ;;
     replay)

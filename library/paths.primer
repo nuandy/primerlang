@@ -224,6 +224,10 @@ public function relative(path: Text, from: Text) returns Text
     while common < target_parts.length() and common < base_parts.length() and target_parts[common] == base_parts[common]
         common = common + 1
     end
+    // Cannot climb back down out of a leading ".." in `base` without knowing the current folder's name.
+    if common < base_parts.length() and base_parts[common] == ".."
+        return target
+    end
     var out: List<Text> = []
     var up = common
     while up < base_parts.length()
@@ -335,7 +339,8 @@ public function matches(path: Text, pattern: Text) returns Boolean
         const is_double = p[pi] == "*" and pi + 1 < pn and p[pi + 1] == "*"
         if is_double
             const next_pi = pi + 2
-            const has_slash = next_pi < pn and p[next_pi] == "/"
+            const at_segment_start = pi == 0 or p[pi - 1] == "/"
+            const has_slash = at_segment_start and next_pi < pn and p[next_pi] == "/"
             const after_slash = next_pi + 1
             var si = 0
             while si <= sn

@@ -3391,7 +3391,25 @@ function lifted(change state: Lowering, e: tree.Expr, params: List<tree.Param>, 
     end
     state.unwinding = false
     exits_put(change state)
-    state.lifted[number] = ir.Function(name: name.copy(), parameters: params.length() + extra_params, values: state.values, rooms: state.rooms, gives: gives != types.Type.no_value or can_fail, steps: state.steps.copy(), line: e.line)
+    var lifted_fn = ir.Function(name: name.copy(), parameters: params.length() + extra_params, values: state.values, rooms: state.rooms, gives: gives != types.Type.no_value or can_fail, steps: state.steps.copy(), line: e.line)
+    var closure_secret = checker.holds_secret(state.context.world, type: gives)
+    for pt in parameter_types
+        if checker.holds_secret(state.context.world, type: pt)
+            closure_secret = true
+        end
+    end
+    for ct in cap_types
+        if checker.holds_secret(state.context.world, type: ct)
+            closure_secret = true
+        end
+    end
+    if closure_secret
+        const both = wiped_around(change state, made: lifted_fn)
+        state.lifted[number] = both[0].copy()
+        state.lifted.add(both[1].copy())
+    else
+        state.lifted[number] = move lifted_fn
+    end
     // Generate custom drop/copy helpers when the closure captures values.
     var drop_name = kernel_function("block_free")
     if any_owned_cap
@@ -4654,6 +4672,7 @@ function assignment(change state: Lowering, s: tree.Stmt, target: tree.Expr, val
             end
         case index(holder, position)
             const holder_type = type_of(state, e: holder)
+            const secret_holder = expr_holds_secret(state, e: holder)
             if holder_type == types.Type.bytes
                 const bytes = borrow(change state, e: holder)
                 const at = borrow(change state, e: position)
@@ -4666,7 +4685,7 @@ function assignment(change state: Lowering, s: tree.Stmt, target: tree.Expr, val
                 const key = borrow_as(change state, e: position, t: key_type(holder_type))
                 const at = key_position(change state, map: map, key: key, t: holder_type, stop: true, line: s.line)
                 const place = called(change state, name: kernel_function("map_value_place"), arguments: [map, at])
-                replaced(change state, place: place, made: made, t: t)
+                replaced_wiped(change state, place: place, made: made, t: t, wipe: secret_holder)
                 return
             end
             if not types.is_list(holder_type)
@@ -4679,7 +4698,7 @@ function assignment(change state: Lowering, s: tree.Stmt, target: tree.Expr, val
                 if packed
                     step(change state, made: ir.Step.store(address: fast_place, value: made, bits: 8))
                 else
-                    replaced(change state, place: fast_place, made: made, t: t)
+                    replaced_wiped(change state, place: fast_place, made: made, t: t, wipe: secret_holder)
                 end
                 return
             end
@@ -4689,7 +4708,7 @@ function assignment(change state: Lowering, s: tree.Stmt, target: tree.Expr, val
                 if packed
                     step(change state, made: ir.Step.store(address: place, value: made, bits: 8))
                 else
-                    replaced(change state, place: place, made: made, t: t)
+                    replaced_wiped(change state, place: place, made: made, t: t, wipe: secret_holder)
                 end
                 return
             end
@@ -4701,16 +4720,30 @@ function assignment(change state: Lowering, s: tree.Stmt, target: tree.Expr, val
                 step(change state, made: ir.Step.store(address: place, value: made, bits: 8))
             else
                 const place = called(change state, name: kernel_function("list_place"), arguments: [list, at, line])
-                replaced(change state, place: place, made: made, t: t)
+                replaced_wiped(change state, place: place, made: made, t: t, wipe: secret_holder)
             end
         else
             refuse(change state, line: s.line, what: "assigning to this")
     end
 end
 
+function expr_holds_secret(state: Lowering, e: tree.Expr) returns Boolean
+    if checker.holds_secret(state.context.world, type: type_of(state, e: e))
+        return true
+    end
+    match e.kind
+        case field(target, member, field_types)
+            return expr_holds_secret(state, e: target)
+        case index(target, position)
+            return expr_holds_secret(state, e: target)
+        else
+            return false
+    end
+end
+
 // The word at `place` replaced by `made`, and what was there freed: read first only if freeing it does
-// anything.
-function replaced(change state: Lowering, place: Integer, made: Integer, t: types.Type)
+// anything. Wipes freed memory when replacing an element inside a secret record.
+function replaced_wiped(change state: Lowering, place: Integer, made: Integer, t: types.Type, wipe: Boolean)
     if not needs_freeing(state, t: t)
         step(change state, made: ir.Step.store(address: place, value: made, bits: 64))
         return
@@ -4718,7 +4751,17 @@ function replaced(change state: Lowering, place: Integer, made: Integer, t: type
     const old = fresh(change state)
     step(change state, made: ir.Step.load(into: old, address: place, bits: 64))
     step(change state, made: ir.Step.store(address: place, value: made, bits: 64))
+    if wipe
+        step(change state, made: ir.Step.call(into: -1, name: symbol(state.platform, name: "change_wiping"), arguments: [whole(change state, number: 1)]))
+    end
     free_value(change state, value: old, given: t)
+    if wipe
+        step(change state, made: ir.Step.call(into: -1, name: symbol(state.platform, name: "change_wiping"), arguments: [whole(change state, number: -1)]))
+    end
+end
+
+function replaced(change state: Lowering, place: Integer, made: Integer, t: types.Type)
+    replaced_wiped(change state, place: place, made: made, t: t, wipe: false)
 end
 
 // `for n in range(1, to: 10)`, `for item in items`, `for position, item in items`, and `for byte in
@@ -5630,6 +5673,17 @@ function expr_changes_any(e: tree.Expr, names: List<Text>) returns Boolean
         case index(target, position)
             return expr_changes_any(target, names: names) or expr_changes_any(position, names: names)
         case call(callee, arguments)
+            match callee.kind
+                case field(target, member, type_arguments)
+                    match target.kind
+                        case name(identifier, name_types)
+                            if names.contains(identifier) and not ["to_text", "to_decimal", "to_float", "to_byte", "to_int8", "to_int16", "to_int32", "to_uint16", "to_uint32", "to_uint64", "to_int128", "to_uint128", "divided_by", "absolute", "power", "minimum", "maximum", "bit_and", "bit_or", "bit_xor", "bit_not", "shifted_left", "shifted_right", "wrapping_add", "wrapping_subtract", "wrapping_multiply", "wrapping_shifted_left", "wrapping_to_byte", "wrapping_to_uint16", "wrapping_to_uint32", "wrapping_to_uint64", "gcd", "lcm", "copy"].contains(member)
+                                return true
+                            end
+                        else
+                    end
+                else
+            end
             if expr_changes_any(callee, names: names)
                 return true
             end
@@ -6417,7 +6471,7 @@ function traced_name(state: Lowering, fact: checker.CallFact) returns Text
         return ""
     end
     const full = "{fact.module}.{fact.name}"
-    if fact.module == "files" or ["console.print", "console.read_line", "console.read_bytes", "console.print_error", "console.write", "console.write_bytes", "environment.arguments", "environment.variable", "network.trusted_certificates", "random.secure_bytes", "random.integer"].contains(full)
+    if fact.module == "files" or ["console.print", "console.read_line", "console.read_bytes", "console.print_error", "console.write", "console.write_bytes", "environment.arguments", "environment.variable", "environment.all", "environment.current_directory", "network.trusted_certificates", "random.secure_bytes", "random.integer"].contains(full)
         return full
     end
     return ""
@@ -7348,12 +7402,13 @@ function otherwise(change state: Lowering, e: tree.Expr, subject: tree.Expr, han
                             message_arguments = [value, sign, whole(change state, number: target)]
                         else if from == types.Type.integer and to == "UInt128"
                             const value = borrow(change state, e: receiver)
-                            ok = comparison(change state, operator: ">=", left: value, right: whole(change state, number: 0))
+                            const non_neg = comparison(change state, operator: ">=", left: value, right: whole(change state, number: 0))
+                            step(change state, made: ir.Step.jump_if_zero(value: non_neg, target: failed))
                             const one = whole(change state, number: 1)
-                            const widened = called(change state, name: kernel_function("wide_of_integer"), arguments: [value, one])
-                            step(change state, made: ir.Step.copy(into: made, from: widened))
-                            message_maker = kernel_function("wide_range_message")
-                            message_arguments = [widened, one, whole(change state, number: 3)]
+                            step(change state, made: ir.Step.copy(into: made, from: called(change state, name: kernel_function("wide_of_integer"), arguments: [value, one])))
+                            ok = whole(change state, number: 1)
+                            message_maker = kernel_function("range_message")
+                            message_arguments = [value, whole(change state, number: 7)]
                         else if from == types.Type.text and (to == "Int128" or to == "UInt128")
                             const text = borrow(change state, e: receiver)
                             const into = fresh(change state)
@@ -8085,7 +8140,11 @@ function with_line(change state: Lowering, target: checker.FunctionInfo, change 
         else if parameter.name == "scope"
             var written = ""
             if const entries = state.context.facts[state.module].scopes.get(e.id)
-                written = scope_written(effect, entries: entries)
+                var scope_effect = effect.copy()
+                if scope_effect.is_empty() and target.name == "udp_send_to"
+                    scope_effect = "network"
+                end
+                written = scope_written(scope_effect, entries: entries)
             end
             given[position] = text_literal(change state, text: written)
         else if parameter.name == "variables"

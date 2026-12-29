@@ -1,6 +1,6 @@
-// TLS 1.3 (RFC 8446) on top of `primer.network`: a connection that nobody between the two sides can read
-// or change, and on which the other side has proved who it is. Written in Primer, with the cryptography
-// of the standard library (SECURITY.md).
+// TLS 1.3 (RFC 8446), with a strict modern TLS 1.2 (RFC 5246) client fallback, on top of `primer.network`:
+// a connection that nobody between the two sides can read or change, and on which the other side has proved
+// who it is. Written in Primer, with the cryptography of the standard library (SECURITY.md).
 //
 //     import primer.network
 //     import primer.tls
@@ -11,15 +11,19 @@
 //     const answer = try secure.read(connection)                        // Bytes?, nothing at the end
 //     secure.close(connection)
 //
-// The two sides agree on their keys with X25519MLKEM768, which stays safe from a quantum computer, or
-// with X25519 when the other side does not have it yet. They encrypt with ChaCha20-Poly1305, AES-256-GCM
-// or AES-128-GCM. The other side proves who it is with a certificate that this machine trusts, or that
-// the caller gives, signed with ECDSA or RSA (`primer.x509`).
+// TLS 1.3 is always offered first and is the only version `accept` speaks. In TLS 1.3, the two sides agree
+// on their keys with X25519MLKEM768, which stays safe from a quantum computer, or with X25519, P-256, or
+// P-384, and encrypt with ChaCha20-Poly1305, AES-256-GCM or AES-128-GCM. When a server only speaks TLS 1.2,
+// the client falls back only to ECDHE (X25519, P-256, or P-384) with AEAD (ChaCha20-Poly1305, AES-256-GCM,
+// or AES-128-GCM), Extended Master Secret (RFC 7627), secure renegotiation indication (RFC 5746) with
+// post-handshake renegotiation disabled, and RFC 8446 downgrade-sentinel verification. The other side proves
+// who it is with a certificate that this machine trusts, or that the caller gives, signed with ECDSA or RSA
+// (`primer.x509`).
 //
 // When the other side wants a key exchange of which it was sent no share (P-256 or P-384, say), it asks
 // for one with a HelloRetryRequest, and the handshake starts again with it. Either side does this.
 //
-// Not built: resuming a session, early data, and certificates of the client.
+// Not built: resuming a session, early data, renegotiation, and certificates of the client.
 module tls
 
 import primer.aead
@@ -59,13 +63,15 @@ public secret record Session
     pending: Bytes   // handshake messages that came after the handshake (tickets, key updates)
     ended: Boolean   // the other side said that it is done
     closed: Boolean  // this side closed the session
+    is_server: Boolean
+    tls12: Boolean   // true when the client fell back to strict modern TLS 1.2
 end
 
 // What the two sides agreed on, for a program that wants to show it or insist on it.
 public record Agreed
-    version: Text       // "TLSv1.3"
+    version: Text       // "TLSv1.3" or "TLSv1.2"
     key_exchange: Text  // "X25519MLKEM768", "X25519", "P-256" or "P-384"
-    cipher: Text        // "TLS_CHACHA20_POLY1305_SHA256", "TLS_AES_256_GCM_SHA384" or "TLS_AES_128_GCM_SHA256"
+    cipher: Text        // the negotiated AEAD cipher suite name
 end
 
 // ----- the numbers of TLS 1.3 -----
@@ -140,26 +146,54 @@ function keyed(suite: Integer, key: Bytes, data: Bytes) returns Bytes
     return crypto.hmac_with(hash_length(suite) * 8, key: key, data: data)
 end
 
-// The hash of a cipher suite: SHA-384 for AES-256-GCM, SHA-256 for the others.
+// The hash of a cipher suite: SHA-384 for AES-256-GCM suites, SHA-256 for the others.
 function hash_of(suite: Integer) returns Text
-    if suite == 0x1302
+    if suite == 0x1302 or suite == 0xC02C or suite == 0xC030
         return "sha384"
     end
     return "sha256"
 end
 
 function hash_length(suite: Integer) returns Integer
-    if suite == 0x1302
+    if suite == 0x1302 or suite == 0xC02C or suite == 0xC030
         return 48
     end
     return 32
 end
 
 function key_length(suite: Integer) returns Integer
-    if suite == 0x1301
+    if suite == 0x1301 or suite == 0xC02B or suite == 0xC02F
         return 16
     end
     return 32
+end
+
+function is_tls13_suite(suite: Integer) returns Boolean
+    return suite == 0x1301 or suite == 0x1302 or suite == 0x1303
+end
+
+// Strict modern TLS 1.2 cipher suites: ECDHE + AEAD only (no RSA key exchange, no CBC, no SHA-1).
+function is_tls12_suite(suite: Integer) returns Boolean
+    return suite == 0xCCA9 or suite == 0xCCA8 or suite == 0xC02C or suite == 0xC030 or suite == 0xC02B or suite == 0xC02F
+end
+
+function is_tls12_ecdsa(suite: Integer) returns Boolean
+    return suite == 0xCCA9 or suite == 0xC02C or suite == 0xC02B
+end
+
+function is_chacha_suite(suite: Integer) returns Boolean
+    return suite == 0x1303 or suite == 0xCCA9 or suite == 0xCCA8
+end
+
+// RFC 8446 §4.1.3 downgrade sentinels in the last 8 bytes of ServerHello.random.
+function has_downgrade_sentinel(server_random: Bytes) returns Boolean
+    if server_random.length() != 32
+        return false
+    end
+    const tail = server_random.slice(24, length: 8)
+    const down12: Bytes = [0x44, 0x4F, 0x57, 0x4E, 0x47, 0x52, 0x44, 0x01]
+    const down11: Bytes = [0x44, 0x4F, 0x57, 0x4E, 0x47, 0x52, 0x44, 0x00]
+    return tail == down12 or tail == down11
 end
 
 // ----- bytes -----
@@ -292,6 +326,181 @@ function finished_of(suite: Integer, secret: Bytes, transcript: Bytes) returns B
     return keyed(suite, key: key, data: digest_of(suite, data: transcript))
 end
 
+// TLS 1.2 PRF (RFC 5246 §5): P_SHA256 or P_SHA384 according to the cipher suite.
+function tls12_prf(suite: Integer, secret: Bytes, label: Text, seed: Bytes, length: Integer) returns Bytes
+    var full_seed = label.to_bytes()
+    full_seed.add_all(seed)
+    var a = full_seed.copy()
+    var out: Bytes = []
+    while out.length() < length
+        a = keyed(suite, key: secret, data: a)
+        var input = a.copy()
+        input.add_all(full_seed)
+        out.add_all(keyed(suite, key: secret, data: input))
+    end
+    return out.slice(0, length: length)
+end
+
+// 8-byte big-endian sequence number for TLS 1.2 AAD and AES-GCM explicit nonce.
+function seq_bytes(count: Integer) returns Bytes
+    var out: Bytes = []
+    for place in range(0, to: 7)
+        const shift = (7 - place) * 8
+        add_u8(change out, value: count.shifted_right(shift))
+    end
+    return out
+end
+
+// 13-byte TLS 1.2 AEAD additional authenticated data (RFC 5246 §6.2.3.3).
+function tls12_aad(count: Integer, kind: Integer, plain_length: Integer) returns Bytes
+    var aad = seq_bytes(count)
+    add_u8(change aad, value: kind)
+    add_u16(change aad, value: 0x0303)
+    add_u16(change aad, value: plain_length)
+    return aad
+end
+
+// Encrypt one TLS 1.2 AEAD record (RFC 5288 AES-GCM or RFC 7905 ChaCha20-Poly1305).
+function encrypted_record_tls12(suite: Integer, change keys: Keys, kind: Integer, data: Bytes) returns Bytes fails TlsError
+    if data.length() > 16384
+        fail TlsError(message: "A TLS record may hold at most 16384 bytes")
+    end
+    if keys.count >= 16777216
+        fail TlsError(message: "Too many records encrypted under one TLS traffic key")
+    end
+    const aad = tls12_aad(keys.count, kind: kind, plain_length: data.length())
+    var body: Bytes = []
+    if is_chacha_suite(suite)
+        const sealed = aead.chacha20_poly1305_seal(keys.key, nonce: nonce_of(keys), data: data, extra: aad) else fail TlsError(message: error.message.copy())
+        body = sealed.copy()
+    else
+        const explicit = seq_bytes(keys.count)
+        var nonce = keys.iv.copy()
+        nonce.add_all(explicit)
+        const sealed = aead.aes_gcm_seal(keys.key, nonce: nonce, data: data, extra: aad) else fail TlsError(message: error.message.copy())
+        body = explicit.copy()
+        body.add_all(sealed)
+    end
+    keys.count = keys.count + 1
+    var out: Bytes = []
+    add_u8(change out, value: kind)
+    add_u16(change out, value: 0x0303)
+    add_vector(change out, size: 2, data: body)
+    return out
+end
+
+// Read and decrypt one TLS 1.2 AEAD record.
+function next_record_tls12(change received: Bytes, connection: network.Connection, suite: Integer, change keys: Keys) returns Record fails TlsError
+    while true
+        if received.length() >= 5
+            const length = number_at(received, at: 3, size: 2)
+            if length > 16384 + 256
+                fail TlsError(message: "The other side sent a record that is too long")
+            end
+            if received.length() >= 5 + length
+                const kind = received[0].to_integer()
+                const body = received.slice(5, length: length)
+                received = received.slice(5 + length, length: received.length() - 5 - length)
+                if kind == 20
+                    fail TlsError(message: "The other side sent a ChangeCipherSpec that has no place here")
+                end
+                if kind != 21 and kind != 22 and kind != 23
+                    fail TlsError(message: "The other side sent a record of a kind that has no place here")
+                end
+                var plain: Bytes = []
+                if is_chacha_suite(suite)
+                    if body.length() < 16 or body.length() > 16384 + 16
+                        fail TlsError(message: "The other side sent a record with an invalid length")
+                    end
+                    const aad = tls12_aad(keys.count, kind: kind, plain_length: body.length() - 16)
+                    plain = aead.chacha20_poly1305_open(keys.key, nonce: nonce_of(keys), sealed: body, extra: aad) else fail TlsError(message: "A record from the other side was changed on the way, or is not for this session")
+                else
+                    if body.length() < 24 or body.length() > 16384 + 24
+                        fail TlsError(message: "The other side sent a record with an invalid length")
+                    end
+                    var nonce = keys.iv.copy()
+                    nonce.add_all(body.slice(0, length: 8))
+                    const sealed = body.slice(8, length: body.length() - 8)
+                    const aad = tls12_aad(keys.count, kind: kind, plain_length: sealed.length() - 16)
+                    plain = aead.aes_gcm_open(keys.key, nonce: nonce, sealed: sealed, extra: aad) else fail TlsError(message: "A record from the other side was changed on the way, or is not for this session")
+                end
+                if plain.length() > 16384
+                    fail TlsError(message: "The other side sent a record that is too long")
+                end
+                keys.count = keys.count + 1
+                return Record(kind: kind, data: move plain)
+            end
+        end
+        const more = connection.read() else fail TlsError(message: error.message.copy())
+        if const data = more
+            received.add_all(data)
+        else
+            fail TlsError(message: "The connection was closed in the middle of a record")
+        end
+    end
+    return Record(kind: 0, data: [])
+end
+
+// Read one unencrypted ChangeCipherSpec record ([1]) during a TLS 1.2 handshake.
+function read_tls12_ccs(change received: Bytes, connection: network.Connection) fails TlsError
+    while true
+        if received.length() >= 5
+            const length = number_at(received, at: 3, size: 2)
+            if length > 16384
+                fail TlsError(message: "The other side sent a record that is too long")
+            end
+            if received.length() >= 5 + length
+                const kind = received[0].to_integer()
+                const body = received.slice(5, length: length)
+                received = received.slice(5 + length, length: received.length() - 5 - length)
+                if kind == 21
+                    if body.length() == 2
+                        fail TlsError(message: "The other side ended the handshake: {alert_text(body[1].to_integer())}")
+                    end
+                    fail TlsError(message: "The other side ended the handshake")
+                end
+                if kind != 20 or body.length() != 1 or body[0] != 1
+                    fail TlsError(message: "The other side did not send ChangeCipherSpec before Finished")
+                end
+                return
+            end
+        end
+        const more = connection.read() else fail TlsError(message: error.message.copy())
+        if const data = more
+            received.add_all(data)
+        else
+            fail TlsError(message: "The connection was closed in the middle of a record")
+        end
+    end
+end
+
+// Read one encrypted TLS 1.2 handshake message (used for server Finished).
+function handshake_message_tls12(change buffer: Bytes, change received: Bytes, connection: network.Connection, suite: Integer, change keys: Keys) returns Bytes fails TlsError
+    while buffer.length() < 4 or buffer.length() < 4 + number_at(buffer, at: 1, size: 3)
+        const got = try next_record_tls12(change received, connection: connection, suite: suite, keys: change keys)
+        if got.kind == 21
+            if got.data.length() == 2
+                fail TlsError(message: "The other side ended the handshake: {alert_text(got.data[1].to_integer())}")
+            end
+            fail TlsError(message: "The other side ended the handshake")
+        end
+        if got.kind != 22
+            fail TlsError(message: "The other side sent something other than the handshake in the middle of it")
+        end
+        if got.data.is_empty()
+            fail TlsError(message: "The other side sent a record of the handshake with nothing in it")
+        end
+        buffer.add_all(got.data)
+        if buffer.length() >= 4 and number_at(buffer, at: 1, size: 3) > 65536
+            fail TlsError(message: "The other side sent a handshake message that is too long")
+        end
+    end
+    const length = 4 + number_at(buffer, at: 1, size: 3)
+    const message = buffer.slice(0, length: length)
+    buffer = buffer.slice(length, length: buffer.length() - length)
+    return message
+end
+
 // ----- records (RFC 8446, section 5) -----
 
 function nonce_of(keys: Keys) returns Bytes
@@ -328,6 +537,12 @@ end
 
 // An encrypted record of `kind` (22 for handshake, 23 for data, 21 for an alert).
 public function encrypted_record(suite: Integer, change keys: Keys, kind: Integer, data: Bytes) returns Bytes fails TlsError
+    if data.length() > 16384
+        fail TlsError(message: "A TLS record may hold at most 16384 bytes")
+    end
+    if keys.count >= 16777216
+        fail TlsError(message: "Too many records encrypted under one TLS traffic key")
+    end
     var inner = data.copy()
     add_u8(change inner, value: kind)
     var header: Bytes = [23, 3, 3]
@@ -415,7 +630,7 @@ function alert_text(description: Integer) returns Text
     else if description == 48
         return "it does not know the authority of the certificate (48)"
     else if description == 70
-        return "it does not speak TLS 1.3 (70)"
+        return "it does not speak TLS 1.3 or TLS 1.2 (70)"
     else if description == 109
         return "it needs an extension that was not sent (109)"
     else if description == 112
@@ -444,7 +659,7 @@ function client_hello(host: Text, random_bytes: Bytes, session: Bytes, asked: In
     body.add_all(random_bytes)
     add_vector(change body, size: 1, data: session)  // a session id, which boxes on the way expect
     var suites: Bytes = []
-    for suite in [0x1303, 0x1302, 0x1301]
+    for suite in [0x1303, 0x1302, 0x1301, 0xCCA9, 0xCCA8, 0xC02C, 0xC030, 0xC02B, 0xC02F]
         add_u16(change suites, value: suite)
     end
     add_vector(change body, size: 2, data: suites)
@@ -458,8 +673,14 @@ function client_hello(host: Text, random_bytes: Bytes, session: Bytes, asked: In
         add_u16(change extensions, value: 0)  // server_name
         add_vector(change extensions, size: 2, data: list)
     end
-    add_u16(change extensions, value: 43)  // supported_versions: TLS 1.3 alone
-    add_vector(change extensions, size: 2, data: [2, 3, 4])
+    add_u16(change extensions, value: 43)     // supported_versions: TLS 1.3 first, strict TLS 1.2 fallback
+    add_vector(change extensions, size: 2, data: [4, 3, 4, 3, 3])
+    add_u16(change extensions, value: 11)     // ec_point_formats: uncompressed only
+    add_vector(change extensions, size: 2, data: [1, 0])
+    add_u16(change extensions, value: 23)     // extended_master_secret (RFC 7627)
+    add_vector(change extensions, size: 2, data: [])
+    add_u16(change extensions, value: 65281)  // renegotiation_info (RFC 5746)
+    add_vector(change extensions, size: 2, data: [0])
     var group_bytes: Bytes = []
     for group in groups()
         add_u16(change group_bytes, value: group)
@@ -589,6 +810,164 @@ function verify_content(label: Text, suite: Integer, transcript: Bytes) returns 
     return content
 end
 
+// True if `signature` with `scheme` proves that the holder of the certificate's key signed `content` in TLS 1.2.
+function proved_tls12(key: x509.PublicKey, scheme: Integer, content: Bytes, signature: Bytes) returns Boolean
+    if proved(key, scheme: scheme, content: content, signature: signature)
+        return true
+    end
+    // In TLS 1.2 an ECDSA scheme names only the hash, not the curve (RFC 5246 §7.4.1.4.1, RFC 8422).
+    if (key.kind == "P-256" or key.kind == "P-384") and (scheme == 0x0403 or scheme == 0x0503)
+        var hash = "sha256"
+        if scheme == 0x0503
+            hash = "sha384"
+        end
+        return ecdsa.verify(key.kind, key: key.point, hash: hash, message: content, signature: signature)
+    end
+    if key.kind == "rsa" and (scheme == 0x0401 or scheme == 0x0501 or scheme == 0x0601)
+        var hash = "sha256"
+        if scheme == 0x0501
+            hash = "sha384"
+        else if scheme == 0x0601
+            hash = "sha512"
+        end
+        return rsa.verify_pkcs1(rsa.PublicKey(modulus: key.modulus.copy(), exponent: key.exponent.copy()), hash: hash, message: content, signature: signature)
+    end
+    return false
+end
+
+// Strict modern TLS 1.2 client handshake (after ServerHello has been validated).
+function handshake_tls12(connection: network.Connection, host: Text, roots: List<Bytes>, now: Integer, suite: Integer, client_random: Bytes, server_random: Bytes, initial_transcript: Bytes, change buffer: Bytes, change received: Bytes) returns Session fails TlsError
+    uses random
+    var transcript = initial_transcript.copy()
+    var none = Keys(key: [], iv: [], count: 0, secret: [])
+
+    // 1. Certificate (TLS 1.2 format: 3-byte list of 3-byte DER certificates)
+    const certificate_message = try handshake_message(change buffer, received: change received, connection: connection, suite: suite, keys: change none, encrypted: false)
+    if certificate_message[0] != 11
+        fail TlsError(message: "The other side did not send its certificate")
+    end
+    transcript.add_all(certificate_message)
+    var cert_reader = Reader(data: certificate_message.slice(4, length: certificate_message.length() - 4), at: 0)
+    var cert_list = Reader(data: try cert_reader.vector(3), at: 0)
+    if not cert_reader.at_end()
+        fail TlsError(message: "The other side's certificate message has trailing bytes")
+    end
+    var chain: List<Bytes> = []
+    while not cert_list.at_end()
+        chain.add(try cert_list.vector(3))
+    end
+    if chain.is_empty()
+        fail TlsError(message: "The other side sent no certificate")
+    end
+    x509.check(chain, roots: try parsed_roots(roots), host: host, now: now) else fail TlsError(message: "The certificate of the other side is not trusted: {error.message}")
+    const leaf = x509.parse(chain[0]) else fail TlsError(message: error.message.copy())
+    if is_tls12_ecdsa(suite)
+        if leaf.key.kind != "P-256" and leaf.key.kind != "P-384"
+            fail TlsError(message: "The other side's certificate key does not match the negotiated ECDHE-ECDSA cipher suite")
+        end
+    else if leaf.key.kind != "rsa"
+        fail TlsError(message: "The other side's certificate key does not match the negotiated ECDHE-RSA cipher suite")
+    end
+
+    // 2. ServerKeyExchange (ECDHE named_curve parameters + signature)
+    const ske_message = try handshake_message(change buffer, received: change received, connection: connection, suite: suite, keys: change none, encrypted: false)
+    if ske_message[0] != 12
+        fail TlsError(message: "The other side did not send an ephemeral ECDHE ServerKeyExchange")
+    end
+    transcript.add_all(ske_message)
+    const ske_body = ske_message.slice(4, length: ske_message.length() - 4)
+    var ske_reader = Reader(data: ske_body.copy(), at: 0)
+    const curve_type = try ske_reader.number(1)
+    if curve_type != 3
+        fail TlsError(message: "The other side's ServerKeyExchange does not use a named curve")
+    end
+    const group = try ske_reader.number(2)
+    if group != x25519_group() and curve_of(group).is_empty()
+        fail TlsError(message: "The other side chose an ECDHE curve that was not offered")
+    end
+    const server_public = try ske_reader.vector(1)
+    const params_bytes = ske_body.slice(0, length: ske_reader.at)
+    const sig_scheme = try ske_reader.number(2)
+    const signature = try ske_reader.vector(2)
+    if not ske_reader.at_end()
+        fail TlsError(message: "The other side's ServerKeyExchange has trailing bytes")
+    end
+    var signed_data = client_random.copy()
+    signed_data.add_all(server_random)
+    signed_data.add_all(params_bytes)
+    if not proved_tls12(leaf.key, scheme: sig_scheme, content: signed_data, signature: signature)
+        fail TlsError(message: "The other side did not prove that it holds the key of its certificate")
+    end
+
+    // 3. ServerHelloDone
+    const done_message = try handshake_message(change buffer, received: change received, connection: connection, suite: suite, keys: change none, encrypted: false)
+    if done_message[0] == 13
+        fail TlsError(message: "The other side asks for a certificate of the client, which is not built")
+    end
+    if done_message[0] != 14 or done_message.length() != 4
+        fail TlsError(message: "The other side did not send ServerHelloDone")
+    end
+    transcript.add_all(done_message)
+    if not buffer.is_empty()
+        fail TlsError(message: "The other side sent unexpected handshake bytes after ServerHelloDone")
+    end
+
+    // 4. ClientKeyExchange + ECDHE pre-master secret
+    var client_public: Bytes = []
+    var pre_master: Bytes = []
+    if group == x25519_group()
+        const priv = random.secure_bytes(32)
+        client_public = curve25519.public_key(priv) else fail TlsError(message: error.message.copy())
+        pre_master = curve25519.x25519(priv, point: server_public) else fail TlsError(message: error.message.copy())
+    else
+        const curve = curve_of(group)
+        const priv = new_curve_private(curve)
+        client_public = ecdsa.public_of(curve, private: priv) else fail TlsError(message: error.message.copy())
+        pre_master = ecdsa.shared_secret(curve, private: priv, public: server_public) else fail TlsError(message: "The other side's share of {curve}: {error.message}")
+    end
+    var cke_body: Bytes = []
+    add_vector(change cke_body, size: 1, data: client_public)
+    var cke_message: Bytes = [16]
+    add_vector(change cke_message, size: 3, data: cke_body)
+    transcript.add_all(cke_message)
+
+    // 5. Extended Master Secret (RFC 7627) and AEAD key block
+    const session_hash = digest_of(suite, data: transcript)
+    const master_secret = tls12_prf(suite, secret: pre_master, label: "extended master secret", seed: session_hash, length: 48)
+    var key_seed = server_random.copy()
+    key_seed.add_all(client_random)
+    const klen = key_length(suite)
+    var ivlen = 4
+    if is_chacha_suite(suite)
+        ivlen = 12
+    end
+    const key_block = tls12_prf(suite, secret: master_secret, label: "key expansion", seed: key_seed, length: 2 * klen + 2 * ivlen)
+    var writing = Keys(key: key_block.slice(0, length: klen), iv: key_block.slice(2 * klen, length: ivlen), count: 0, secret: [])
+    var reading = Keys(key: key_block.slice(klen, length: klen), iv: key_block.slice(2 * klen + ivlen, length: ivlen), count: 0, secret: [])
+
+    // 6. Send ClientKeyExchange, ChangeCipherSpec, and encrypted Finished
+    const client_verify = tls12_prf(suite, secret: master_secret, label: "client finished", seed: session_hash, length: 12)
+    var client_finished: Bytes = [20]
+    add_vector(change client_finished, size: 3, data: client_verify)
+    var out = plain_record(22, data: cke_message)
+    out.add_all(plain_record(20, data: [1]))
+    out.add_all(try encrypted_record_tls12(suite, keys: change writing, kind: 22, data: client_finished))
+    transcript.add_all(client_finished)
+    connection.write(out) else fail TlsError(message: error.message.copy())
+
+    // 7. Receive server ChangeCipherSpec and encrypted Finished
+    try read_tls12_ccs(change received, connection: connection)
+    const server_finished = try handshake_message_tls12(change buffer, received: change received, connection: connection, suite: suite, keys: change reading)
+    const expected_verify = tls12_prf(suite, secret: master_secret, label: "server finished", seed: digest_of(suite, data: transcript), length: 12)
+    if server_finished[0] != 20 or server_finished.length() != 16 or not crypto.same(server_finished.slice(4, length: 12), b: expected_verify)
+        fail TlsError(message: "The other side's Finished does not match the handshake")
+    end
+    if not buffer.is_empty()
+        fail TlsError(message: "The other side sent more of the handshake after its Finished, in the same record")
+    end
+    return Session(suite: suite, group: group, sending: move writing, receiving: move reading, received: received.copy(), pending: [], ended: false, closed: false, is_server: false, tls12: true)
+end
+
 // The handshake of a client: everything up to the moment both sides have their keys for data.
 function handshake(connection: network.Connection, host: Text, roots: List<Bytes>, now: Integer) returns Session fails TlsError
     uses random
@@ -601,7 +980,7 @@ function handshake(connection: network.Connection, host: Text, roots: List<Bytes
     var buffer: Bytes = []
     var none = Keys(key: [], iv: [], count: 0, secret: [])
 
-    // ServerHello, or a HelloRetryRequest and then a ServerHello.
+    // ServerHello, or a HelloRetryRequest and then a ServerHello (TLS 1.3), or TLS 1.2 fallback.
     var retried_suite = 0
     var asked = 0
     var server_hello: Bytes = []
@@ -619,8 +998,68 @@ function handshake(connection: network.Connection, host: Text, roots: List<Bytes
         const echoed = try reader.vector(1)
         suite = try reader.number(2)
         const compression = try reader.number(1)
-        if legacy != 0x0303 or compression != 0 or (suite != 0x1301 and suite != 0x1302 and suite != 0x1303)
+        if legacy != 0x0303 or compression != 0 or (not is_tls13_suite(suite) and not is_tls12_suite(suite))
             fail TlsError(message: "The other side chose a cipher that was not offered")
+        end
+        if is_tls12_suite(suite)
+            if asked != 0
+                fail TlsError(message: "The other side downgraded to TLS 1.2 after a TLS 1.3 HelloRetryRequest")
+            end
+            if echoed.length() > 32
+                fail TlsError(message: "The other side's ServerHello has a session ID longer than 32 bytes")
+            end
+            if random_bytes == retry_random()
+                fail TlsError(message: "The other side sent a TLS 1.3 HelloRetryRequest with a TLS 1.2 cipher suite")
+            end
+            if has_downgrade_sentinel(random_bytes)
+                fail TlsError(message: "The other side supports TLS 1.3, so this TLS 1.2 handshake looks like a downgrade attack")
+            end
+            var has_ems = false
+            var has_reneg = false
+            if not reader.at_end()
+                var ext = Reader(data: try reader.vector(2), at: 0)
+                if not reader.at_end()
+                    fail TlsError(message: "The other side's ServerHello has more in it than a ServerHello holds")
+                end
+                var seen: List<Integer> = []
+                while not ext.at_end()
+                    const kind = try ext.number(2)
+                    var body = Reader(data: try ext.vector(2), at: 0)
+                    if seen.contains(kind)
+                        fail TlsError(message: "The other side's ServerHello has an extension twice")
+                    end
+                    seen.add(kind)
+                    if kind == 0
+                        // server_name: must be empty
+                    else if kind == 11
+                        const formats = try body.vector(1)
+                        if not formats.contains(0)
+                            fail TlsError(message: "The other side does not support uncompressed elliptic curve points")
+                        end
+                    else if kind == 23
+                        has_ems = true
+                    else if kind == 65281
+                        const reneg = try body.vector(1)
+                        if not reneg.is_empty()
+                            fail TlsError(message: "The other side sent non-empty renegotiation_info")
+                        end
+                        has_reneg = true
+                    else
+                        fail TlsError(message: "The other side's ServerHello has an extension that was not asked for ({kind})")
+                    end
+                    if not body.at_end()
+                        fail TlsError(message: "The other side's ServerHello has an extension that is longer than it should be")
+                    end
+                end
+            end
+            if not has_ems
+                fail TlsError(message: "The other side's TLS 1.2 ServerHello does not support Extended Master Secret (RFC 7627)")
+            end
+            if not has_reneg
+                fail TlsError(message: "The other side's TLS 1.2 ServerHello does not support secure renegotiation (RFC 5746)")
+            end
+            transcript.add_all(server_hello)
+            return try handshake_tls12(connection, host: host, roots: roots, now: now, suite: suite, client_random: client_random, server_random: random_bytes, initial_transcript: transcript, buffer: change buffer, received: change received)
         end
         if echoed != session
             fail TlsError(message: "The other side did not send back the session id it was sent")
@@ -664,24 +1103,40 @@ function handshake(connection: network.Connection, host: Text, roots: List<Bytes
             fail TlsError(message: "The other side does not speak TLS 1.3, which is the only version spoken here")
         end
         if not retry
-            if asked != 0 and (suite != retried_suite or group != asked)
+            if asked > 0 and (suite != retried_suite or group != asked)
+                fail TlsError(message: "The other side's ServerHello does not keep to its HelloRetryRequest")
+            end
+            if asked < 0 and suite != retried_suite
                 fail TlsError(message: "The other side's ServerHello does not keep to its HelloRetryRequest")
             end
             break
         end
-        // A HelloRetryRequest: the other side wants a share of `group`. One is allowed, and only for a
-        // group that was offered and had no share.
+        // A HelloRetryRequest: the other side wants a share of `group` and/or echoes a `cookie`.
         if asked != 0
             fail TlsError(message: "The other side asked twice for another key exchange")
         end
-        if curve_of(group).is_empty()
+        if not buffer.is_empty()
+            fail TlsError(message: "The other side sent more of the handshake after its HelloRetryRequest, in the same record")
+        end
+        if group == 0 and cookie.is_empty()
+            fail TlsError(message: "The other side sent a HelloRetryRequest that changed nothing")
+        end
+        if group != 0 and curve_of(group).is_empty()
             fail TlsError(message: "The other side asked for a key exchange that was not offered, or of which it was already sent a share")
         end
         retried_suite = suite
-        asked = group
+        if group != 0
+            asked = group
+        else
+            asked = -1  // cookie-only HelloRetryRequest: re-send the original shares with the cookie
+        end
         var restarted = message_hash(suite, first: transcript)
         restarted.add_all(server_hello)
-        hello = client_hello(host, random_bytes: client_random, session: session, asked: asked, cookie: cookie)
+        var resend_group = 0
+        if asked > 0
+            resend_group = asked
+        end
+        hello = client_hello(host, random_bytes: client_random, session: session, asked: resend_group, cookie: cookie)
         restarted.add_all(hello.message)
         transcript = move restarted
         var again = plain_record(20, data: [1])  // ChangeCipherSpec, for the boxes on the way
@@ -708,6 +1163,26 @@ function handshake(connection: network.Connection, host: Text, roots: List<Bytes
     if encrypted_extensions[0] != 8
         fail TlsError(message: "The other side did not send its EncryptedExtensions")
     end
+    var ee_reader = Reader(data: encrypted_extensions.slice(4, length: encrypted_extensions.length() - 4), at: 0)
+    var ee_exts = Reader(data: try ee_reader.vector(2), at: 0)
+    if not ee_reader.at_end()
+        fail TlsError(message: "The other side's EncryptedExtensions has trailing bytes")
+    end
+    var ee_seen: List<Integer> = []
+    while not ee_exts.at_end()
+        const ee_kind = try ee_exts.number(2)
+        const ee_body = try ee_exts.vector(2)
+        if ee_seen.contains(ee_kind)
+            fail TlsError(message: "The other side's EncryptedExtensions has a duplicate extension ({ee_kind})")
+        end
+        ee_seen.add(ee_kind)
+        if ee_kind != 0 and ee_kind != 10  // server_name (must be empty) or supported_groups
+            fail TlsError(message: "The other side's EncryptedExtensions has an extension that was not asked for ({ee_kind})")
+        end
+        if ee_kind == 0 and not ee_body.is_empty()
+            fail TlsError(message: "The other side's server_name extension is not empty")
+        end
+    end
     transcript.add_all(encrypted_extensions)
     var certificate_message = try handshake_message(change buffer, received: change received, connection: connection, suite: suite, keys: change reading, encrypted: true)
     if certificate_message[0] == 13
@@ -727,6 +1202,9 @@ function handshake(connection: network.Connection, host: Text, roots: List<Bytes
     while not list.at_end()
         chain.add(try list.vector(3))
         const entry_extensions = try list.vector(2)
+        if not entry_extensions.is_empty()
+            fail TlsError(message: "The other side's certificate entry has an unsolicited extension")
+        end
     end
     if chain.is_empty()
         fail TlsError(message: "The other side sent no certificate")
@@ -770,7 +1248,7 @@ function handshake(connection: network.Connection, host: Text, roots: List<Bytes
     end
     out.add_all(try encrypted_record(suite, keys: change writing, kind: 22, data: finished))
     connection.write(out) else fail TlsError(message: error.message.copy())
-    return Session(suite: suite, group: group, sending: keys_of(suite, secret: client_data), receiving: keys_of(suite, secret: server_data), received: move received, pending: [], ended: false, closed: false)
+    return Session(suite: suite, group: group, sending: keys_of(suite, secret: client_data), receiving: keys_of(suite, secret: server_data), received: move received, pending: [], ended: false, closed: false, is_server: false, tls12: false)
 end
 
 // The roots as certificates, those that cannot be read left out.
@@ -870,41 +1348,73 @@ function read_client_hello(message: Bytes) returns ClientHello fails TlsError
     end
     var reader = Reader(data: message.slice(4, length: message.length() - 4), at: 0)
     const legacy = try reader.number(2)
+    if legacy != 0x0303
+        fail TlsError(message: "The other side's ClientHello does not carry legacy version 0x0303")
+    end
     const random_bytes = try reader.bytes(32)
     const session = try reader.vector(1)
+    if session.length() > 32
+        fail TlsError(message: "The other side's ClientHello has a session ID longer than 32 bytes")
+    end
     var suite_reader = Reader(data: try reader.vector(2), at: 0)
     var suites: List<Integer> = []
     while not suite_reader.at_end()
         suites.add(try suite_reader.number(2))
     end
     const compression = try reader.vector(1)
+    if compression.length() != 1 or compression[0] != 0
+        fail TlsError(message: "The other side's ClientHello offers unsupported compression")
+    end
     var versions: List<Integer> = []
     var shares: Map<Integer, Bytes> = [:]
     var schemes: List<Integer> = []
     var supported: List<Integer> = []
     if not reader.at_end()
         var ext = Reader(data: try reader.vector(2), at: 0)
+        if not reader.at_end()
+            fail TlsError(message: "The other side's ClientHello has trailing bytes")
+        end
+        var seen_ext: List<Integer> = []
         while not ext.at_end()
             const kind = try ext.number(2)
+            if seen_ext.contains(kind)
+                fail TlsError(message: "The other side's ClientHello has a duplicate extension ({kind})")
+            end
+            seen_ext.add(kind)
             var body = Reader(data: try ext.vector(2), at: 0)
             if kind == 43
                 var list = Reader(data: try body.vector(1), at: 0)
+                if not body.at_end()
+                    fail TlsError(message: "The other side's ClientHello has trailing bytes in supported_versions")
+                end
                 while not list.at_end()
                     versions.add(try list.number(2))
                 end
             else if kind == 51
                 var list = Reader(data: try body.vector(2), at: 0)
+                if not body.at_end()
+                    fail TlsError(message: "The other side's ClientHello has trailing bytes in key_share")
+                end
                 while not list.at_end()
                     const group = try list.number(2)
+                    if shares.has(group)
+                        fail TlsError(message: "The other side's ClientHello has duplicate key_share entries")
+                    end
                     shares.set(group, value: try list.vector(2))
                 end
             else if kind == 13
                 var list = Reader(data: try body.vector(2), at: 0)
+                if not body.at_end()
+                    fail TlsError(message: "The other side's ClientHello has trailing bytes in signature_algorithms")
+                end
                 while not list.at_end()
                     schemes.add(try list.number(2))
                 end
             else if kind == 10
                 var list = Reader(data: try body.vector(2), at: 0)
+                if not body.at_end()
+                    fail TlsError(message: "The other side's ClientHello has trailing bytes in supported_groups")
+                end
                 while not list.at_end()
                     supported.add(try list.number(2))
                 end
@@ -921,6 +1431,9 @@ function server_handshake(connection: network.Connection, identity: Identity) re
     var buffer: Bytes = []
     var none = Keys(key: [], iv: [], count: 0, secret: [])
     const first = try handshake_message(change buffer, received: change received, connection: connection, suite: 0x1301, keys: change none, encrypted: false)
+    if not buffer.is_empty()
+        fail TlsError(message: "The other side sent more of the handshake after its ClientHello, in the same record")
+    end
     const hello = try read_client_hello(first)
     var transcript = first.copy()
     if not hello.versions.contains(0x0304)
@@ -1103,7 +1616,7 @@ function server_handshake(connection: network.Connection, identity: Identity) re
     if not buffer.is_empty()
         fail TlsError(message: "The other side sent more of the handshake after its Finished, in the same record")
     end
-    return Session(suite: suite, group: group, sending: keys_of(suite, secret: server_data), receiving: keys_of(suite, secret: client_data), received: move received, pending: [], ended: false, closed: false)
+    return Session(suite: suite, group: group, sending: keys_of(suite, secret: server_data), receiving: keys_of(suite, secret: client_data), received: move received, pending: [], ended: false, closed: false, is_server: true, tls12: false)
 end
 
 // ----- what a program calls -----
@@ -1240,7 +1753,11 @@ public function write(change self: Session, data: Bytes, over: network.Connectio
         if size > 16384
             size = 16384
         end
-        out.add_all(try encrypted_record(self.suite, keys: change self.sending, kind: 23, data: data.slice(sent, length: size)))
+        if self.tls12
+            out.add_all(try encrypted_record_tls12(self.suite, keys: change self.sending, kind: 23, data: data.slice(sent, length: size)))
+        else
+            out.add_all(try encrypted_record(self.suite, keys: change self.sending, kind: 23, data: data.slice(sent, length: size)))
+        end
         sent = sent + size
         if out.length() > 65536 or sent == data.length()
             over.write(out) else fail TlsError(message: error.message.copy())
@@ -1256,6 +1773,7 @@ public function read(change self: Session, over: network.Connection) returns Byt
     if self.closed
         fail TlsError(message: "This secure connection is closed")
     end
+    var non_data_records = 0
     while true
         if self.ended
             return nothing
@@ -1263,11 +1781,21 @@ public function read(change self: Session, over: network.Connection) returns Byt
         // The keys are a secret, so there is one of them: they are lent as they are, not copied and put back.
         // A record that fails leaves them moved on, and nothing more can be read after a failure anyway.
         var buffer = self.received.copy()
-        const got = next_record(change buffer, connection: over, suite: self.suite, keys: change self.receiving, encrypted: true, greeting: false) else
-            if error.message == "The connection was closed in the middle of a record" and buffer.is_empty()
-                fail TlsError(message: "The connection was closed before the other side said that it was done, so something may be missing")
+        var got = Record(kind: 0, data: [])
+        if self.tls12
+            got = next_record_tls12(change buffer, connection: over, suite: self.suite, keys: change self.receiving) else
+                if error.message == "The connection was closed in the middle of a record" and buffer.is_empty()
+                    fail TlsError(message: "The connection was closed before the other side said that it was done, so something may be missing")
+                end
+                fail error
             end
-            fail error
+        else
+            got = next_record(change buffer, connection: over, suite: self.suite, keys: change self.receiving, encrypted: true, greeting: false) else
+                if error.message == "The connection was closed in the middle of a record" and buffer.is_empty()
+                    fail TlsError(message: "The connection was closed before the other side said that it was done, so something may be missing")
+                end
+                fail error
+            end
         end
         self.received = move buffer
         if got.kind == 23
@@ -1276,6 +1804,10 @@ public function read(change self: Session, over: network.Connection) returns Byt
             end
             if not got.data.is_empty()
                 return got.data
+            end
+            non_data_records = non_data_records + 1
+            if non_data_records > 32
+                fail TlsError(message: "The other side sent too many empty or control records without application data")
             end
         else if got.kind == 21
             if got.data.length() == 2 and got.data[1] == 0
@@ -1286,8 +1818,15 @@ public function read(change self: Session, over: network.Connection) returns Byt
                 fail TlsError(message: "The other side ended the connection")
             end
         else if got.kind == 22
+            if self.tls12
+                fail TlsError(message: "The other side sent a handshake message after the TLS 1.2 handshake: renegotiation is not allowed")
+            end
             if got.data.is_empty()
                 fail TlsError(message: "The other side sent a record of the handshake with nothing in it")
+            end
+            non_data_records = non_data_records + 1
+            if non_data_records > 32
+                fail TlsError(message: "The other side sent too many post-handshake messages without application data")
             end
             self.pending.add_all(got.data)
             // A ticket or a KeyUpdate is small. What claims to be longer than a handshake message may
@@ -1324,7 +1863,11 @@ function after_handshake(change self: Session, over: network.Connection) fails T
                 const mine = expand_label(self.suite, secret: self.sending.secret, label: "traffic upd", context: [], length: hash_length(self.suite))
                 self.sending = keys_of(self.suite, secret: mine)
             end
-        else if message[0] != 4  // anything but a NewSessionTicket
+        else if message[0] == 4  // NewSessionTicket: server -> client only (RFC 8446 §4.6.1)
+            if self.is_server
+                fail TlsError(message: "A TLS client may not send NewSessionTicket")
+            end
+        else
             fail TlsError(message: "The other side sent a handshake message that has no place after the handshake")
         end
     end
@@ -1338,13 +1881,29 @@ public function agreed(self: Session) returns Agreed
     else if not curve_of(self.group).is_empty()
         exchange = curve_of(self.group)
     end
+    var version = "TLSv1.3"
+    if self.tls12
+        version = "TLSv1.2"
+    end
     var cipher = "TLS_AES_128_GCM_SHA256"
     if self.suite == 0x1302
         cipher = "TLS_AES_256_GCM_SHA384"
     else if self.suite == 0x1303
         cipher = "TLS_CHACHA20_POLY1305_SHA256"
+    else if self.suite == 0xCCA9
+        cipher = "TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256"
+    else if self.suite == 0xCCA8
+        cipher = "TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256"
+    else if self.suite == 0xC02C
+        cipher = "TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384"
+    else if self.suite == 0xC030
+        cipher = "TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"
+    else if self.suite == 0xC02B
+        cipher = "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"
+    else if self.suite == 0xC02F
+        cipher = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
     end
-    return Agreed(version: "TLSv1.3", key_exchange: move exchange, cipher: move cipher)
+    return Agreed(version: move version, key_exchange: move exchange, cipher: move cipher)
 end
 
 // Tells the other side that this side is done. The connection itself is closed when its owner goes
@@ -1354,6 +1913,11 @@ public function close(change self: Session, over: network.Connection)
         return
     end
     self.closed = true
+    if self.tls12
+        const alert = encrypted_record_tls12(self.suite, keys: change self.sending, kind: 21, data: [1, 0]) else return
+        over.write(alert) else return
+        return
+    end
     const alert = encrypted_record(self.suite, keys: change self.sending, kind: 21, data: [1, 0]) else return
     over.write(alert) else return  // it may be gone already, which is fine
 end

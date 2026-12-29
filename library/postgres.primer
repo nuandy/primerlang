@@ -83,7 +83,7 @@ end
 
 function empty_tls_session() returns tls.Session
     const no_keys = tls.Keys(key: [], iv: [], count: 0, secret: [])
-    return tls.Session(suite: 0, group: 0, sending: move no_keys, receiving: tls.Keys(key: [], iv: [], count: 0, secret: []), received: [], pending: [], ended: true, closed: true)
+    return tls.Session(suite: 0, group: 0, sending: move no_keys, receiving: tls.Keys(key: [], iv: [], count: 0, secret: []), received: [], pending: [], ended: true, closed: true, is_server: false, tls12: false)
 end
 
 // ----- URL parsing & parameter helpers -----
@@ -114,11 +114,18 @@ public function parse_url(address: Text) returns Config fails PgError
         rest = rest.slice(0, length: qpos)
     end
 
+    var authority = rest.copy()
+    var db_path = ""
+    if const slash = rest.index_of("/")
+        authority = rest.slice(0, length: slash)
+        db_path = rest.slice(slash + 1, length: rest.length() - slash - 1)
+    end
+
     var auth_part = ""
-    var host_and_path = rest.copy()
-    if const at_pos = rest.last_index_of("@")
-        auth_part = rest.slice(0, length: at_pos)
-        host_and_path = rest.slice(at_pos + 1, length: rest.length() - at_pos - 1)
+    var host_port = authority.copy()
+    if const at_pos = authority.last_index_of("@")
+        auth_part = authority.slice(0, length: at_pos)
+        host_port = authority.slice(at_pos + 1, length: authority.length() - at_pos - 1)
     end
 
     var user = "postgres"
@@ -134,14 +141,9 @@ public function parse_url(address: Text) returns Config fails PgError
         end
     end
 
-    var host_port = host_and_path.copy()
     var database = user.copy()
-    if const slash = host_and_path.index_of("/")
-        host_port = host_and_path.slice(0, length: slash)
-        const raw_db = host_and_path.slice(slash + 1, length: host_and_path.length() - slash - 1)
-        if not raw_db.is_empty()
-            database = url.decode(raw_db) else raw_db.copy()
-        end
+    if not db_path.is_empty()
+        database = url.decode(db_path) else db_path.copy()
     end
 
     var host = "127.0.0.1"
@@ -1305,7 +1307,9 @@ function drain_results(change session: Session, connection: network.Connection) 
         else if frame.tag == 71  // 'G' CopyInResponse: the server waits for rows, which are not sent
             var refusal: Bytes = []
             put_cstring(change refusal, text: "COPY FROM STDIN is not supported by primer.postgres")
-            try transport_write(change session, connection: connection, data: frame_message(102, body: refusal))  // 'f' CopyFail
+            var abort_wire = frame_message(102, body: refusal)  // 'f' CopyFail
+            abort_wire.add_all(frame_message(83, body: []))     // 'S' Sync: recover Extended Query Protocol
+            try transport_write(change session, connection: connection, data: abort_wire)
         else if frame.tag == 72  // 'H' CopyOutResponse: its rows ('d') and its end ('c') are read and dropped
             copied_out = true
         else if frame.tag == 87  // 'W' CopyBothResponse: replication, which this client does not speak

@@ -85,7 +85,7 @@ public function unpack(data: Bytes, limit: Integer) returns Bytes fails GzipErro
         position = try skip_header(data, from: position)
         var reader = Reader(position: position, bits: 0, count: 0)
         const before = out.length()
-        try inflate(data, reader: change reader, out: change out, limit: limit)
+        try inflate(data, reader: change reader, out: change out, start: before, limit: limit)
         position = reader.position
         if position + 8 > data.length()
             fail GzipError(message: "The packed bytes end before their sum does")
@@ -255,7 +255,7 @@ end
 
 // The bytes of one block: each symbol is a byte, the end of the block, or "the same as so many bytes,
 // so far back".
-function block(change reader: Reader, data: Bytes, literals: Codes, distances: Codes, change out: Bytes, limit: Integer) fails GzipError
+function block(change reader: Reader, data: Bytes, literals: Codes, distances: Codes, change out: Bytes, start: Integer, limit: Integer) fails GzipError
     const lengths = length_base()
     const more_length = length_extra()
     const far = distance_base()
@@ -279,7 +279,7 @@ function block(change reader: Reader, data: Bytes, literals: Codes, distances: C
                 fail GzipError(message: "The packed bytes hold a distance that cannot be")
             end
             const back = far[which] + (try take(change reader, data: data, count: more_far[which]))
-            if back > out.length()
+            if back > out.length() - start
                 fail GzipError(message: "The packed bytes point back to before their beginning")
             else if out.length() + length > limit
                 fail GzipError(message: "The packed bytes unpack to more than {limit} bytes, which is the most that is taken")
@@ -292,7 +292,7 @@ function block(change reader: Reader, data: Bytes, literals: Codes, distances: C
 end
 
 // A block that brings its own codes: first the codes in which their lengths are written.
-function own_codes(change reader: Reader, data: Bytes, change out: Bytes, limit: Integer) fails GzipError
+function own_codes(change reader: Reader, data: Bytes, change out: Bytes, start: Integer, limit: Integer) fails GzipError
     const literal_count = (try take(change reader, data: data, count: 5)) + 257
     const distance_count = (try take(change reader, data: data, count: 5)) + 1
     const first_count = (try take(change reader, data: data, count: 4)) + 4
@@ -348,12 +348,12 @@ function own_codes(change reader: Reader, data: Bytes, change out: Bytes, limit:
     else if distance_spare < 0 or (distance_spare > 0 and distance_count != distances.counts[0] + distances.counts[1])
         fail GzipError(message: "The packed bytes hold lengths that cannot be a set of codes")
     end
-    try block(change reader, data: data, literals: literals, distances: distances, out: change out, limit: limit)
+    try block(change reader, data: data, literals: literals, distances: distances, out: change out, start: start, limit: limit)
 end
 
 // Unpacks DEFLATE: blocks, up to the one that says it is the last. The reader is left after it, at the
 // beginning of a byte.
-function inflate(data: Bytes, change reader: Reader, change out: Bytes, limit: Integer) fails GzipError
+function inflate(data: Bytes, change reader: Reader, change out: Bytes, start: Integer, limit: Integer) fails GzipError
     var last = false
     while not last
         last = (try take(change reader, data: data, count: 1)) == 1
@@ -380,9 +380,9 @@ function inflate(data: Bytes, change reader: Reader, change out: Bytes, limit: I
             for one in range(0, to: 29)
                 far.add(5)
             end
-            try block(change reader, data: data, literals: codes_of(fixed_lengths()), distances: codes_of(far), out: change out, limit: limit)
+            try block(change reader, data: data, literals: codes_of(fixed_lengths()), distances: codes_of(far), out: change out, start: start, limit: limit)
         else if kind == 2
-            try own_codes(change reader, data: data, out: change out, limit: limit)
+            try own_codes(change reader, data: data, out: change out, start: start, limit: limit)
         else
             fail GzipError(message: "The packed bytes hold a block of a kind that is not known")
         end

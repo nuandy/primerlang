@@ -398,6 +398,9 @@ function read_property(change reader: Reader, negated: Boolean) returns List<Int
     else
         fail problem(begins, what: "unknown character property `{name}`: use L, Lu, Ll, N, Z, W, or ASCII")
     end
+    if reader.any_case
+        ranges = both_cases(ranges, unicode: reader.unicode)
+    end
     const clean = tidy(ranges)
     if negated
         return all_but(clean)
@@ -619,6 +622,7 @@ end
 function read_choice(change reader: Reader, depth: Integer) returns List<Step> fails PatternError
     var options: List<List<Step>> = []
     var run: List<Step> = []
+    var total_steps = 0
     var open = true
     while open
         const character = here(reader)
@@ -626,12 +630,16 @@ function read_choice(change reader: Reader, depth: Integer) returns List<Step> f
             open = false
         else if character == "|"
             reader.position = reader.position + 1
+            total_steps = total_steps + run.length() + 2
+            if total_steps > largest()
+                fail problem(reader.position - 1, what: "the pattern is too large: it comes to more than {largest()} steps")
+            end
             options.add(move run)
             run = []
         else
             const begins = reader.position
             const piece = try read_repeated(change reader, depth: depth)
-            if run.length() + piece.length() > largest()
+            if total_steps + run.length() + piece.length() > largest()
                 fail problem(begins, what: "the pattern is too large: it comes to more than {largest()} steps")
             end
             add_steps(change run, more: piece)

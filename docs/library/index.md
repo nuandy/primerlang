@@ -29,7 +29,7 @@
 - [`store`](store.md): A store of keys and values that is kept in one file, and survives a crash.
 - [`tar`](tar.md): tar: many files and folders as one run of bytes, the format of `.tar` files.
 - [`time`](time.md): Dates and times of day: a moment as a calendar and a clock show it, and as text.
-- [`tls`](tls.md): TLS 1.3 (RFC 8446) on top of `primer.network`: a connection that nobody between the two sides can read
+- [`tls`](tls.md): TLS 1.3 (RFC 8446), with a strict modern TLS 1.2 (RFC 5246) client fallback, on top of `primer.network`:
 - [`toml`](toml.md): TOML 1.0 configuration parser and writer.
 - [`undercoat`](undercoat.md): Undercoat: tensors, gradients, and neural networks that learn.
 - [`undercoat_gpu`](undercoat_gpu.md): Networks of `primer.undercoat` on the GPU of a Mac, its tensor cores included, and their answers from its
