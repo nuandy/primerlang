@@ -15,7 +15,7 @@
 - [`io`](io.md): Streaming I/O: Reader and Writer interfaces, in-memory streams, buffered line reading and writing,
 - [`json`](json.md): JSON: reading it into a value that can be taken apart, and writing such a value as text.
 - [`math`](math.md): Constants, and functions of two numbers. What is done to one number is that number's own function:
-- [`mldsa`](mldsa.md): ML-DSA-65 (FIPS 204): digital signatures that a quantum computer is not known to break. Packages on a
+- [`mldsa`](mldsa.md): ML-DSA-65 and ML-DSA-87 (FIPS 204): digital signatures that a quantum computer is not known to break.
 - [`mlkem`](mlkem.md): ML-KEM-768 and ML-KEM-1024 (FIPS 203): key exchange that a quantum computer is not known to break.
 - [`modular`](modular.md): Arithmetic with large whole numbers modulo an odd number: what checking RSA and ECDSA signatures needs.
 - [`options`](options.md): The options a program is started with: `--verbose`, `-o out.txt`, and the arguments after them.
