@@ -27,6 +27,9 @@ who it is with a certificate that this machine trusts, or that the caller gives,
 When the other side wants a key exchange of which it was sent no share (P-256 or P-384, say), it asks
 for one with a HelloRetryRequest, and the handshake starts again with it. Either side does this.
 
+A server that asks for a certificate of the client is answered with none, in both versions, and goes on
+if it only asked.
+
 Not built: resuming a session, early data, renegotiation, and certificates of the client.
 
 Its functions use `clock`, `network`, `random`.
