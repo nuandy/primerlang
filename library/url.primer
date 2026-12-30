@@ -212,6 +212,9 @@ end
 
 // Reads what stands between `//` and the path: `ada@example.com:8443`.
 function read_authority(change address: Url, written: Text, whole: Text) fails UrlError
+    if written.contains("\\")
+        fail UrlError(message: "Cannot use {whole}: an authority cannot contain `\\`")
+    end
     var rest = written.copy()
     if const at = last_index(rest, mark: "@")
         address.user = rest.slice(0, length: at)
@@ -220,11 +223,17 @@ function read_authority(change address: Url, written: Text, whole: Text) fails U
     var port_text = ""
     if rest.starts_with("[")  // an IPv6 address, which has colons of its own: [::1]:8080
         const close = rest.index_of("]") else fail UrlError(message: "Cannot use {whole}: the [ has no ] after it")
-        address.host = rest.slice(1, length: close - 1).to_lower()
+        const literal = rest.slice(1, length: close - 1).to_lower()
+        if not is_ipv6_literal(literal)
+            fail UrlError(message: "Cannot use {whole}: [{literal}] is not an IPv6 address")
+        end
+        address.host = move literal
         port_text = rest.slice(close + 1, length: rest.length() - close - 1)
         if not port_text.is_empty() and not port_text.starts_with(":")
             fail UrlError(message: "Cannot use {whole}: only a port can follow the ]")
         end
+    else if rest.contains("[") or rest.contains("]")
+        fail UrlError(message: "Cannot use {whole}: unexpected bracket in host")
     else if const colon = rest.index_of(":")
         address.host = rest.slice(0, length: colon).to_lower()
         port_text = rest.slice(colon, length: rest.length() - colon)
@@ -242,6 +251,42 @@ function read_authority(change address: Url, written: Text, whole: Text) fails U
         end
         address.port = port
     end
+end
+
+// True if `host` is a syntactically valid IPv6 address literal (without brackets).
+function is_ipv6_literal(host: Text) returns Boolean
+    if not host.contains(":")
+        return false
+    end
+    var halves = [host.copy()]
+    if host.contains("::")
+        const at = host.index_of("::") else return false
+        halves = [host.slice(0, length: at), host.slice(at + 2, length: host.length() - at - 2)]
+        if halves[1].contains("::")
+            return false
+        end
+    end
+    var count = 0
+    for half in halves
+        if half.is_empty()
+            continue
+        end
+        for group in half.split(":")
+            if group.is_empty() or group.length() > 4
+                return false
+            end
+            for byte in group.to_bytes()
+                if hex_value(byte.to_integer()) < 0
+                    return false
+                end
+            end
+            count = count + 1
+        end
+    end
+    if halves.length() == 2
+        return count <= 7
+    end
+    return count == 8
 end
 
 // The place of the last `mark` in the text, if it is there.
@@ -439,8 +484,16 @@ public function to_path(address: Text) returns Text fails UrlError
         fail UrlError(message: "{address} is not the address of a file: it does not begin with file:")
     else if not read.host.is_empty() and read.host != "localhost"
         fail UrlError(message: "{address} is a file on another machine, {read.host}, and has no path here.")
+    else if not read.path.starts_with("/")
+        fail UrlError(message: "{address} does not name an absolute file path.")
     end
-    return try decode(read.path)
+    const decoded_path = try decode(read.path)
+    for byte in decoded_path.to_bytes()
+        if byte == 0
+            fail UrlError(message: "{address} contains a zero byte.")
+        end
+    end
+    return decoded_path
 end
 
 // ----- the query -----

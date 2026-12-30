@@ -2349,7 +2349,7 @@ function trace_start()
         const where = path_bytes(recording)
         var descriptor = -22
         if where >= 0
-            descriptor = open_at(where, flags: 16777216 + 512 + 8 + 1, mode: 384)  // closed on exec, made, added to, write only; 0600
+            descriptor = open_at(where, flags: 16777216 + 512 + 256 + 8 + 1, mode: 384)  // closed on exec, made, not a link, added to, write only; 0600
         end
         if descriptor < 0
             write_text(2, text: "Cannot write {recording}: {system_text(0 - descriptor)}.\n")
@@ -3663,12 +3663,13 @@ end
 public function files_is_link(path: Text, scope: Text) returns Boolean
     uses hardware
     checkpoint()  // where a task may be stopped
-    const place = place_of(path, action: "read", scope: scope) else
+    const place = place_of_link(path, action: "read", scope: scope) else
         return false
     end
-    finished(place)
     const stat = own_scratch()
-    if memory.system_call(470, first: -2, second: path_bytes(path), third: stat, fourth: 32, fifth: 0, sixth: 0) != 0
+    const ok = memory.system_call(470, first: place.folder, second: path_bytes(place.name), third: stat, fourth: 32, fifth: 0, sixth: 0) == 0
+    finished(place)
+    if not ok
         return false
     end
     return stat_mode(stat).bit_and(61440) == 40960
@@ -3699,7 +3700,7 @@ end
 // unlinkat: a file (`flags` 0), or a folder with nothing in it (AT_REMOVEDIR).
 function unlink(path: Text, flags: Integer, scope: Text) fails FileError
     uses hardware
-    const place = try place_of(path, action: "remove", scope: scope)
+    const place = try place_of_link(path, action: "remove", scope: scope)
     const answer = call(472, first: place.folder, second: path_bytes(place.name), third: flags)
     var code = 0 - answer
     if code == 1 and flags == 0  // a folder is not removed as a file: EISDIR, as Linux says it
@@ -3755,7 +3756,7 @@ public function files_rename(path: Text, to: Text, scope: Text, line: Integer) f
     uses hardware
     atomic_refuse(line, what: "`files.rename`")
     checkpoint()  // where a task may be stopped
-    const from = try place_of(path, action: "rename", scope: scope)
+    const from = try place_of_link(path, action: "rename", scope: scope)
     const into = place_of(to, action: "write", scope: scope) else
         finished(from)
         fail FileError(message: error.message)
@@ -4014,6 +4015,9 @@ end
 public function process_run_in(program: Text, arguments: List<Text>, folder: Text, environment: Map<Text, Text>, scope: Text, variables: Text, module_name: Text, line: Integer) returns ProcessResult fails ProcessError
     uses hardware
     atomic_refuse(line, what: "`process.run_in`")
+    if kernel.trace_mode() == 2
+        fail ProcessError(message: "Cannot run {program} during replay: `process.run_in` is not recorded")
+    end
     return try run_program_in(program, arguments: arguments, input: 0, folder: folder, extra_env: environment, scope: scope, variables: variables)
 end
 
@@ -4022,6 +4026,9 @@ public function process_start(program: Text, arguments: List<Text>, scope: Text,
     uses hardware
     atomic_refuse(line, what: "`process.start`")
     checkpoint()
+    if kernel.trace_mode() == 2
+        fail ProcessError(message: "Cannot start {program} during replay: `process.start` is not recorded")
+    end
     if not scope.is_empty() and not scope_entries(scope).contains(program)
         fail ProcessError(message: "Cannot start {program}{outside(scope, function_name: "")}")
     end
@@ -4520,11 +4527,15 @@ function program_start_in(program: Text, arguments: List<Text>, input: Integer, 
             fail ProcessError(message: "Cannot run {program}: an argument has a zero byte in it")
         end
     end
+    const scoped_process = not scope.is_empty() or not carried("process").is_empty()
     var folder_ptr = 0
     if not folder.is_empty()
         folder_ptr = path_bytes(folder)
         if folder_ptr < 0
             fail ProcessError(message: "Cannot run {program}: folder path has a zero byte in it")
+        end
+        if not carried("files").is_empty()
+            const folder_ok = checked(folder, action: "run in", scope: "") else fail ProcessError(message: error.message.copy())
         end
     end
     var extra_pairs: List<Text> = []
@@ -4535,21 +4546,28 @@ function program_start_in(program: Text, arguments: List<Text>, input: Integer, 
         if path_bytes(v) < 0
             fail ProcessError(message: "Cannot run {program}: an environment variable value has a zero byte in it")
         end
+        if scoped_process and ["PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "DYLD_FRAMEWORK_PATH", "IFS", "BASH_ENV", "ENV"].contains(k)
+            fail ProcessError(message: "Cannot run {program}: cannot override `{k}` under a `process running` scope")
+        end
         extra_pairs.add("{k}={v}")
     end
     var path = program.copy()
     if not program.contains("/")
         var found_path: Text? = nothing
-        if const custom_path = extra_env.get("PATH")
-            for dir in custom_path.split(":")
-                var candidate = program.copy()
-                if not dir.is_empty()
-                    candidate = "{dir}/{program}"
+        if not scoped_process
+            if const custom_path = extra_env.get("PATH")
+                for dir in custom_path.split(":")
+                    var candidate = program.copy()
+                    if not dir.is_empty()
+                        candidate = "{dir}/{program}"
+                    end
+                    if call(466, first: -2, second: path_bytes(candidate), third: 1) == 0
+                        found_path = move candidate
+                        break
+                    end
                 end
-                if call(466, first: -2, second: path_bytes(candidate), third: 1) == 0
-                    found_path = move candidate
-                    break
-                end
+            else
+                found_path = in_path(program)
             end
         else
             found_path = in_path(program)
@@ -4617,6 +4635,22 @@ function program_start_in(program: Text, arguments: List<Text>, input: Integer, 
             problem = 0 - made_output
         else if made_report < 0
             problem = 0 - made_report
+        end
+        if errors >= 0
+            const c1 = close(errors)
+        end
+        if reading >= 0
+            const c2 = close(reading)
+        end
+        if made_output >= 0
+            const op = memory.read_integer(memory.as_address(ends), at: 0)
+            const c3 = close(op.bit_and(4294967295))
+            const c4 = close(op.shifted_right(32))
+        end
+        if made_report >= 0
+            const rp = memory.read_integer(memory.as_address(ends), at: 8)
+            const c5 = close(rp.bit_and(4294967295))
+            const c6 = close(rp.shifted_right(32))
         end
         free(words)
         if chosen
@@ -5637,7 +5671,18 @@ public function files_set_permissions(path: Text, to: Text, scope: Text, line: I
         finished(place)
         stopped(line, message: "files.set_permissions needs `to` (\"{to}\") to be three or four digits from 0 to 7, as in \"755\".")
     end
-    const answer = memory.system_call(467, first: place.folder, second: path_bytes(place.name), third: mode, fourth: 0, fifth: 0, sixth: 0)  // fchmodat
+    var answer = 0
+    if place.guarded
+        const descriptor = open_in(place, flags: 16777216, mode: 0)
+        if descriptor < 0
+            answer = descriptor
+        else
+            answer = call(124, first: descriptor, second: mode, third: 0)  // fchmod
+            const closed = close(descriptor)
+        end
+    else
+        answer = memory.system_call(467, first: place.folder, second: path_bytes(place.name), third: mode, fourth: 0, fifth: 0, sixth: 0)  // fchmodat
+    end
     finished(place)
     if answer < 0
         fail file_error("change the permissions of", path: path, code: 0 - answer)
@@ -7190,6 +7235,9 @@ function dns_question(name: Text, kind: Integer, id: Integer) returns Bytes
             continue
         end
         const bytes = label.to_bytes()
+        if bytes.length() > 63
+            return "".to_bytes()
+        end
         made.add(bytes.length().to_byte() else 63)
         made.add_all(bytes)
     end
@@ -7273,6 +7321,10 @@ function asked_of_servers(name: Text, change why: Text) returns List<Bytes>
                 const got_random = fill_random(drawn, count: 2)
                 const id = memory.read_integer(memory.as_address(drawn), at: 0).bit_and(65535)
                 const question = dns_question(name, kind: kind, id: id)
+                if question.is_empty()
+                    why = "a label of the host name is longer than 63 bytes"
+                    return found
+                end
                 const socket = socket_new(2, kind: 2)  // IPv4, UDP
                 if socket < 0
                     continue
@@ -7650,6 +7702,9 @@ public function network_bind_udp(host: Text, port: Integer, scope: Text, module_
     uses hardware
     atomic_refuse(line, what: "`network.bind_udp`")
     checkpoint()
+    if kernel.trace_mode() == 2
+        fail NetError(message: "Cannot bind UDP socket on {host} during replay: `network.bind_udp` is not recorded")
+    end
     const refused = host_refused(host, scope: scope)
     if not refused.is_empty()
         fail NetError(message: "Cannot bind UDP socket on {host}{refused}")
@@ -7699,13 +7754,20 @@ public function network_bind_udp(host: Text, port: Integer, scope: Text, module_
 end
 
 // Sends one UDP datagram to `host`:`port`.
-public function udp_send_to(udp: Integer, data: Bytes, host: Text, port: Integer, module_name: Text, line: Integer) fails NetError
+public function udp_send_to(udp: Integer, data: Bytes, host: Text, port: Integer, scope: Text, module_name: Text, line: Integer) fails NetError
     uses hardware
     atomic_refuse(line, what: "`send_to`")
     checkpoint()
+    if kernel.trace_mode() == 2
+        fail NetError(message: "Cannot send a UDP datagram to {host} during replay: `send_to` is not recorded")
+    end
     const socket = socket_of(udp)
     if socket < 0
         fail NetError(message: "Cannot send a UDP datagram: the socket is closed.")
+    end
+    const refused = host_refused(host, scope: scope)
+    if not refused.is_empty()
+        fail NetError(message: "Cannot send a UDP datagram to {host}{refused}")
     end
     const problem = host_problem(host, port: port, lowest: 1)
     if not problem.is_empty()
@@ -7722,6 +7784,11 @@ public function udp_send_to(udp: Integer, data: Bytes, host: Text, port: Integer
             picked = address.copy()
             break
         end
+    end
+    var of_function = ""
+    const keeps = address_refused(picked, scope: scope, function_name: change of_function)
+    if not keeps.is_empty()
+        fail NetError(message: "Cannot send a UDP datagram to {host}: it resolves to {address_text(picked)}, which is not a public address{outside(keeps, function_name: of_function)}")
     end
     const at = socket_address(picked, port: port)
     while true
@@ -7741,6 +7808,9 @@ public function udp_receive_from(udp: Integer, limit: Integer, module_name: Text
     uses hardware
     atomic_refuse(line, what: "`receive_from`")
     checkpoint()
+    if kernel.trace_mode() == 2
+        fail NetError(message: "Cannot receive a UDP datagram during replay: `receive_from` is not recorded")
+    end
     const socket = socket_of(udp)
     if socket < 0
         fail NetError(message: "Cannot receive a UDP datagram: the socket is closed.")
@@ -8045,6 +8115,11 @@ end
 
 function worked(path: Text) returns Worked
     uses hardware
+    return worked_with(path, follow_last: true)
+end
+
+function worked_with(path: Text, follow_last: Boolean) returns Worked
+    uses hardware
     var real = ""
     if not path.starts_with("/")
         const room = allocate(4096)
@@ -8087,7 +8162,7 @@ function worked(path: Text) returns Worked
             missing = true
             continue
         end
-        if stat_mode(stat).bit_and(61440) != 40960
+        if (not follow_last and at == parts.length()) or stat_mode(stat).bit_and(61440) != 40960
             continue
         end
         links = links + 1
@@ -8159,6 +8234,11 @@ end
 // worked out (`guarded`) when a scope holds for the call; or the path as it is (not `guarded`).
 function checked(path: Text, action: Text, scope: Text) returns Worked fails FileError
     uses hardware
+    return try checked_with(path, action: action, scope: scope, follow_last: true)
+end
+
+function checked_with(path: Text, action: Text, scope: Text, follow_last: Boolean) returns Worked fails FileError
+    uses hardware
     if path_bytes(path) < 0
         fail zero_byte_error(action, path: path)
     end
@@ -8166,7 +8246,7 @@ function checked(path: Text, action: Text, scope: Text) returns Worked fails Fil
     if scope.is_empty() and others.is_empty()
         return Worked(real: path.copy(), known: true, broken: false, guarded: false)
     end
-    const found = worked(path)
+    const found = worked_with(path, follow_last: follow_last)
     if found.known and temporary_inside(found.real)
         return found
     end
@@ -8194,6 +8274,16 @@ end
 function place_of(path: Text, action: Text, scope: Text) returns Place fails FileError
     uses hardware
     const found = try checked(path, action: action, scope: scope)
+    return try finish_place(found, path: path, action: action)
+end
+
+function place_of_link(path: Text, action: Text, scope: Text) returns Place fails FileError
+    uses hardware
+    const found = try checked_with(path, action: action, scope: scope, follow_last: false)
+    return try finish_place(found, path: path, action: action)
+end
+
+function finish_place(found: Worked, path: Text, action: Text) returns Place fails FileError
     if not found.guarded
         return Place(folder: -2, name: path.copy(), guarded: false)
     end
@@ -8718,7 +8808,7 @@ function held_write(path: Text, scope: Text, data: Integer, length: Integer) ret
                     made_mode = 384
                 end
                 if guarded == 1
-                    const other = place_of(beside, action: "write", scope: "") else
+                    const other = place_of(beside, action: "write", scope: scope) else
                         fail FileError(message: error.message)
                     end
                     descriptor = memory.system_call(463, first: other.folder, second: path_bytes(other.name), third: 16777216 + 256 + 2048 + 512 + 1, fourth: made_mode, fifth: 0, sixth: 0)
@@ -8744,7 +8834,15 @@ function held_write(path: Text, scope: Text, data: Integer, length: Integer) ret
                 problem = 0 - closed
             end
             if problem != 0
-                const removed = call(472, first: -2, second: path_bytes(beside), third: 0)
+                if guarded == 1
+                    const clean = place_of_link(beside, action: "remove", scope: scope) else Place(folder: -1, name: "", guarded: false)
+                    if clean.folder >= 0
+                        const removed = call(472, first: clean.folder, second: path_bytes(clean.name), third: 0)
+                        finished(clean)
+                    end
+                else
+                    const removed = call(472, first: -2, second: path_bytes(beside), third: 0)
+                end
             end
         end
     end

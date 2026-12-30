@@ -342,7 +342,7 @@ public function fix(path: Text, library_folder: Text) returns Fixed
             for problem in checked.problems[index]
                 left.add(project.FileProblem(path: source.path.copy(), message: problem.message.copy(), line: problem.line, column: problem.column))
             end
-            if checked.fixes[index].is_empty() or not is_own(source.path, library_folder: library_folder)
+            if checked.fixes[index].is_empty() or not is_own(source.path, main_path: sources[0].path, library_folder: library_folder)
                 continue
             end
             const mended = mend(source.text, fixes: checked.fixes[index], path: source.path)
@@ -393,6 +393,14 @@ function change_path(one: Change) returns Text
 end
 
 // True for a file of the program itself, and not of the library or of a package.
-function is_own(path: Text, library_folder: Text) returns Boolean
-    return not path.starts_with(library_folder) and not path.contains("packages/")
+function is_own(path: Text, main_path: Text, library_folder: Text) returns Boolean
+    if path.starts_with(library_folder)
+        return false
+    end
+    const slash = main_path.last_index_of("/") else -1
+    var pkg_prefix = "packages/"
+    if slash >= 0
+        pkg_prefix = "{main_path.slice(0, length: slash + 1)}packages/"
+    end
+    return not path.starts_with(pkg_prefix)
 end

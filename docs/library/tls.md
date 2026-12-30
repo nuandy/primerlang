@@ -1,8 +1,8 @@
 # Module `tls`
 
-TLS 1.3 (RFC 8446) on top of `primer.network`: a connection that nobody between the two sides can read
-or change, and on which the other side has proved who it is. Written in Primer, with the cryptography
-of the standard library (SECURITY.md).
+TLS 1.3 (RFC 8446), with a strict modern TLS 1.2 (RFC 5246) client fallback, on top of `primer.network`:
+a connection that nobody between the two sides can read or change, and on which the other side has proved
+who it is. Written in Primer, with the cryptography of the standard library (SECURITY.md).
 
 ```
 import primer.network
@@ -15,15 +15,19 @@ const answer = try secure.read(connection)                        // Bytes?, not
 secure.close(connection)
 ```
 
-The two sides agree on their keys with X25519MLKEM768, which stays safe from a quantum computer, or
-with X25519 when the other side does not have it yet. They encrypt with ChaCha20-Poly1305, AES-256-GCM
-or AES-128-GCM. The other side proves who it is with a certificate that this machine trusts, or that
-the caller gives, signed with ECDSA or RSA (`primer.x509`).
+TLS 1.3 is always offered first and is the only version `accept` speaks. In TLS 1.3, the two sides agree
+on their keys with X25519MLKEM768, which stays safe from a quantum computer, or with X25519, P-256, or
+P-384, and encrypt with ChaCha20-Poly1305, AES-256-GCM or AES-128-GCM. When a server only speaks TLS 1.2,
+the client falls back only to ECDHE (X25519, P-256, or P-384) with AEAD (ChaCha20-Poly1305, AES-256-GCM,
+or AES-128-GCM), Extended Master Secret (RFC 7627), secure renegotiation indication (RFC 5746) with
+post-handshake renegotiation disabled, and RFC 8446 downgrade-sentinel verification. The other side proves
+who it is with a certificate that this machine trusts, or that the caller gives, signed with ECDSA or RSA
+(`primer.x509`).
 
 When the other side wants a key exchange of which it was sent no share (P-256 or P-384, say), it asks
 for one with a HelloRetryRequest, and the handshake starts again with it. Either side does this.
 
-Not built: resuming a session, early data, and certificates of the client.
+Not built: resuming a session, early data, renegotiation, and certificates of the client.
 
 Its functions use `clock`, `network`, `random`.
 
@@ -69,6 +73,8 @@ secret record Session
     pending: Bytes   // handshake messages that came after the handshake (tickets, key updates)
     ended: Boolean   // the other side said that it is done
     closed: Boolean  // this side closed the session
+    is_server: Boolean
+    tls12: Boolean   // true when the client fell back to strict modern TLS 1.2
 end
 ```
 
@@ -113,9 +119,9 @@ away, as always. A session that is closed can do nothing more.
 
 ```
 record Agreed
-    version: Text       // "TLSv1.3"
+    version: Text       // "TLSv1.3" or "TLSv1.2"
     key_exchange: Text  // "X25519MLKEM768", "X25519", "P-256" or "P-384"
-    cipher: Text        // "TLS_CHACHA20_POLY1305_SHA256", "TLS_AES_256_GCM_SHA384" or "TLS_AES_128_GCM_SHA256"
+    cipher: Text        // the negotiated AEAD cipher suite name
 end
 ```
 

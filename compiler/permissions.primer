@@ -183,12 +183,15 @@ public function open_to_packages(reach: checker.Reach, main: Text, packages: Lis
             end
         end
         var next: List<Text> = []
-        if entered.key.starts_with("i ")  // a function of an interface: any type's function of that name
-            const wanted = entered.key.slice(2, length: entered.key.length() - 2)
-            for method in reach.methods
-                const parts = method.split(" ")
-                if parts[parts.length() - 1] == wanted
-                    next.add("m {method}")
+        if entered.key.starts_with("i ")  // a function of an interface: only legacy 2-part keys scan every method
+            const key_parts = entered.key.split(" ")
+            if key_parts.length() == 2
+                const wanted = key_parts[1]
+                for method in reach.methods
+                    const parts = method.split(" ")
+                    if parts[parts.length() - 1] == wanted
+                        next.add("m {method}")
+                    end
                 end
             end
         end
@@ -236,12 +239,15 @@ public function foreign_reached(reach: checker.Reach, main: Text, examples: Bool
         if reach.foreign.contains(key)
             found.add(key.copy())
         end
-        if key.starts_with("i ")  // a function of an interface: any type's function of that name
-            const wanted = key.slice(2, length: key.length() - 2)
-            for method in reach.methods
-                const parts = method.split(" ")
-                if parts[parts.length() - 1] == wanted
-                    todo.add("m {method}")
+        if key.starts_with("i ")  // a function of an interface: only legacy 2-part keys scan every method
+            const key_parts = key.split(" ")
+            if key_parts.length() == 2
+                const wanted = key_parts[1]
+                for method in reach.methods
+                    const parts = method.split(" ")
+                    if parts[parts.length() - 1] == wanted
+                        todo.add("m {method}")
+                    end
                 end
             end
         end
@@ -300,12 +306,15 @@ function report_from(reach: checker.Reach, starts: List<Text>) returns List<Text
             end
             touched.set(effect.copy(), value: move entries)
         end
-        if reached.key.starts_with("i ")  // a function of an interface: any type's function of that name
-            const wanted = reached.key.slice(2, length: reached.key.length() - 2)
-            for method in reach.methods
-                const parts = method.split(" ")
-                if parts[parts.length() - 1] == wanted
-                    todo.add(Reached(key: "m {method}", around: inside.copy()))
+        if reached.key.starts_with("i ")  // a function of an interface: only legacy 2-part keys scan every method
+            const key_parts = reached.key.split(" ")
+            if key_parts.length() == 2
+                const wanted = key_parts[1]
+                for method in reach.methods
+                    const parts = method.split(" ")
+                    if parts[parts.length() - 1] == wanted
+                        todo.add(Reached(key: "m {method}", around: inside.copy()))
+                    end
                 end
             end
         end

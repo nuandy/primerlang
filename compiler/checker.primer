@@ -86,8 +86,9 @@ public record World
     // Full name of a record, variant or interface that is not `public` -> the module it is declared in. Only
     // that module may use it.
     hidden: Map<Text, Text>
-    settled: Boolean            // the fields of every type are known, and so is every type that holds a secret
-    layouts: Map<Text, Layout>  // full name of a record with a layout -> how its fields are laid out as bytes
+    settled: Boolean                 // the fields of every type are known, and so is every type that holds a secret
+    layouts: Map<Text, Layout>       // full name of a record with a layout -> how its fields are laid out as bytes
+    escaping: Map<Text, List<Text>>  // function_key -> function-typed parameter names that may escape the call
 end
 
 // How a record with a layout is laid out: its fields in order, with no room between them, each number in
@@ -294,7 +295,8 @@ function leads_to_waiting(world: World, waits: Map<Text, Wait>, calls: Map<Text,
             return key
         end
         if key.starts_with("i ")  // a function of an interface: any type's function of that name
-            const wanted = key.slice(2, length: key.length() - 2)
+            const key_parts = key.split(" ")
+            const wanted = key_parts[key_parts.length() - 1]
             for method in world.methods.keys()
                 const parts = method.split(" ")
                 if parts[parts.length() - 1] == wanted
@@ -430,6 +432,10 @@ function check_select(change state: State, world: World, line: Integer, column: 
             const sent_type = check_expr(change state, world: world, e: sent_expr, expected: item, consumed: false)
             if item != types.Type.unknown and sent_type != types.Type.unknown and not types.assignable(sent_type, target: item)
                 report(change state, line: sent_expr.line, column: sent_expr.column, message: "This channel holds {types.show(item)}, but this value is {types.show(sent_type)}.")
+            else if item != types.Type.unknown and not unshared_in(world, type: item).is_empty()
+                report(change state, line: sent_expr.line, column: sent_expr.column, message: "This channel holds a {unshared_in(world, type: item)}, which cannot be copied, so `case send` cannot send it in a `select`. Send it directly with `.send(move ...)` instead.")
+            else if item != types.Type.unknown and holds_secret(world, type: item)
+                report(change state, line: sent_expr.line, column: sent_expr.column, message: "This channel holds a secret value, which cannot be copied, so `case send` cannot send it in a `select`. Send it directly with `.send(move ...)` instead.")
             end
         end
         const before = state.moved.copy()
@@ -505,6 +511,7 @@ function check_together(change state: State, world: World, line: Integer, column
             const wanted = variable_type(state, name: name)
             state.facts.types.set(into.id, value: wanted.copy())
             require_var(change state, target: into, line: into.line, column: into.column)
+            check_usable(change state, line: into.line, column: into.column, path: [name.copy()])
             match wanted
                 case list(item)
                     for start in starts
@@ -1005,10 +1012,11 @@ record CallResult
     fails: List<types.Type>
 end
 
-// What a call needs to know about one argument to check that nothing is both changed and lent.
+// What a call needs to know about one argument to check that nothing is both changed/moved and lent.
 record ArgInfo
     root: Text            // the variable the argument starts from, or empty
     changed: Boolean      // passed with `change`
+    moved: Boolean        // passed with `move`
     copied: Boolean       // a small value, which is copied and not lent
     captures: List<Text>  // for an anonymous function: the names it reads from around it
     line: Integer
@@ -1046,7 +1054,7 @@ end
 
 // As `check`, with the bodies of the functions of the modules named in `lazily` left to `check_later`.
 public function check_with(programs: List<tree.Program>, lazily: List<Text>) returns Checked
-    var world = World(records: [:], variants: [:], modules: [], generics: [:], interfaces: [:], implements: [:], implementing: [:], bounds: [:], methods: [:], secrets: [:], unshared: [:], hidden: [:], settled: false, layouts: [:])
+    var world = World(records: [:], variants: [:], modules: [], generics: [:], interfaces: [:], implements: [:], implementing: [:], bounds: [:], methods: [:], secrets: [:], unshared: [:], hidden: [:], settled: false, layouts: [:], escaping: [:])
     for name in library.builtin_records()
         world.records.set(name.copy(), value: library.builtin_record(name))
     end
@@ -1102,6 +1110,7 @@ public function check_with(programs: List<tree.Program>, lazily: List<Text>) ret
     for index in range(0, to: last)
         check_public_shows(change states[index], world: world, program: programs[index])
     end
+    compute_escaping(programs, states: states, world: change world)
     for index in range(0, to: last)
         if not lazily.contains(programs[index].name)
             check_bodies(change states[index], world: world, program: programs[index])
@@ -1144,7 +1153,15 @@ public function check_with(programs: List<tree.Program>, lazily: List<Text>) ret
     end
     for name in world.interfaces.keys()
         for info in world.interfaces.get(name) else []
-            reach.scopes.set(function_key(info), value: info.scopes.copy())
+            const key = function_key(info)
+            reach.scopes.set(key.copy(), value: info.scopes.copy())
+            var impls: List<Text> = []
+            for owner in world.implements.keys()
+                if (world.implements.get(owner) else []).contains(name) and world.methods.has("{owner} {info.name}")
+                    impls.add("m {owner} {info.name}")
+                end
+            end
+            reach.calls.set(move key, value: move impls)
         end
     end
     var later = no_later()
@@ -1796,7 +1813,8 @@ function resolve_types(change state: State, change world: World, program: tree.P
                 report(change state, line: each.line, column: each.column, message: "Interface `{one.name}` already has a function named `{each.name}`.")
                 continue
             end
-            const info = declare_signature(change state, world: world, name: each.name, params: each.params, result_refs: each.returns, fail_refs: each.fails, effect_refs: each.uses, scope_refs: each.scopes, line: each.line, column: each.column)
+            var info = declare_signature(change state, world: world, name: each.name, params: each.params, result_refs: each.returns, fail_refs: each.fails, effect_refs: each.uses, scope_refs: each.scopes, line: each.line, column: each.column)
+            info.module = "{state.module_name}.{one.name}"
             functions.add(move info)
         end
         world.interfaces.set("{state.module_name}.{one.name}", value: move functions)
@@ -2403,7 +2421,7 @@ public function function_key(info: FunctionInfo) returns Text
     end
     const owner = types.name_of(info.parameters[0].type)
     if owner.is_empty()
-        return "i {info.name}"
+        return "i {info.module} {info.name}"
     end
     return "m {owner} {info.name}"
 end
@@ -3979,6 +3997,16 @@ function need_effects(change state: State, node: Integer, line: Integer, column:
         with_call.add(Carry(effect: "environment", entries: state.current.scopes.get("environment") else [], function: state.current.name.copy()))
         state.facts.carries.set(node, value: move with_call)
     end
+    // Record every direct call in the call graph, including pure factories that return effectful functions.
+    if not callee.name.is_empty() and not state.current.name.is_empty()
+        const mine_key = function_key(state.current)
+        var called = state.calls.get(mine_key) else []
+        const target_key = function_key(callee)
+        if not called.contains(target_key)
+            called.add(move target_key)
+            state.calls.set(mine_key.copy(), value: move called)
+        end
+    end
     for effect in callee.effects.sort()
         if effect == "foreign" and not state.in_example and not state.current.effects.contains(effect)
             if not state.reported.contains(effect)  // the message names the libraries, which must be declared too
@@ -4001,11 +4029,13 @@ function need_effects(change state: State, node: Integer, line: Integer, column:
                 state.held[state.held.length() - 1].calls.add(AtomicCall(node: node, line: line, column: column, callee: function_key(callee), what: what.copy()))
             end
         end
-        if not callee.name.is_empty()
+        if callee.name.is_empty() and not state.current.name.is_empty()
             const mine_key = function_key(state.current)
-            var called = state.calls.get(mine_key) else []
-            called.add(function_key(callee))
-            state.calls.set(mine_key.copy(), value: move called)
+            var touched = state.touches.get(mine_key) else []
+            if not touched.contains(effect)
+                touched.add(effect.copy())
+                state.touches.set(mine_key.copy(), value: move touched)
+            end
         end
         if not state.current.scopes.has(effect)
             continue
@@ -4493,7 +4523,7 @@ function finish_loop(change state: State, visible: List<Text>, before: Map<Text,
     state.moved = move merged
 end
 
-// A value passed with `change` cannot also be lent through another argument of the same call.
+// A value passed with `change` or `move` cannot also be lent through another argument of the same call.
 function check_exclusive(change state: State, infos: List<ArgInfo>, line: Integer, column: Integer)
     var roots: List<Text> = []
     state.first_change = []
@@ -4521,6 +4551,21 @@ function check_exclusive(change state: State, infos: List<ArgInfo>, line: Intege
                 report(change state, line: info.line, column: info.column, message: "`{root}` is being changed by this call, so it cannot also be passed in another argument.")
             else if not info.changed and info.captures.contains(root)
                 report(change state, line: info.line, column: info.column, message: "`{root}` is being changed by this call, so the anonymous function passed to it cannot read it.")
+            end
+        end
+    end
+    for first_index, one in infos
+        if not one.moved or one.root.is_empty() or one.copied
+            continue
+        end
+        for other_index, other in infos
+            if other_index >= first_index or other.moved or other.changed
+                continue
+            end
+            if other.root == one.root and not other.copied
+                report(change state, line: one.line, column: one.column, message: "`{one.root}` is moved by this call, so it cannot also be passed in another argument.")
+            else if other.captures.contains(one.root)
+                report(change state, line: one.line, column: one.column, message: "`{one.root}` is moved by this call, so the anonymous function passed to it cannot read it.")
             end
         end
     end
@@ -4788,7 +4833,12 @@ function check_statement(change state: State, world: World, statement: tree.Stmt
             if not (placed and types.is_place(target_type)) and not types.assignable(found, target: target_type)
                 report(change state, line: value.line, column: value.column, message: "Cannot assign {types.show(found)} here: {types.show(target_type)} is expected.{why_not(world, found: found, expected: target_type)}")
             end
-            if not whole.is_empty()  // a variable that was given away holds a value again
+            if whole.is_empty()
+                const target_path = place_path(state, e: target)
+                if target_path.length() > 1
+                    check_usable(change state, line: target.line, column: target.column, path: target_path.slice(0, length: target_path.length() - 1))
+                end
+            else  // a variable that was given away holds a value again
                 for path in state.moved.keys()
                     if root_of(path) == whole
                         state.moved.remove(path)
@@ -4869,12 +4919,18 @@ function check_statement(change state: State, world: World, statement: tree.Stmt
             pop_scope(change state)
             finish_loop(change state, visible: visible, before: before, body: body)
         case while_statement(condition, body)
-            check_condition(change state, world: world, e: condition, what: "while")
             const visible = visible_names(state)
             const before = state.moved.copy()
+            check_condition(change state, world: world, e: condition, what: "while")
+            const after_cond = state.moved.copy()
             state.loops.add(Loop(breaks: [], continues: []))
             check_block(change state, world: world, statements: body, views: [])
             finish_loop(change state, visible: visible, before: before, body: body)
+            for path in after_cond.keys()
+                if visible.contains(root_of(path))
+                    state.moved.set(path.copy(), value: after_cond.get(path) else Site(line: 0, column: 0))
+                end
+            end
         case match_statement(subject, cases, has_else, else_body)
             check_match(change state, world: world, statement: statement)
         case return_statement(value)
@@ -5129,7 +5185,7 @@ function check_kind(change state: State, world: World, e: tree.Expr, expected: t
             if not wanted.is_empty()
                 const written = without_zeros(digits)
                 var above = magnitude(written) > types.highest(wanted)
-                if types.is_wide(expected)
+                if types.is_wide(expected) or wanted == "UInt64"
                     above = types.digits_above(written, limit: types.highest_text(wanted))
                 end
                 if above
@@ -6603,12 +6659,12 @@ end
 
 function check_args(change state: State, world: World, line: Integer, column: Integer, arguments: List<tree.Argument>, parameters: List<library.Parameter>, what: Text, all_positional: Boolean, modes: List<Text>) returns List<ArgInfo>
     var nothing_chosen = Chosen(types: [:], unclear: false)
-    return check_generic_args(change state, world: world, line: line, column: column, arguments: arguments, parameters: parameters, what: what, all_positional: all_positional, modes: modes, generic: [], chosen: change nothing_chosen)
+    return check_generic_args(change state, world: world, line: line, column: column, arguments: arguments, parameters: parameters, what: what, all_positional: all_positional, modes: modes, generic: [], chosen: change nothing_chosen, non_escaping: [])
 end
 
 // Checks the arguments of a call. `generic` names the type parameters of what is called, and
 // `chosen` collects what the arguments say they stand for.
-function check_generic_args(change state: State, world: World, line: Integer, column: Integer, arguments: List<tree.Argument>, parameters: List<library.Parameter>, what: Text, all_positional: Boolean, modes: List<Text>, generic: List<Text>, change chosen: Chosen) returns List<ArgInfo>
+function check_generic_args(change state: State, world: World, line: Integer, column: Integer, arguments: List<tree.Argument>, parameters: List<library.Parameter>, what: Text, all_positional: Boolean, modes: List<Text>, generic: List<Text>, change chosen: Chosen, non_escaping: List<Text>) returns List<ArgInfo>
     if arguments.length() != parameters.length()
         report(change state, line: line, column: column, message: "{what} takes {parameters.length()} argument(s), but {arguments.length()} given.")
         check_all(change state, world: world, arguments: arguments)
@@ -6632,7 +6688,14 @@ function check_generic_args(change state: State, world: World, line: Integer, co
         if index < modes.length()
             mode = modes[index].copy()
         end
-        const path = place_path(state, e: argument.value)
+        var path = place_path(state, e: argument.value)
+        if path.is_empty()
+            match argument.value.kind
+                case move_expression(inner)
+                    path = place_path(state, e: inner)
+                else
+            end
+        end
         var root = ""
         if not path.is_empty()
             root = path[0].copy()
@@ -6647,7 +6710,9 @@ function check_generic_args(change state: State, world: World, line: Integer, co
             end
         end
         if types.is_function(parameter.type)  // a function may be passed on, or written here
-            state.passed_on.set(argument.value.id, value: true)
+            if types.takes_any_effects(parameter.type) or (types.uses_of(parameter.type).is_empty() and non_escaping.contains(parameter.name))
+                state.passed_on.set(argument.value.id, value: true)
+            end
             if not generic.is_empty() and is_anonymous(argument.value)  // it is told the types that are known so far
                 hint = known_so_far(parameter.type, generic: generic, chosen: chosen)
             end
@@ -6707,7 +6772,7 @@ function check_generic_args(change state: State, world: World, line: Integer, co
             end
         end
         const reads = state.facts.captures.get(argument.value.id) else []
-        infos.add(ArgInfo(root: move root, changed: changed, copied: types.is_copy(found), captures: reads.copy(), line: argument.value.line, column: argument.value.column))
+        infos.add(ArgInfo(root: move root, changed: changed, moved: mode == "move", copied: types.is_copy(found), captures: reads.copy(), line: argument.value.line, column: argument.value.column))
     end
     return infos
 end
@@ -6951,7 +7016,7 @@ function call_user(change state: State, world: World, e: tree.Expr, callee: tree
         return CallResult(type: target.returns.copy(), fails: [])
     end
     var chosen = start_bindings(change state, world: world, node: callee, params: target.generic, shape: target.returns, what: what, expected: expected)
-    const infos = check_generic_args(change state, world: world, line: line, column: column, arguments: arguments, parameters: target.parameters, what: what, all_positional: false, modes: target.modes, generic: target.generic, chosen: change chosen)
+    const infos = check_generic_args(change state, world: world, line: line, column: column, arguments: arguments, parameters: target.parameters, what: what, all_positional: false, modes: target.modes, generic: target.generic, chosen: change chosen, non_escaping: non_escaping_of(world, target: target))
     finish_bindings(change state, world: world, line: line, column: column, params: target.generic, chosen: change chosen, what: what, written: "", bounds: target.bounds, bound_arguments: target.bound_arguments)
     check_exclusive(change state, infos: infos, line: line, column: column)
     need_effects(change state, node: e.id, line: line, column: column, callee: target, what: "Function {what}")
@@ -7500,6 +7565,9 @@ function call_dotted(change state: State, world: World, e: tree.Expr, callee: tr
         else
             result = special_call(change state, world: world, e: e, name: name, receiver: receiver, arguments: arguments)
         end
+        if types.opened_word(receiver) == "udp" and name == "send_to" and not state.in_example and state.current.scopes.has("network")
+            state.facts.scopes.set(e.id, value: state.current.scopes.get("network") else [])
+        end
         return finish(change state, e: e, kind: "method", module_name: "", name: name, result: move result, failure: signature.fails.copy(), what: what, handled: handled)
     end
     if is_interface(world, type: receiver)
@@ -7562,16 +7630,17 @@ function call_dotted(change state: State, world: World, e: tree.Expr, callee: tr
                 require_owned(change state, world: world, e: target, found: receiver, implicit: true)
             end
             var infos: List<ArgInfo> = []
-            if changed  // the value being changed comes first
-                infos.add(ArgInfo(root: root.copy(), changed: true, copied: false, captures: [], line: target.line, column: target.column))
+            const moved_self = method.modes[0] == "move"
+            if changed or moved_self  // the value being changed or moved comes first
+                infos.add(ArgInfo(root: root.copy(), changed: changed, moved: moved_self, copied: types.is_copy(receiver), captures: [], line: target.line, column: target.column))
             end
-            const rest = check_generic_args(change state, world: world, line: line, column: column, arguments: arguments, parameters: method.parameters.slice(1, length: method.parameters.length() - 1), what: what, all_positional: false, modes: method.modes.slice(1, length: method.modes.length() - 1), generic: method.generic, chosen: change chosen)
+            const rest = check_generic_args(change state, world: world, line: line, column: column, arguments: arguments, parameters: method.parameters.slice(1, length: method.parameters.length() - 1), what: what, all_positional: false, modes: method.modes.slice(1, length: method.modes.length() - 1), generic: method.generic, chosen: change chosen, non_escaping: non_escaping_of(world, target: method))
             finish_bindings(change state, world: world, line: line, column: column, params: method.generic, chosen: change chosen, what: what, written: "", bounds: method.bounds, bound_arguments: method.bound_arguments)
             for info in rest
                 infos.add(info.copy())
             end
-            if not changed
-                infos.add(ArgInfo(root: move root, changed: false, copied: types.is_copy(receiver), captures: [], line: target.line, column: target.column))
+            if not changed and not moved_self
+                infos.add(ArgInfo(root: move root, changed: false, moved: false, copied: types.is_copy(receiver), captures: [], line: target.line, column: target.column))
             end
             check_exclusive(change state, infos: infos, line: line, column: column)
             need_effects(change state, node: e.id, line: line, column: column, callee: method, what: "Function `{name}`")
@@ -7608,15 +7677,16 @@ function call_interface(change state: State, world: World, e: tree.Expr, target:
         require_owned(change state, world: world, e: target, found: receiver, implicit: true)
     end
     var infos: List<ArgInfo> = []
-    if changed
-        infos.add(ArgInfo(root: root.copy(), changed: true, copied: false, captures: [], line: target.line, column: target.column))
+    const moved_self = wanted.modes[0] == "move"
+    if changed or moved_self
+        infos.add(ArgInfo(root: root.copy(), changed: changed, moved: moved_self, copied: types.is_copy(receiver), captures: [], line: target.line, column: target.column))
     end
     const rest = check_args(change state, world: world, line: line, column: column, arguments: arguments, parameters: wanted.parameters.slice(1, length: wanted.parameters.length() - 1), what: what, all_positional: false, modes: wanted.modes.slice(1, length: wanted.modes.length() - 1))
     for info in rest
         infos.add(info.copy())
     end
-    if not changed
-        infos.add(ArgInfo(root: move root, changed: false, copied: types.is_copy(receiver), captures: [], line: target.line, column: target.column))
+    if not changed and not moved_self
+        infos.add(ArgInfo(root: move root, changed: false, moved: false, copied: types.is_copy(receiver), captures: [], line: target.line, column: target.column))
     end
     check_exclusive(change state, infos: infos, line: line, column: column)
     need_effects(change state, node: e.id, line: line, column: column, callee: wanted, what: "Function `{wanted.name}`")
@@ -7693,4 +7763,357 @@ function special_call(change state: State, world: World, e: tree.Expr, name: Tex
     end
     report(change state, line: value.line, column: value.column, message: "`{name}` needs a function that takes {types.show(item)} and returns a value, but this is {types.show(found)}.")
     return types.Type.unknown
+end
+
+// The function-typed parameters of `target` that never escape its call (only called directly or passed on
+// to another non-escaping parameter). An anonymous function given for such a parameter may use the caller's effects.
+function non_escaping_of(world: World, target: FunctionInfo) returns List<Text>
+    if target.foreign or target.name.is_empty()
+        return []
+    end
+    const escaped = world.escaping.get(function_key(target)) else []
+    var safe: List<Text> = []
+    for parameter in target.parameters
+        if types.is_function(parameter.type) and not escaped.contains(parameter.name)
+            safe.add(parameter.name.copy())
+        end
+    end
+    return safe
+end
+
+// Computes for every user function which of its function-typed parameters may escape (be returned, stored,
+// bound to a variable, captured by an escaping anonymous function, or passed to an escaping parameter).
+function compute_escaping(programs: List<tree.Program>, states: List<State>, change world: World)
+    var grew = true
+    while grew
+        grew = false
+        var mod_index = 0
+        for program in programs
+            const st = states[mod_index]
+            var position = 0
+            for decl_index in st.declared
+                const info = st.declared_infos[position]
+                const decl = program.functions[decl_index]
+                position = position + 1
+                if decl.foreign
+                    continue
+                end
+                var fn_params: List<Text> = []
+                for parameter in info.parameters
+                    if types.is_function(parameter.type)
+                        fn_params.add(parameter.name.copy())
+                    end
+                end
+                if fn_params.is_empty()
+                    continue
+                end
+                const key = function_key(info)
+                var escaped = world.escaping.get(key) else []
+                const before_len = escaped.length()
+                scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: decl.body, shadowed: [], force_escape: false, found: change escaped)
+                if escaped.length() > before_len
+                    world.escaping.set(key.copy(), value: move escaped)
+                    grew = true
+                end
+            end
+            mod_index = mod_index + 1
+        end
+    end
+end
+
+function add_escaped(name: Text, change found: List<Text>)
+    if not found.contains(name)
+        found.add(name.copy())
+    end
+end
+
+function scan_stmts_escape(world: World, mod_index: Integer, fn_params: List<Text>, statements: List<tree.Stmt>, shadowed: List<Text>, force_escape: Boolean, change found: List<Text>)
+    var local_shadowed = shadowed.copy()
+    for statement in statements
+        match statement.kind
+            case declaration(changeable, name, type, value)
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: value, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                if not local_shadowed.contains(name)
+                    local_shadowed.add(name.copy())
+                end
+            case tuple_declaration(changeable, names, value)
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: value, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                for binding in names
+                    if not local_shadowed.contains(binding.name)
+                        local_shadowed.add(binding.name.copy())
+                    end
+                end
+            case assignment(target, value)
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: target, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: value, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+            case if_statement(branches, has_else, else_body)
+                for branch in branches
+                    scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: branch.condition, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                    var branch_shadowed = local_shadowed.copy()
+                    if not branch.bound.is_empty() and not branch_shadowed.contains(branch.bound)
+                        branch_shadowed.add(branch.bound.copy())
+                    end
+                    scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: branch.body, shadowed: branch_shadowed, force_escape: force_escape, found: change found)
+                end
+                if has_else
+                    scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: else_body, shadowed: local_shadowed, force_escape: force_escape, found: change found)
+                end
+            case for_statement(name, items, body, position)
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: items, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                var loop_shadowed = local_shadowed.copy()
+                if not loop_shadowed.contains(name)
+                    loop_shadowed.add(name.copy())
+                end
+                if not position.is_empty() and not loop_shadowed.contains(position)
+                    loop_shadowed.add(position.copy())
+                end
+                scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: body, shadowed: loop_shadowed, force_escape: force_escape, found: change found)
+            case while_statement(condition, body)
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: condition, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: body, shadowed: local_shadowed, force_escape: force_escape, found: change found)
+            case match_statement(subject, cases, has_else, else_body)
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: subject, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                for one in cases
+                    var case_shadowed = local_shadowed.copy()
+                    for binding in one.bindings
+                        if not case_shadowed.contains(binding.name)
+                            case_shadowed.add(binding.name.copy())
+                        end
+                    end
+                    scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: one.body, shadowed: case_shadowed, force_escape: force_escape, found: change found)
+                end
+                if has_else
+                    scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: else_body, shadowed: local_shadowed, force_escape: force_escape, found: change found)
+                end
+            case return_statement(value)
+                for item in value
+                    scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: item, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                end
+            case fail_statement(value)
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: value, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+            case expression(expr)
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: expr, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+            case together_statement(block)
+                for item in block.limit
+                    scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: item, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                end
+                for item in block.within
+                    scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: item, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                end
+                for item in block.into
+                    scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: item, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                end
+                scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: block.body, shadowed: local_shadowed, force_escape: force_escape, found: change found)
+                for h in block.handler
+                    scan_handler_escape(world, mod_index: mod_index, fn_params: fn_params, handler: h, shadowed: local_shadowed, force_escape: force_escape, found: change found)
+                end
+                for h in block.stopped
+                    scan_handler_escape(world, mod_index: mod_index, fn_params: fn_params, handler: h, shadowed: local_shadowed, force_escape: force_escape, found: change found)
+                end
+                for h in block.timeout
+                    scan_handler_escape(world, mod_index: mod_index, fn_params: fn_params, handler: h, shadowed: local_shadowed, force_escape: force_escape, found: change found)
+                end
+                for h in block.interrupted
+                    scan_handler_escape(world, mod_index: mod_index, fn_params: fn_params, handler: h, shadowed: local_shadowed, force_escape: force_escape, found: change found)
+                end
+            case start_statement(call)
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: call, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+            case atomically_statement(body, handler)
+                scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: body, shadowed: local_shadowed, force_escape: force_escape, found: change found)
+                for h in handler
+                    scan_handler_escape(world, mod_index: mod_index, fn_params: fn_params, handler: h, shadowed: local_shadowed, force_escape: force_escape, found: change found)
+                end
+            case select_statement(cases, timeout, timeout_body, else_body)
+                for one in cases
+                    scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: one.channel, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                    for item in one.sending
+                        scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: item, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                    end
+                    var case_shadowed = local_shadowed.copy()
+                    if not one.name.is_empty() and not case_shadowed.contains(one.name)
+                        case_shadowed.add(one.name.copy())
+                    end
+                    scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: one.body, shadowed: case_shadowed, force_escape: force_escape, found: change found)
+                end
+                for item in timeout
+                    scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: item, shadowed: local_shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                end
+                scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: timeout_body, shadowed: local_shadowed, force_escape: force_escape, found: change found)
+                scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: else_body, shadowed: local_shadowed, force_escape: force_escape, found: change found)
+            else
+        end
+    end
+end
+
+function scan_handler_escape(world: World, mod_index: Integer, fn_params: List<Text>, handler: tree.Handler, shadowed: List<Text>, force_escape: Boolean, change found: List<Text>)
+    match handler
+        case fail_with(value)
+            scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: value, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+        case return_with(value)
+            for item in value
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: item, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+            end
+        case block(body)
+            scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: body, shadowed: shadowed, force_escape: force_escape, found: change found)
+        case fallback(value)
+            scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: value, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+        else
+    end
+end
+
+// Returns true if argument at `arg_index` with `arg_name` in a call to `callee` is passed to a known non-escaping parameter.
+function callee_arg_is_safe(world: World, mod_index: Integer, callee: tree.Expr, shadowed: List<Text>, fn_params: List<Text>, arg_index: Integer, arg_name: Text) returns Boolean
+    const home = world.modules[mod_index]
+    match callee.kind
+        case name(cname, type_arguments)
+            if shadowed.contains(cname) or fn_params.contains(cname)
+                return false
+            end
+            if not home.functions.has(cname)
+                return false
+            end
+            const info = home.functions.get(cname) else nobody()
+            if info.foreign or info.is_method or info.name.is_empty()
+                return false
+            end
+            const safe = non_escaping_of(world, target: info)
+            if not arg_name.is_empty()
+                return safe.contains(arg_name)
+            end
+            if arg_index < info.parameters.length()
+                return safe.contains(info.parameters[arg_index].name)
+            end
+            return false
+        case field(target, member, type_arguments)
+            if ["map", "filter", "sort_by", "any", "all", "find"].contains(member)
+                return true
+            end
+            match target.kind
+                case name(mod_name, inner_args)
+                    if home.imports.contains(mod_name)
+                        const other_index = imported_index(world, home: mod_index, name: mod_name)
+                        if other_index >= 0 and other_index < world.modules.length()
+                            const other = world.modules[other_index]
+                            if other.functions.has(member)
+                                const info = other.functions.get(member) else nobody()
+                                if info.foreign or info.is_method or info.name.is_empty()
+                                    return false
+                                end
+                                const safe = non_escaping_of(world, target: info)
+                                if not arg_name.is_empty()
+                                    return safe.contains(arg_name)
+                                end
+                                if arg_index < info.parameters.length()
+                                    return safe.contains(info.parameters[arg_index].name)
+                                end
+                            end
+                        end
+                        return false
+                    end
+                else
+            end
+            var matched_any = false
+            for key in world.methods.keys()
+                const info = world.methods.get(key) else nobody()
+                if info.name != member
+                    continue
+                end
+                matched_any = true
+                if info.foreign
+                    return false
+                end
+                const safe = non_escaping_of(world, target: info)
+                if not arg_name.is_empty()
+                    if not safe.contains(arg_name)
+                        return false
+                    end
+                else
+                    const pos = arg_index + 1
+                    if pos >= info.parameters.length() or not safe.contains(info.parameters[pos].name)
+                        return false
+                    end
+                end
+            end
+            return matched_any
+        else
+            return false
+    end
+end
+
+function scan_expr_escape(world: World, mod_index: Integer, fn_params: List<Text>, e: tree.Expr, shadowed: List<Text>, safe_pos: Boolean, force_escape: Boolean, change found: List<Text>)
+    match e.kind
+        case name(text, type_arguments)
+            if fn_params.contains(text) and not shadowed.contains(text)
+                if force_escape or not safe_pos
+                    add_escaped(text, found: change found)
+                end
+            end
+        case text(parts)
+            for part in parts
+                match part
+                    case code(inner)
+                        scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: inner, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                    else
+                end
+            end
+        case list(items)
+            for item in items
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: item, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+            end
+        case map(pairs)
+            for pair in pairs
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: pair.key, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: pair.value, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+            end
+        case binary(operator, left, right)
+            scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: left, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+            scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: right, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+        case unary(operator, operand)
+            scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: operand, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+        case move_expression(operand)
+            scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: operand, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+        case field(target, member, type_arguments)
+            scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: target, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+        case index(target, position)
+            scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: target, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+            scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: position, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+        case else_expression(subject, handler)
+            scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: subject, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+            scan_handler_escape(world, mod_index: mod_index, fn_params: fn_params, handler: handler, shadowed: shadowed, force_escape: force_escape, found: change found)
+        case type_check(subject, target, cast)
+            scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: subject, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+        case call(callee, arguments)
+            var direct_fn_call = false
+            match callee.kind
+                case name(cname, type_arguments)
+                    if fn_params.contains(cname) and not shadowed.contains(cname)
+                        direct_fn_call = true
+                    end
+                else
+            end
+            if direct_fn_call
+                if force_escape
+                    scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: callee, shadowed: shadowed, safe_pos: false, force_escape: true, found: change found)
+                end
+            else
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: callee, shadowed: shadowed, safe_pos: false, force_escape: force_escape, found: change found)
+            end
+            for arg_index, argument in arguments
+                const arg_safe = not force_escape and callee_arg_is_safe(world, mod_index: mod_index, callee: callee, shadowed: shadowed, fn_params: fn_params, arg_index: arg_index, arg_name: argument.name)
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: argument.value, shadowed: shadowed, safe_pos: arg_safe, force_escape: force_escape, found: change found)
+            end
+        case anonymous(params, value, body)
+            var inner_shadowed = shadowed.copy()
+            for param in params
+                if not inner_shadowed.contains(param.name)
+                    inner_shadowed.add(param.name.copy())
+                end
+            end
+            const inner_force = force_escape or not safe_pos
+            for item in value
+                scan_expr_escape(world, mod_index: mod_index, fn_params: fn_params, e: item, shadowed: inner_shadowed, safe_pos: false, force_escape: inner_force, found: change found)
+            end
+            scan_stmts_escape(world, mod_index: mod_index, fn_params: fn_params, statements: body, shadowed: inner_shadowed, force_escape: inner_force, found: change found)
+        else
+    end
 end

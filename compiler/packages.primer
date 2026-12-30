@@ -784,9 +784,13 @@ public function choose(shelf: Shelf, wanted: Map<Text, Text>, lock: Map<Text, Lo
     // may have raised the version of another package. `gather` checks the versions that are taken
     // against their archives. The others are checked here, so that nothing the index says is believed
     // before an archive that its author signed has said the same.
+    var chosen_versions: Map<Text, Text> = [:]
+    for one in chosen
+        chosen_versions.set(one.name.copy(), value: one.release.version.copy())
+    end
     var checked: List<Text> = []
     for asked in todo
-        const taken = highest.get(asked.name) else ""
+        const taken = chosen_versions.get(asked.name) else ""
         if asked.version == taken or checked.contains("{asked.name} {asked.version}")
             continue
         end
@@ -912,11 +916,18 @@ function unpacked(packed: Bytes, name: Text) returns List<tar.Entry> fails Packa
     if entries.length() > most_entries()
         fail PackageError(message: "The archive of {name} holds {entries.length()} files and folders, and a package may have at most {most_entries()}.")
     end
+    var manifest_count = 0
     for entry in entries
         if entry.kind != "file" and entry.kind != "folder"
             fail PackageError(message: "The archive of {name} holds `{entry.path}`, which is not a file or a folder. A package is files, and nothing else.")
         else if not tar.stays_inside(entry.path)
             fail PackageError(message: "The archive of {name} holds `{entry.path}`, which would be written outside the folder of the package.")
+        end
+        if entry.kind == "file" and paths.clean(entry.path) == "primer.toml"
+            manifest_count = manifest_count + 1
+            if manifest_count > 1
+                fail PackageError(message: "The archive of {name} holds more than one primer.toml.")
+            end
         end
     end
     return entries
@@ -1128,14 +1139,32 @@ public function looked_at(folder: Text, names: List<Text>, needs: Map<Text, List
         end
         var lines = permissions.report_of_modules(checked.reach, modules: modules)
         // C code that comes with the package can do anything, and the lines above cannot say what.
-        for file in files.list("{folder}/packages/{name}") else []
-            if file.ends_with(".c")
-                lines.add("C code of its own, not checked: {file}")
-            end
+        for file in c_files_in("{folder}/packages/{name}", prefix: "")
+            lines.add("C code of its own, not checked: {file}")
         end
         reports.set(name.copy(), value: move lines)
     end
     return reports
+end
+
+function c_files_in(dir: Text, prefix: Text) returns List<Text>
+    uses files
+    var out: List<Text> = []
+    for entry in (files.list(dir) else []).sort()
+        const full = "{dir}/{entry}"
+        var shown = entry.copy()
+        if not prefix.is_empty()
+            shown = "{prefix}/{entry}"
+        end
+        if files.is_folder(full) and not files.is_link(full)
+            for inner in c_files_in(full, prefix: shown)
+                out.add(inner.copy())
+            end
+        else if entry.ends_with(".c")
+            out.add(move shown)
+        end
+    end
+    return out
 end
 
 // Checks the code of the package in `folder`, which is being written there, and gives what it can use.

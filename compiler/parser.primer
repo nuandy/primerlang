@@ -1263,6 +1263,9 @@ function parse_together(change cursor: Cursor, line: Integer, column: Integer, t
     while not is_kind(cursor, kind: lexer.Kind.newline)
         if at_word(cursor, word: "at") and limit.is_empty()
             advance(change cursor)
+            if not at_word(cursor, word: "most")
+                fail problem(cursor, message: "Expected `most` after `at`, as in `together at most 8`.")
+            end
             advance(change cursor)
             if is_kind(cursor, kind: lexer.Kind.newline)
                 fail problem(cursor, message: "`at most` is followed by how many tasks may run at once, as in `together at most 8`.")

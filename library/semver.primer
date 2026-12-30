@@ -178,9 +178,13 @@ public function compare(self: Version, other: Version) returns Integer
             const na = is_all_digits(sa)
             const nb = is_all_digits(sb)
             if na and nb
-                const ia = sa.to_integer() else 0
-                const ib = sb.to_integer() else 0
-                if ia < ib
+                if sa.length() != sb.length()
+                    if sa.length() < sb.length()
+                        return -1
+                    end
+                    return 1
+                end
+                if sa < sb
                     return -1
                 end
                 return 1
@@ -205,13 +209,55 @@ end
 
 function parse_partial(text: Text) returns List<Integer> fails SemverError
     var out: List<Integer> = []
-    for part in text.split(".")
+    const raw_parts = text.split(".")
+    if raw_parts.length() > 3
+        fail SemverError(message: "`{text}` is not a valid SemVer version")
+    end
+    var saw_wild = false
+    for part in raw_parts
         if part == "*" or part == "x" or part == "X"
-            break
+            saw_wild = true
+            continue
+        end
+        if saw_wild
+            fail SemverError(message: "`{text}` is not a valid SemVer version: unexpected `{part}` after wildcard")
         end
         out.add(try parse_part(part, whole: text))
     end
     return out
+end
+
+function is_wildcard_core(c: Text) returns Boolean
+    var core = c.copy()
+    if const plus = core.index_of("+")
+        core = core.slice(0, length: plus)
+    end
+    if const dash = core.index_of("-")
+        core = core.slice(0, length: dash)
+    end
+    for part in core.split(".")
+        if part == "*" or part == "x" or part == "X"
+            return true
+        end
+    end
+    return false
+end
+
+function below_release(v: Version, major: Integer, minor: Integer, patch: Integer) returns Boolean
+    if v.major != major
+        return v.major < major
+    end
+    if v.minor != minor
+        return v.minor < minor
+    end
+    return v.patch < patch
+end
+
+function safe_inc(n: Integer, whole: Text) returns Integer fails SemverError
+    if n >= 9223372036854775807
+        fail SemverError(message: "`{whole}` exceeds the largest supported version number")
+    end
+    return n + 1
 end
 
 function satisfies_one(v: Version, clause: Text) returns Boolean fails SemverError
@@ -239,29 +285,27 @@ function satisfies_one(v: Version, clause: Text) returns Boolean fails SemverErr
         if v.compare(rhs) < 0
             return false
         end
-        var upper = Version(major: rhs.major + 1, minor: 0, patch: 0, prerelease: [], build: "")
         if rhs.major == 0 and rhs.minor > 0
-            upper = Version(major: 0, minor: rhs.minor + 1, patch: 0, prerelease: [], build: "")
+            return below_release(v, major: 0, minor: try safe_inc(rhs.minor, whole: c), patch: 0)
         else if rhs.major == 0 and rhs.minor == 0
-            upper = Version(major: 0, minor: 0, patch: rhs.patch + 1, prerelease: [], build: "")
+            return below_release(v, major: 0, minor: 0, patch: try safe_inc(rhs.patch, whole: c))
         end
-        return v.compare(upper) < 0
+        return below_release(v, major: try safe_inc(rhs.major, whole: c), minor: 0, patch: 0)
     else if c.starts_with("~")
         const raw = c.slice(1, length: c.length() - 1).trim()
-        const parts = try parse_partial(raw)
-        if parts.length() == 1
-            const lo = Version(major: parts[0], minor: 0, patch: 0, prerelease: [], build: "")
-            const hi = Version(major: parts[0] + 1, minor: 0, patch: 0, prerelease: [], build: "")
-            return v.compare(lo) >= 0 and v.compare(hi) < 0
-        else if parts.length() == 2
-            const lo = Version(major: parts[0], minor: parts[1], patch: 0, prerelease: [], build: "")
-            const hi = Version(major: parts[0], minor: parts[1] + 1, patch: 0, prerelease: [], build: "")
-            return v.compare(lo) >= 0 and v.compare(hi) < 0
+        if not raw.contains("-") and not raw.contains("+") and raw.split(".").length() < 3
+            const parts = try parse_partial(raw)
+            if parts.length() == 1
+                const lo = Version(major: parts[0], minor: 0, patch: 0, prerelease: [], build: "")
+                return v.compare(lo) >= 0 and below_release(v, major: try safe_inc(parts[0], whole: c), minor: 0, patch: 0)
+            else if parts.length() == 2
+                const lo = Version(major: parts[0], minor: parts[1], patch: 0, prerelease: [], build: "")
+                return v.compare(lo) >= 0 and below_release(v, major: parts[0], minor: try safe_inc(parts[1], whole: c), patch: 0)
+            end
         end
         const rhs = try parse(raw)
-        const hi = Version(major: rhs.major, minor: rhs.minor + 1, patch: 0, prerelease: [], build: "")
-        return v.compare(rhs) >= 0 and v.compare(hi) < 0
-    else if c.contains("*") or c.contains("x") or c.contains("X")
+        return v.compare(rhs) >= 0 and below_release(v, major: rhs.major, minor: try safe_inc(rhs.minor, whole: c), patch: 0)
+    else if is_wildcard_core(c)
         const parts = try parse_partial(c)
         if parts.is_empty()
             return true

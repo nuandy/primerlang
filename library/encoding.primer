@@ -244,6 +244,9 @@ public function from_base64url(text: Text) returns Bytes fails ConversionError
         end
     end
     const rem = normalized.length() % 4
+    if rem != 0 and text.contains("=")
+        fail ConversionError(message: "URL-safe base 64 has incomplete `=` padding")
+    end
     if rem == 1
         fail ConversionError(message: "URL-safe base 64 cannot have length {normalized.length()}")
     else if rem == 2

@@ -215,7 +215,16 @@ public function serve_session(change session: tls.Session, connection: network.C
             waiting = waiting.slice(parsed.consumed, length: waiting.length() - parsed.consumed)
             const client_keep = parsed.request.wants_keep_alive() and parsed.version == "HTTP/1.1"
             const response = try handle(parsed.request)
-            const server_close = (response.headers.get("connection") else "").to_lower() == "close"
+            var server_close = false
+            for hname in response.headers.keys()
+                if hname.to_lower() == "connection"
+                    for part in (response.headers.get(hname) else "").to_lower().split(",")
+                        if part.trim() == "close"
+                            server_close = true
+                        end
+                    end
+                end
+            end
             const keep = client_keep and not server_close
             const raw = try http.response_bytes(response, keep_alive: keep)
             session.write(raw, over: connection) else fail http.HttpError(message: error.message.copy())

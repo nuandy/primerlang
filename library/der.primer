@@ -26,7 +26,7 @@ end
 
 // The element that begins at `at`, which has to end by `limit`.
 public function read_within(data: Bytes, at: Integer, limit: Integer) returns Element fails DerError
-    if at + 2 > limit
+    if at < 0 or limit < 0 or limit > data.length() or at > limit or limit - at < 2
         fail DerError(message: "The DER ends inside an element")
     end
     const tag = data[at].to_integer()
@@ -110,7 +110,7 @@ end
 
 // The bytes of a positive INTEGER without the zero in front that keeps it positive.
 public function positive_integer(data: Bytes, of: Element) returns Bytes fails DerError
-    if of.tag != 0x02 or of.length == 0 or data[of.start].bit_and(0x80) != 0
+    if of.tag != 0x02 or of.length == 0 or data[of.start].bit_and(0x80) != 0 or (of.length == 1 and data[of.start] == 0)
         fail DerError(message: "A positive number in the DER is not one")
     end
     if of.length > 1 and data[of.start] == 0 and data[of.start + 1].bit_and(0x80) == 0

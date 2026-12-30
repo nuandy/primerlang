@@ -66,6 +66,7 @@ public record Certificate
     excluded_emails: List<Text>
     permitted_directories: List<Bytes>  // the DER of a directory name: a subject has to begin with it
     excluded_directories: List<Bytes>
+    san_directories: List<Bytes>
 end
 
 // The names and addresses of the certificates under an authority on a path, which its limits apply to.
@@ -143,8 +144,12 @@ function signature_algorithm(data: Bytes, of: der.Element) returns Text fails Ce
     var hash = ""
     var mask_hash = ""
     var salt = 20
+    var trailer = 1
     for item in params
         const inner = der.read_within(data, at: item.start, limit: item.after) else fail fail_der(error.message)
+        if inner.after != item.after
+            fail fail_der("trailing bytes inside an RSA-PSS parameter")
+        end
         if item.tag == 0xA0
             const fields = der.expect(data, of: inner, tag: 0x30, what: "The hash of RSA-PSS") else fail fail_der(error.message)
             if fields.is_empty()
@@ -163,7 +168,14 @@ function signature_algorithm(data: Bytes, of: der.Element) returns Text fails Ce
             mask_hash = hash_named(try oid_of(data, of: inner_hash[0]))
         else if item.tag == 0xA2
             salt = der.small_integer(data, of: inner) else fail fail_der(error.message)
+        else if item.tag == 0xA3
+            trailer = der.small_integer(data, of: inner) else fail fail_der(error.message)
+        else
+            fail fail_der("unknown RSA-PSS parameter")
         end
+    end
+    if trailer != 1
+        fail CertificateError(message: "A certificate signed with RSA-PSS uses an unsupported trailerField")
     end
     if hash.is_empty() or hash != mask_hash
         fail CertificateError(message: "A certificate signed with RSA-PSS uses SHA-1, or two different hashes")
@@ -186,7 +198,10 @@ function days_from_civil(year: Integer, month: Integer, day: Integer) returns In
     if month <= 2
         y = y - 1
     end
-    const era = y.divided_by(400)
+    var era = y.divided_by(400)
+    if y < 0 and y % 400 != 0
+        era = era - 1
+    end
     const of_era = y - era * 400
     var shifted = month - 3
     if month <= 2
@@ -296,8 +311,8 @@ function public_key_of(data: Bytes, of: der.Element) returns PublicKey fails Cer
     return PublicKey(kind: "unknown {kind}", modulus: [], exponent: [], point: [])
 end
 
-// The dNSNames, iPAddresses and rfc822Names of a GeneralNames, into `names`, `addresses` and `emails`.
-function general_names(data: Bytes, of: der.Element, change names: List<Text>, change addresses: List<Bytes>, change emails: List<Text>) fails CertificateError
+// The dNSNames, iPAddresses, rfc822Names and directoryNames of a GeneralNames.
+function general_names(data: Bytes, of: der.Element, change names: List<Text>, change addresses: List<Bytes>, change emails: List<Text>, change directories: List<Bytes>) fails CertificateError
     const items = der.expect(data, of: of, tag: 0x30, what: "A list of names") else fail fail_der(error.message)
     for item in items
         if item.tag == 0x82
@@ -308,6 +323,12 @@ function general_names(data: Bytes, of: der.Element, change names: List<Text>, c
         else if item.tag == 0x81
             const mail = der.content(data, of: item).to_text() else fail fail_der("an e-mail address is not text")
             emails.add(mail.to_lower())
+        else if item.tag == 0xA4
+            const inner = der.children(data, of: item) else fail fail_der(error.message)
+            if inner.length() != 1 or inner[0].tag != 0x30
+                fail fail_der("a directory name in subject alternative names is not one name")
+            end
+            directories.add(der.whole(data, of: inner[0]))
         end
     end
 end
@@ -325,8 +346,8 @@ function name_constraints(data: Bytes, of: der.Element, change limits: Certifica
         const subtrees = der.children(data, of: part) else fail fail_der(error.message)
         for subtree in subtrees
             const fields = der.expect(data, of: subtree, tag: 0x30, what: "A subtree") else fail fail_der(error.message)
-            if fields.is_empty()
-                fail fail_der("a subtree is empty")
+            if fields.is_empty() or fields.length() > 1
+                fail fail_der("a subtree is empty or uses unsupported minimum/maximum bounds")
             end
             const base = fields[0]
             if base.tag == 0x82
@@ -408,6 +429,9 @@ public function parse(data: Bytes) returns Certificate fails CertificateError
     if validity.length() != 2
         fail fail_der("the validity is not two times")
     end
+    if fields[at + 4].tag != 0x30
+        fail fail_der("the subject is not a directory name")
+    end
     const subject = der.whole(data, of: fields[at + 4])
     const key = try public_key_of(data, of: fields[at + 5])
 
@@ -417,11 +441,12 @@ public function parse(data: Bytes) returns Certificate fails CertificateError
     var names: List<Text> = []
     var addresses: List<Bytes> = []
     var emails: List<Text> = []
+    var san_directories: List<Bytes> = []
     var for_servers = true
     var limits = Certificate(der: [], signed: [], algorithm: "", signature: [], issuer: [], subject: [], not_before: 0, not_after: 0, key: key.copy(),
         is_authority: false, path_length: -1, key_usage: -1, names: [], addresses: [], for_servers: true, permitted: [], excluded: [],
         permitted_addresses: [], excluded_addresses: [], emails: [], permitted_emails: [], excluded_emails: [],
-        permitted_directories: [], excluded_directories: [])
+        permitted_directories: [], excluded_directories: [], san_directories: [])
     var had: List<Text> = []  // the extensions that have come: one twice is refused
     var blocks = 0
     for field in fields.slice(at + 6, length: fields.length() - at - 6)
@@ -472,9 +497,18 @@ public function parse(data: Bytes) returns Certificate fails CertificateError
                 if value.tag != 0x03 or value.length < 2
                     fail fail_der("the key usage is not bits")
                 end
+                const unused = data[value.start].to_integer()
+                if unused > 7
+                    fail fail_der("the key usage has more than 7 unused bits")
+                end
+                const last_byte = data[value.start + value.length - 1].to_integer()
+                const low_mask = (1).shifted_left(unused) - 1
+                if last_byte.bit_and(low_mask) != 0
+                    fail fail_der("the key usage has non-zero unused bits")
+                end
                 key_usage = data[value.start + 1].to_integer()
             else if oid == "551d11"  // subject alternative names
-                try general_names(data, of: value, names: change names, addresses: change addresses, emails: change emails)
+                try general_names(data, of: value, names: change names, addresses: change addresses, emails: change emails, directories: change san_directories)
             else if oid == "551d25"  // extended key usage
                 const usages = der.expect(data, of: value, tag: 0x30, what: "Extended key usage") else fail fail_der(error.message)
                 for_servers = false
@@ -497,7 +531,8 @@ public function parse(data: Bytes) returns Certificate fails CertificateError
         for_servers: for_servers, permitted: limits.permitted.copy(), excluded: limits.excluded.copy(),
         permitted_addresses: limits.permitted_addresses.copy(), excluded_addresses: limits.excluded_addresses.copy(),
         emails: move emails, permitted_emails: limits.permitted_emails.copy(), excluded_emails: limits.excluded_emails.copy(),
-        permitted_directories: limits.permitted_directories.copy(), excluded_directories: limits.excluded_directories.copy())
+        permitted_directories: limits.permitted_directories.copy(), excluded_directories: limits.excluded_directories.copy(),
+        san_directories: move san_directories)
 end
 
 // ----- PEM -----
@@ -698,6 +733,9 @@ function limited(issuer: Certificate, under: Under) returns Text
         end
     end
     for subject in under.directories
+        if parts_of_name(subject).is_empty()
+            continue  // RFC 5280: an empty Subject DN names nobody and is exempt from directory constraints
+        end
         if not issuer.permitted_directories.is_empty()
             var inside = false
             for base in issuer.permitted_directories
@@ -730,6 +768,9 @@ function within_email(mail: Text, base: Text) returns Boolean
     example not within_email("b@example.com", base: "a@example.com")
     example not within_email("a@badexample.com", base: "example.com")
 
+    if base.is_empty()
+        return true
+    end
     if base.contains("@")
         return mail == base
     end
@@ -766,7 +807,7 @@ function within_directory(name: Bytes, base: Bytes) returns Boolean
     const parts = parts_of_name(name)
     const starts = parts_of_name(base)
     if parts.is_empty()
-        return true
+        return false
     end
     if starts.length() > parts.length()
         return false
@@ -822,6 +863,12 @@ function add_under(change under: Under, certificate: Certificate, own: Boolean)
     for mail in certificate.emails
         under.emails.add(mail.copy())
     end
+    for dir in certificate.san_directories
+        under.directories.add(dir.copy())
+        for mail in subject_emails(dir)
+            under.emails.add(mail.copy())
+        end
+    end
     if own or certificate.subject != certificate.issuer
         under.directories.add(certificate.subject.copy())
         for mail in subject_emails(certificate.subject)
@@ -836,8 +883,14 @@ function name_matches(pattern: Text, host: Text) returns Boolean
         return pattern == host
     end
     const rest = pattern.slice(1, length: pattern.length() - 1)  // ".example.com"
-    if not host.ends_with(rest) or rest.split(".").length() < 3
+    const labels = rest.split(".")
+    if not host.ends_with(rest) or labels.length() < 3
         return false  // a wildcard needs two labels after it: not *.com
+    end
+    for idx in range(1, to: labels.length() - 1)
+        if labels[idx].is_empty()
+            return false  // reject trailing or empty labels such as *.com. or *..
+        end
     end
     const label = host.slice(0, length: host.length() - rest.length())
     return not label.is_empty() and not label.contains(".")

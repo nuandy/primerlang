@@ -122,10 +122,12 @@ if ! PRIMER_HOST=$target PRIMER_RUNTIME_CACHE=0 "$stage0/primerc" command "$work
     cat "$work/said" >&2
     exit 1
 fi
-mv "$work/primerc" "$here/primerc"      # in one step, so that two builds at once do not see half a compiler
+cp "$work/primerc" "$here/primerc.tmp.$$"
+chmod 755 "$here/primerc.tmp.$$"
+mv -f "$here/primerc.tmp.$$" "$here/primerc"      # same-filesystem atomic rename
 # what names this compiler, for the cache of what it made before (compiler/command.primer, `runtime_of`):
 # itself, which is the same each time it is made from the same source
-sha256_of "$here/primerc" > "$work/primerc.id"
-mv "$work/primerc.id" "$here/primerc.id"
+sha256_of "$here/primerc" > "$here/primerc.id.tmp.$$"
+mv -f "$here/primerc.id.tmp.$$" "$here/primerc.id"
 echo "Built $here/primerc"
 

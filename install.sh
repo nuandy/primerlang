@@ -41,6 +41,13 @@ else
     from="$releases/latest/download"
 fi
 root=${PRIMER_HOME:-$HOME/.primer}
+case "$root" in
+    *[\"\'\`\$\\]* | *"
+"*)
+        say "PRIMER_HOME contains unsupported shell metacharacters: $root"
+        exit 1
+        ;;
+esac
 
 fetch() {   # fetch ADDRESS FILE
     if command -v curl > /dev/null 2>&1; then
@@ -73,6 +80,12 @@ fi
 mkdir -p "$work/unpacked"
 tar -xzf "$work/primer.tar.gz" -C "$work/unpacked"
 version=$(cat "$work/unpacked/primer/VERSION")
+case "$version" in
+    "" | *[!0-9A-Za-z._-]* | *..*)
+        say "The archive's VERSION file is invalid: $version. Nothing was installed."
+        exit 1
+        ;;
+esac
 mkdir -p "$root/versions" "$root/bin"
 root=$(cd "$root" && pwd)
 rm -rf "$root/versions/$version"

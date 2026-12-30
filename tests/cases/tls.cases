@@ -101,6 +101,79 @@ Cannot make the connection to localhost secure: The certificate of the other sid
 Cannot make the connection to elsewhere.example secure: The certificate of the other side is not trusted: The certificate is not for elsewhere.example: it is for localhost
 Cannot make the connection to 127.0.0.1 secure: The certificate of the other side is not trusted: The certificate is not for 127.0.0.1: it is for localhost
 Cannot make the connection to localhost secure: There is no certificate in what is to be trusted: it has to be in PEM, which begins with -----BEGIN CERTIFICATE-----
+=== tls: a server of TLS 1.2 alone is spoken to with ECDHE and AEAD, and nothing weaker, with OpenSSL
+--- slow
+--- needs program openssl
+--- copy tests/tls
+--- file client.primer
+module main
+
+import primer.console
+import primer.environment
+import primer.files
+import primer.network
+import primer.tls
+
+function main()
+    uses clock, console, environment, files, network, random
+    const arguments = environment.arguments()
+    const port = arguments[0].to_integer() else 0
+    const trusted = files.read(arguments[1]) else ""
+    const connection = network.connect("localhost", port: port) else
+        console.print(error.message)
+        return
+    end
+    var secure = tls.start_trusting(connection, host: "localhost", certificates: trusted) else
+        console.print(error.message)
+        return
+    end
+    const agreed = secure.agreed()
+    console.print("{agreed.version} {agreed.key_exchange} {agreed.cipher}")
+    secure.write("GET / HTTP/1.0\r\n\r\n".to_bytes(), over: connection) else return
+    const more = secure.read(connection) else
+        console.print(error.message)
+        return
+    end
+    if const data = more
+        console.print((data.to_text() else "?").split("\r\n")[0])
+    end
+    secure.close(connection)
+end
+--- file old.sh
+# Primer's client against OpenSSL's server with TLS 1.2 alone: each modern suite and curve is spoken,
+# and a server that offers only CBC or lacks Extended Master Secret is refused.
+old() {
+    rm -f server.out
+    openssl s_server -accept 0 -naccept 1 -cert tests/tls/cert.pem -key tests/tls/key.pem -www -tls1_2 $1 > server.out 2> server.said &
+    pid=$!
+    port=""
+    for i in $(seq 1 100); do
+        port=$(sed -n 's/^ACCEPT .*:\([0-9]*\)$/\1/p' server.out 2> /dev/null)
+        [ -n "$port" ] && break
+        sleep 0.1
+    done
+    ./client "$port" tests/tls/cert.pem
+    kill $pid 2> /dev/null
+    wait $pid 2> /dev/null || true  # the server was stopped: its status is not the client's
+}
+old "-cipher ECDHE-ECDSA-CHACHA20-POLY1305 -groups X25519"
+old "-cipher ECDHE-ECDSA-AES256-GCM-SHA384 -groups P-256"
+old "-cipher ECDHE-ECDSA-AES128-GCM-SHA256 -groups P-384"
+old "-cipher ECDHE-ECDSA-AES128-SHA256"
+old "-cipher ECDHE-ECDSA-CHACHA20-POLY1305 -no_ems"
+--- primer build client.primer -o client
+--- prints
+Built client
+--- start /bin/sh old.sh
+--- prints
+TLSv1.2 X25519 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
+HTTP/1.0 200 ok
+TLSv1.2 P-256 TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
+HTTP/1.0 200 ok
+TLSv1.2 P-384 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+HTTP/1.0 200 ok
+Cannot make the connection to localhost secure: The other side ended the handshake: the handshake failed (40): the two sides have no cipher, key exchange or signature in common
+Cannot make the connection to localhost secure: The other side's TLS 1.2 ServerHello does not support Extended Master Secret (RFC 7627)
 === tls: a HelloRetryRequest, both ways, with OpenSSL
 --- slow
 --- needs program openssl
