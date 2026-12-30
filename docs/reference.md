@@ -2913,6 +2913,10 @@ All of them except `agreed` and `close` can fail with a `tls.TlsError`, which ha
 | Recording | A run can be [recorded and replayed](#record-and-replay). The random keys are recorded with the rest, so the replay makes the same handshake, and opens no connection. |
 | The certificates a machine trusts | `network.trusted_certificates()` reads them from where the system keeps them. When the variable `SSL_CERT_FILE` names a file, only that file is read, also when it is not there: then no certificate is trusted. That is counted as `uses network`, not `uses files`: it is how the machine is set up to trust the network, and a program whose files are kept to one folder can still ask `https://` addresses. |
 
+A server that asks for a certificate of the caller, as some databases do, is answered with none, as
+TLS allows: one that only asked goes on, and one that requires a certificate ends the connection, which
+`read` or `start` reports.
+
 Not built: resuming a session, TLS 1.2 for `accept`, proving who the caller is with a certificate, RSA keys for a server, several names with
 a certificate each on one server, checking whether a certificate was revoked, and HTTP/2.
 

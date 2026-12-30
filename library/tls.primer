@@ -23,6 +23,9 @@
 // When the other side wants a key exchange of which it was sent no share (P-256 or P-384, say), it asks
 // for one with a HelloRetryRequest, and the handshake starts again with it. Either side does this.
 //
+// A server that asks for a certificate of the client is answered with none, in both versions, and goes on
+// if it only asked.
+//
 // Not built: resuming a session, early data, renegotiation, and certificates of the client.
 module tls
 
@@ -635,6 +638,8 @@ function alert_text(description: Integer) returns Text
         return "it needs an extension that was not sent (109)"
     else if description == 112
         return "it has no certificate for that name (112)"
+    else if description == 116
+        return "it requires a certificate of the client, and this side has none (116)"
     end
     return "alert {description}"
 end
@@ -899,10 +904,14 @@ function handshake_tls12(connection: network.Connection, host: Text, roots: List
         fail TlsError(message: "The other side did not prove that it holds the key of its certificate")
     end
 
-    // 3. ServerHelloDone
-    const done_message = try handshake_message(change buffer, received: change received, connection: connection, suite: suite, keys: change none, encrypted: false)
+    // 3. ServerHelloDone, after a CertificateRequest when the server asks for a certificate of the client:
+    // this side has none, and says so with an empty Certificate (RFC 5246, section 7.4.6).
+    var done_message = try handshake_message(change buffer, received: change received, connection: connection, suite: suite, keys: change none, encrypted: false)
+    var asked_for_certificate = false
     if done_message[0] == 13
-        fail TlsError(message: "The other side asks for a certificate of the client, which is not built")
+        asked_for_certificate = true
+        transcript.add_all(done_message)
+        done_message = try handshake_message(change buffer, received: change received, connection: connection, suite: suite, keys: change none, encrypted: false)
     end
     if done_message[0] != 14 or done_message.length() != 4
         fail TlsError(message: "The other side did not send ServerHelloDone")
@@ -924,6 +933,11 @@ function handshake_tls12(connection: network.Connection, host: Text, roots: List
         const priv = new_curve_private(curve)
         client_public = ecdsa.public_of(curve, private: priv) else fail TlsError(message: error.message.copy())
         pre_master = ecdsa.shared_secret(curve, private: priv, public: server_public) else fail TlsError(message: "The other side's share of {curve}: {error.message}")
+    end
+    var client_certificate: Bytes = []
+    if asked_for_certificate
+        client_certificate = [11, 0, 0, 3, 0, 0, 0]  // a Certificate with no certificates in it
+        transcript.add_all(client_certificate)
     end
     var cke_body: Bytes = []
     add_vector(change cke_body, size: 1, data: client_public)
@@ -949,7 +963,11 @@ function handshake_tls12(connection: network.Connection, host: Text, roots: List
     const client_verify = tls12_prf(suite, secret: master_secret, label: "client finished", seed: session_hash, length: 12)
     var client_finished: Bytes = [20]
     add_vector(change client_finished, size: 3, data: client_verify)
-    var out = plain_record(22, data: cke_message)
+    var out: Bytes = []
+    if asked_for_certificate
+        out.add_all(plain_record(22, data: client_certificate))
+    end
+    out.add_all(plain_record(22, data: cke_message))
     out.add_all(plain_record(20, data: [1]))
     out.add_all(try encrypted_record_tls12(suite, keys: change writing, kind: 22, data: client_finished))
     transcript.add_all(client_finished)
@@ -1185,8 +1203,21 @@ function handshake(connection: network.Connection, host: Text, roots: List<Bytes
     end
     transcript.add_all(encrypted_extensions)
     var certificate_message = try handshake_message(change buffer, received: change received, connection: connection, suite: suite, keys: change reading, encrypted: true)
+    // A server may ask for a certificate of the client. This side has none, and says so with an empty
+    // Certificate before its Finished (RFC 8446, section 4.4.2): a server that only asks goes on, and one
+    // that insists ends the handshake with an alert.
+    var asked_for_certificate = false
+    var certificate_context: Bytes = []
     if certificate_message[0] == 13
-        fail TlsError(message: "The other side asks for a certificate of the client, which is not built")
+        var request = Reader(data: certificate_message.slice(4, length: certificate_message.length() - 4), at: 0)
+        certificate_context = try request.vector(1)
+        const request_extensions = try request.vector(2)
+        if not request.at_end() or request_extensions.is_empty()
+            fail TlsError(message: "The other side's CertificateRequest is not well formed")
+        end
+        asked_for_certificate = true
+        transcript.add_all(certificate_message)
+        certificate_message = try handshake_message(change buffer, received: change received, connection: connection, suite: suite, keys: change reading, encrypted: true)
     end
     if certificate_message[0] != 11
         fail TlsError(message: "The other side did not send its certificate")
@@ -1240,12 +1271,21 @@ function handshake(connection: network.Connection, host: Text, roots: List<Bytes
     const master = extract(suite, salt: derive_secret(suite, secret: handshake_secret, label: "derived", transcript: []), material: zeros(hash_size))
     const client_data = derive_secret(suite, secret: master, label: "c ap traffic", transcript: transcript)
     const server_data = derive_secret(suite, secret: master, label: "s ap traffic", transcript: transcript)
-    var finished: Bytes = [20]
-    add_vector(change finished, size: 3, data: finished_of(suite, secret: client_secret, transcript: transcript))
     var out: Bytes = []
     if asked == 0
         out = plain_record(20, data: [1])  // ChangeCipherSpec, for the boxes on the way, once
     end
+    if asked_for_certificate
+        var empty: Bytes = []
+        add_vector(change empty, size: 1, data: certificate_context)
+        add_vector(change empty, size: 3, data: [])
+        var client_certificate: Bytes = [11]
+        add_vector(change client_certificate, size: 3, data: empty)
+        transcript.add_all(client_certificate)
+        out.add_all(try encrypted_record(suite, keys: change writing, kind: 22, data: client_certificate))
+    end
+    var finished: Bytes = [20]
+    add_vector(change finished, size: 3, data: finished_of(suite, secret: client_secret, transcript: transcript))
     out.add_all(try encrypted_record(suite, keys: change writing, kind: 22, data: finished))
     connection.write(out) else fail TlsError(message: error.message.copy())
     return Session(suite: suite, group: group, sending: keys_of(suite, secret: client_data), receiving: keys_of(suite, secret: server_data), received: move received, pending: [], ended: false, closed: false, is_server: false, tls12: false)
