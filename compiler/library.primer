@@ -118,7 +118,7 @@ public function module_functions(module_name: Text) returns List<Text>
     else if module_name == "environment"
         return ["all", "arguments", "current_directory", "variable"]
     else if module_name == "network"
-        return ["bind_udp", "connect", "listen", "trusted_certificates"]
+        return ["addresses", "bind_udp", "connect", "listen", "trusted_certificates"]
     else if module_name == "process"
         return ["exit", "run", "run_in", "run_with_input", "start", "take_signal", "wait_signal", "watch_signals"]
     else if module_name == "log"
@@ -400,6 +400,8 @@ public function module_function(module_name: Text, name: Text) returns Signature
         return plain([], result: types.Type.float)
     else if full == "random.secure_bytes"
         return plain([takes("count", type: types.Type.integer)], result: types.Type.bytes)
+    else if full == "network.addresses"
+        return failing([takes("host", type: types.Type.text)], result: text_list(), problem: "NetError")
     else if full == "network.connect"
         return failing([takes("host", type: types.Type.text), takes("port", type: types.Type.integer)], result: types.connection_type(), problem: "NetError")
     else if full == "network.listen"

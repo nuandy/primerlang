@@ -7484,6 +7484,48 @@ public function network_connect(host: Text, port: Integer, scope: Text, module_n
     return 0
 end
 
+// The addresses that `host` leads to, as text, in the order the name gives them, each once: those a
+// connection could be made to under the scope. One inside this machine or its network that the scope
+// does not name is left out, as `connect` would not try it. (`network.addresses`)
+public function network_addresses(host: Text, scope: Text, module_name: Text, line: Integer) returns List<Text> fails NetError
+    uses hardware
+    atomic_refuse(line, what: "`network.addresses`")
+    checkpoint()
+    const refused = host_refused(host, scope: scope)
+    if not refused.is_empty()
+        fail NetError(message: "Cannot find the addresses of {host}{refused}")
+    end
+    const problem = host_problem(host, port: 1, lowest: 1)
+    if not problem.is_empty()
+        fail NetError(message: "Cannot find the addresses of {host}: {problem}")
+    end
+    var why = ""
+    const found = addresses_of(host, why: change why)
+    if found.is_empty()
+        fail NetError(message: "Cannot find the addresses of {host}: {why}")
+    end
+    var kept: List<Text> = []
+    var keeping = ""
+    for address in found
+        var of_function = ""
+        const keeps = address_refused(address, scope: scope, function_name: change of_function)
+        if not keeps.is_empty()
+            if keeping.is_empty()
+                keeping = keeps.copy()
+            end
+            continue
+        end
+        const written = address_text(address)
+        if not kept.contains(written)
+            kept.add(move written)
+        end
+    end
+    if kept.is_empty()
+        fail NetError(message: "Cannot find the addresses of {host}: it leads only inside this machine or its own network, which `{keeping.split("\n")[0]}` does not name")
+    end
+    return kept
+end
+
 // TCP_NODELAY: what is written goes at once.
 function prepared(socket: Integer)
     uses hardware
@@ -8339,11 +8381,14 @@ end
 // ----- the network, the environment and other programs, under a scope -----
 
 // True if `host` is one of the hosts of a `network to` scope; "*.example.com" stands for every name that
-// ends in .example.com. Capital letters do not matter.
+// ends in .example.com, and "*" for every name. Capital letters do not matter. Where a name leads is
+// looked at apart from this (`address_refused`), so "*" does not reach inside.
 function host_allowed(scope: Text, host: Text) returns Boolean
     const lower = host.to_lower()
     for entry in scope_entries(scope)
-        if entry.starts_with("*.")
+        if entry == "*"
+            return true
+        else if entry.starts_with("*.")
             if lower.ends_with(entry.slice(1, length: entry.length() - 1)) and lower.length() >= entry.length() - 1
                 return true
             end
@@ -8369,36 +8414,48 @@ function host_refused(host: Text, scope: Text) returns Text
 end
 
 // An address inside this machine or its own network, which a name from elsewhere should never lead to:
-// the machine itself (127.0.0.0/8, ::1), the private networks (10/8, 172.16/12, 192.168/16, fc00::/7),
-// what is good on one link only (169.254/16, fe80::/10), and no address (0/8, ::). An IPv6 address that
-// is an IPv4 one (::ffff:a.b.c.d) is looked at as that.
+// the machine itself (127.0.0.0/8, ::1), the private networks (10/8, 172.16/12, 192.168/16, fc00::/7,
+// and the 100.64/10 that providers and VPNs share out), what is good on one link only (169.254/16,
+// fe80::/10, fec0::/10), the networks kept for testing and for the protocols themselves (192.0.0/24,
+// 198.18/15), the addresses of many machines at once and those not given out (224/3, ff00::/8), and no
+// address (0/8, ::). An IPv6 address that carries an IPv4 one (::ffff:a.b.c.d, ::a.b.c.d, 64:ff9b::/96
+// and 2002::/16) is looked at as that IPv4 address, and the local 64:ff9b:1::/48 is inside.
 function address_inside(address: Bytes) returns Boolean
-    var four = address.copy()
-    if address.length() == 16
-        var mapped = address[10].to_integer() == 255 and address[11].to_integer() == 255
-        var zeros = true
-        var position = 0
-        while position < 15
-            if address[position].to_integer() != 0 and not (mapped and (position == 10 or position == 11 or position >= 12))
-                zeros = false
-            end
-            position = position + 1
-        end
-        if not (mapped and zeros)
-            var all_zero = true
-            position = 0
-            while position < 15
-                all_zero = all_zero and address[position].to_integer() == 0
-                position = position + 1
-            end
-            const top = address[0].to_integer()
-            return (all_zero and address[15].to_integer() <= 1) or top.bit_and(254) == 252 or (top == 254 and address[1].to_integer().bit_and(192) == 128)
-        end
-        four = address.slice(12, length: 4)
+    if address.length() != 16
+        return four_inside(address)
     end
+    var head_zero = true    // the first ten bytes are 0
+    var middle_zero = true  // so are the bytes from 4 to 11
+    for position in range(0, to: 11)
+        const zero = address[position].to_integer() == 0
+        if position < 10
+            head_zero = head_zero and zero
+        end
+        if position >= 4
+            middle_zero = middle_zero and zero
+        end
+    end
+    const tenth = address[10].to_integer()
+    const eleventh = address[11].to_integer()
+    const nat64 = address[0].to_integer() == 0 and address[1].to_integer() == 0x64 and address[2].to_integer() == 0xFF and address[3].to_integer() == 0x9B
+    if (head_zero and ((tenth == 255 and eleventh == 255) or (tenth == 0 and eleventh == 0))) or (nat64 and middle_zero)
+        return four_inside(address.slice(12, length: 4))
+    end
+    if nat64 and address[4].to_integer() == 0 and address[5].to_integer() == 1
+        return true
+    end
+    const top = address[0].to_integer()
+    if top == 0x20 and address[1].to_integer() == 0x02
+        return four_inside(address.slice(2, length: 4))
+    end
+    const second = address[1].to_integer()
+    return top.bit_and(254) == 252 or (top == 254 and second.bit_and(128) == 128) or top == 255
+end
+
+function four_inside(four: Bytes) returns Boolean
     const a = four[0].to_integer()
     const b = four[1].to_integer()
-    return a == 127 or a == 10 or (a == 172 and b >= 16 and b <= 31) or (a == 192 and b == 168) or (a == 169 and b == 254) or a == 0
+    return a == 0 or a == 10 or a == 127 or (a == 100 and b >= 64 and b <= 127) or (a == 169 and b == 254) or (a == 172 and b >= 16 and b <= 31) or (a == 192 and b == 168) or (a == 192 and b == 0 and four[2].to_integer() == 0) or (a == 198 and (b == 18 or b == 19)) or a >= 224
 end
 
 // True if a `network to` scope names an address inside: by the address, or with "localhost" for the
