@@ -1697,6 +1697,158 @@ Cannot connect to api.example.com port 9: it leads to ::ffff:10.0.0.1, inside th
 LEADS_TO=::ffff:127.0.0.1
 --- prints
 Cannot connect to api.example.com port 9: it leads to ::ffff:127.0.0.1, inside this machine or its own network, and `network to "api.example.com"` names no such address (add "::ffff:127.0.0.1" to the scope to allow it)
+=== security: "*" is every name, but no address inside, however the address is written
+--- file main.primer
+module main
+
+import primer.console
+import primer.network
+
+// Where api.example.com leads, of what a connection could be made to under `network to "*"`.
+function main()
+    uses console
+    uses network to "*"
+    const found = network.addresses("api.example.com") else
+        console.print(error.message)
+        return
+    end
+    console.print(found.join(", "))
+end
+--- file hooks.txt
+@replace addresses_of(host, why: change why)
+addresses_of(hook_leads(host), why: change why)
+@functions
+
+// A resolver in which the name api.example.com leads where LEADS_TO says.
+function hook_leads(host: Text) returns Text
+    uses hardware
+    const leads = hook_variable("LEADS_TO")
+    if host == "api.example.com" and not leads.is_empty()
+        return leads
+    end
+    return host.copy()
+end
+--- start /bin/sh $PRIMER/tests/hooks/build.sh $PRIMER hooks.txt main.primer made
+--- start made
+--- set
+LEADS_TO=100.63.255.255
+--- prints
+100.63.255.255
+--- start made
+--- set
+LEADS_TO=100.64.0.0
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=100.127.255.255
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=100.128.0.0
+--- prints
+100.128.0.0
+--- start made
+--- set
+LEADS_TO=192.0.0.8
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=192.0.1.1
+--- prints
+192.0.1.1
+--- start made
+--- set
+LEADS_TO=198.17.255.255
+--- prints
+198.17.255.255
+--- start made
+--- set
+LEADS_TO=198.18.0.0
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=198.19.255.255
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=198.20.0.0
+--- prints
+198.20.0.0
+--- start made
+--- set
+LEADS_TO=223.255.255.255
+--- prints
+223.255.255.255
+--- start made
+--- set
+LEADS_TO=224.0.0.1
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=255.255.255.255
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=::7f00:1
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=::ffff:8.8.8.8
+--- prints
+::ffff:8.8.8.8
+--- start made
+--- set
+LEADS_TO=::ffff:10.0.0.1
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=64:ff9b::808:808
+--- prints
+64:ff9b::808:808
+--- start made
+--- set
+LEADS_TO=64:ff9b::a00:5
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=64:ff9b:1::1
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=2002:808:808::1
+--- prints
+2002:808:808::1
+--- start made
+--- set
+LEADS_TO=2002:c0a8:101::1
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=fec0::1
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=ff02::1
+--- prints
+Cannot find the addresses of api.example.com: it leads only inside this machine or its own network, which `network to "*"` does not name
+--- start made
+--- set
+LEADS_TO=2606:4700::1
+--- prints
+2606:4700::1
 === security: an address inside is reached when the scope names it, or when there is no scope
 --- file main.primer
 module main
