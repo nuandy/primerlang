@@ -1522,11 +1522,6 @@ function f3(port: Integer) returns Boolean
  const connection = network.connect("localhost", port: port) else return false
  return true
 end
-function f4(port: Integer) returns Boolean
- uses network to "*"
- const connection = network.connect("localhost", port: port) else return false
- return true
-end
 function f5(port: Integer) returns Boolean
  uses network to "a.*.com"
  const connection = network.connect("localhost", port: port) else return false
@@ -1539,13 +1534,63 @@ function f6(port: Integer) returns Boolean
 end
 --- check
 --- problems
-main.primer:4:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
-main.primer:9:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
-main.primer:14:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
-main.primer:19:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
-main.primer:24:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
-main.primer:29:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
-main.primer:34:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com.
+main.primer:4:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com, and "*" for every name.
+main.primer:9:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com, and "*" for every name.
+main.primer:14:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com, and "*" for every name.
+main.primer:19:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com, and "*" for every name.
+main.primer:24:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com, and "*" for every name.
+main.primer:29:18 A host is written by its name alone, with no `https://`, port or path, as in "api.example.com". "*.example.com" stands for every name that ends in .example.com, and "*" for every name.
+=== scope helper: "*" is every name, and not what names a place inside
+--- file main.primer
+module main
+
+import primer.network
+
+function both() returns Boolean
+    uses network to "*", "localhost"
+    const connection = network.connect("localhost", port: 1) else return false
+    return true
+end
+
+function covered() returns Boolean
+    uses network to "*", "api.example.com"
+    const connection = network.connect("api.example.com", port: 443) else return false
+    return true
+end
+
+function inner() returns Boolean
+    uses network to "localhost"
+    const connection = network.connect("localhost", port: 1) else return false
+    return true
+end
+
+function outer() returns Boolean
+    uses network to "*"
+    return inner()
+end
+
+function narrower() returns Boolean
+    uses network to "api.example.com"
+    const connection = network.connect("api.example.com", port: 443) else return false
+    return true
+end
+
+function wide() returns Boolean
+    uses network to "*"
+    return narrower()
+end
+
+function main()
+    uses network
+    const a = both()
+    const b = covered()
+    const c = outer()
+    const d = wide()
+end
+--- check
+--- problems
+main.primer:12:26 "api.example.com" is already covered by "*", so it does not need to be listed.
+main.primer:25:12 Function `inner` uses `network to "localhost"`, but function `outer` may only use `network to "*"`.
 === scope helper: hosts that fit a scope and hosts that do not
 --- file main.primer
 module test

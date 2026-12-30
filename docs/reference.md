@@ -1008,7 +1008,7 @@ reader, or a reviewer of code written by an AI agent, learns that from the signa
 |---|---|---|
 | `files` | `under "notes/", "config/"` | Read and write only inside these folders. A folder is counted from the folder the program runs in. `"./"` is that folder itself. |
 | `environment` | `only "HOME", "USER"` | Read only these variables. `environment.arguments()` is always allowed. A program that the function starts is given these variables and `PATH`, and no others. |
-| `network` | `to "api.example.com"` | Connect only to these hosts. `"*.example.com"` stands for every name that ends in `.example.com`. A name that leads to an address inside the machine or its own network is refused unless the scope names that address: see below. |
+| `network` | `to "api.example.com"` | Connect only to these hosts. `"*.example.com"` stands for every name that ends in `.example.com`, and `"*"` for every name. A name that leads to an address inside the machine or its own network is refused unless the scope names that address: see below. |
 | `process` | `running "git", "make"` | Start only these programs. A program is allowed by the name it is run under: `"git"` does not allow `"/usr/bin/git"`. What a started program does is not held to the function's other scopes: it is another program. |
 | `foreign` | `"sqlite3", "m"` | Call only the C code of these libraries. The names are always there, with no word before them: see [Calling C](#calling-c). |
 | `clock`, `console`, `log`, `random` | none | These take no scope. |
@@ -1090,12 +1090,25 @@ call fails.
 for that name says where it leads. So a function with a `network` scope does not connect to an address
 inside the machine or its own network, which is where a name from outside should never lead: the machine
 itself (`127.0.0.1`, `::1`), the private networks (`10.…`, `172.16.…` to `172.31.…`, `192.168.…`,
-`fc00::/7`), the addresses that are good on one link only (`169.254.…`, where a cloud keeps what a
-machine may know about itself, and `fe80::/10`), and `0.0.0.0`. The scope allows such an address by
-naming it: `"localhost"` for the machine itself, or the address, as in
+`fc00::/7`, and `100.64.…` to `100.127.…`, which providers and VPNs share out), the addresses that are
+good on one link only (`169.254.…`, where a cloud keeps what a machine may know about itself,
+`fe80::/10` and `fec0::/10`), the networks kept for tests and for the protocols themselves (`192.0.0.…`,
+`198.18.…` and `198.19.…`), the addresses of many machines at once and those not given out (`224.…` and
+above, `ff00::/8`), and `0.0.0.0` and `::`. An IPv6 address that carries an IPv4 one is looked at as
+that address: `::ffff:10.0.0.5`, `::10.0.0.5`, `64:ff9b::10.0.0.5` (of NAT64, whose own
+`64:ff9b:1::/48` is inside too) and `2002:a00:5::` (of 6to4) are all `10.0.0.5`. The scope allows such
+an address by naming it: `"localhost"` for the machine itself, or the address, as in
 `uses network to "db.example.com", "10.0.0.5"`. The address is looked at where the connection is made,
 so the name cannot lead elsewhere in between. `uses network` alone connects anywhere, and
 `network.listen` is not held to this: a server listens on the machine's own addresses.
+
+**Every name, and nothing inside.** `uses network to "*"` allows any name, for a program that connects
+to hosts it is told about as it runs, such as a tester or a crawler, whose hosts strangers may choose.
+What it does not allow is the list above: a name that leads inside is refused, however the address is
+written, so that someone who chooses the host cannot make the program reach this machine or its
+network. Inside addresses the scope names are allowed as always, as in `uses network to "*", "localhost"`.
+A function with `"*"` cannot call one whose scope names a place inside (`"localhost"`, `"10.0.0.5"`):
+that would allow more than `"*"` does.
 
 **A started program is another program.** `uses process running "git"` says which programs may be
 started. What `git` then reads, writes and connects to is not checked: no scope of the function holds
@@ -1649,7 +1662,7 @@ came back or how it failed. A replay answers each call from the recording.
 
 | | When recording | In a replay |
 |---|---|---|
-| `files.read`, `files.exists`, `files.list`, `console.read_line`, `console.read_bytes`, `random.integer`, `random.secure_bytes`, `clock.now`, `environment.variable`, `environment.arguments` | The call is made, and its result is written down. | The result comes from the recording. No file is opened and nothing is read from the keyboard. |
+| `files.read`, `files.exists`, `files.list`, `console.read_line`, `console.read_bytes`, `random.integer`, `random.secure_bytes`, `clock.now`, `environment.variable`, `environment.arguments`, `network.addresses` | The call is made, and its result is written down. | The result comes from the recording. No file is opened and nothing is read from the keyboard. |
 | `files.write`, `files.write_bytes` | The file is written, and the path and contents are written down. | Nothing is written. The path and contents are compared with the recording. |
 | `console.print`, `console.write`, `console.write_bytes`, `console.print_error` | The text is printed and written down. | The text is compared with the recording, and printed so that you can watch. |
 | `clock.sleep`, time limits and timeouts | The program waits. | No time is spent. Each sleep and time limit is over at the same point as in the recorded run. |
@@ -1777,7 +1790,7 @@ arguments or eight Floats.
 | `primer.clock` | `now()` (seconds since the start of 1970, a `Float`), `monotonic()` (monotonic seconds that never jump backwards), `sleep(seconds)` |
 | `primer.random` | `integer(from, to:)` and `float()` (`[0.0, 1.0)`) for games, simulations and shuffling: whoever sees enough of its numbers can work out the next. `secure_bytes(count)` for keys, tokens and passwords: every byte comes from the system. |
 | `primer.environment` | `arguments()`, `variable(name)`, `all()`, `current_directory()` |
-| `primer.network` | `connect(host, port:)`, `listen(host, port:)`: connections over TCP. `bind_udp(host, port:)`: messages over UDP. `trusted_certificates()`. See [The network](#the-network) |
+| `primer.network` | `connect(host, port:)`, `listen(host, port:)`: connections over TCP. `addresses(host)`: where a name leads. `bind_udp(host, port:)`: messages over UDP. `trusted_certificates()`. See [The network](#the-network) |
 | `primer.process` | `run(program, arguments:)`, `run_with_input(program, arguments:, input:)`, `run_in(program, arguments:, folder:, environment:)`, `start(program, arguments:)`, `exit(code)`, `watch_signals(names)`, `take_signal()`, `wait_signal()`: runs another program (optionally in a chosen folder with custom environment overrides), exits with a status code, and handles OS signals (`INT`, `TERM`, `HUP`, `USR1`, `USR2`). See [Running other programs](#running-other-programs) |
 | `primer.accelerator` | Tables that a Mac's GPU works on, known by their numbers (`table(size)`, `write`, `write_floats`, `read`, `read_floats`, `free`), programs for it in Metal's language (`build(source)`, `run`, `run_groups`, `finish`), and `answer`, which puts questions to a Core ML model on the Neural Engine: with no C. See [the GPU and the Neural Engine](accelerator.md) |
 | `primer.hypervisor` | `create(memory_mb)`, or `create_cores(memory_mb, cores:)` for up to 16 cores that run at the same time, or `create_from(file, cores:)` with the memory that `save_memory` wrote to a file, returning an auto-closed `hypervisor.Vm` handle (`write_memory(address, data:)`, `read_memory(address, length:)`, `save_memory(file, length:)`, `set_reg(reg, value:)`, `get_reg(reg)`, `set_irq(pending)`, `unmask_vtimer()`, `run()` returning `VmExit`, `core()`, `mmio_reply(value)`, `set_timer(microseconds)`, `close()`): native zero-C hardware virtualization via Apple `Hypervisor.framework` on macOS (requires `com.apple.security.hypervisor` entitlement) and `/dev/kvm` on Linux, ARM64 and x86-64 |
@@ -2696,6 +2709,7 @@ end                                 // `connection` is closed here
 | | |
 |---|---|
 | `network.connect(host, port: 8080)` | Opens a connection to a host, by name or by address. Gives a `network.Connection`. |
+| `network.addresses(host)` | The addresses a name leads to, as text such as `"104.16.132.229"` and `"2606:4700::6810:84e5"`, each once, in the order the name gives them: those a connection could be made to under the scope, so one inside the machine or its network that the scope does not name is left out. A name that leads only inside fails. A recording holds what it gave. |
 | `network.listen(host, port: 8080)` | Starts to listen on an address of this machine, such as `"localhost"`. Gives a `network.Listener`. With `port: 0` the system chooses a free port. |
 | `network.bind_udp(host, port: 0)` | Binds a UDP socket on `host` and `port` (`0` picks an ephemeral port). Gives a `network.UdpSocket`. |
 | `network.trusted_certificates()` | The certificates this machine trusts, as text in PEM, for [TLS](#tls-and-https): from where the system keeps them, or, when the variable `SSL_CERT_FILE` names a file, from that file and no other. Empty text when there are none. |
