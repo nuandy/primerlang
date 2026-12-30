@@ -1,7 +1,8 @@
 # Module `mlkem`
 
-ML-KEM-768 (FIPS 203): key exchange that a quantum computer is not known to break. TLS uses it
-together with X25519 (X25519MLKEM768), so that a connection stays safe if either one is broken.
+ML-KEM-768 and ML-KEM-1024 (FIPS 203): key exchange that a quantum computer is not known to break.
+TLS uses ML-KEM-768 together with X25519 (X25519MLKEM768), so that a connection stays safe if either
+one is broken.
 
 ```
 import primer.mlkem
@@ -11,6 +12,11 @@ const sent = try mlkem.encapsulate_with(keys.public, message: random_32_bytes)
 // sent.ciphertext goes to the owner of the keys, and both sides then have sent.secret:
 const secret = try mlkem.decapsulate(keys.private, ciphertext: sent.ciphertext)
 ```
+
+ML-KEM-1024 is the same with `_1024` at the end of each name: `keys_from_seed_1024`,
+`encapsulate_with_1024` and `decapsulate_1024`. Its keys and ciphertexts are larger, and it has a
+larger margin against attacks (category 5 of NIST, where ML-KEM-768 is in category 3). A key of one
+set is refused by the functions of the other.
 
 A program should use `crypto.new_exchange_keys`, which makes the random bytes itself and adds X25519.
 
@@ -22,7 +28,7 @@ Its functions use no effects.
 
 Types: `MlKemError`, `KeyPair`, `Encapsulated`
 
-Functions: `reduced`, `pke_keys_from`, `keys_from_seed`, `encapsulate_with`, `decapsulate`
+Functions: `reduced`, `pke_keys_from`, `keys_from_seed`, `encapsulate_with`, `decapsulate`, `keys_from_seed_1024`, `encapsulate_with_1024`, `decapsulate_1024`
 
 ## Types
 
@@ -45,7 +51,8 @@ secret record KeyPair
 end
 ```
 
-An encapsulation key (1184 bytes, public) and its decapsulation key (2400 bytes, secret).
+An encapsulation key (public) and its decapsulation key (secret): 1184 and 2400 bytes for ML-KEM-768,
+1568 and 3168 bytes for ML-KEM-1024.
 
 ### secret record `Encapsulated`
 
@@ -56,7 +63,8 @@ secret record Encapsulated
 end
 ```
 
-What encapsulation gives: the shared secret (32 bytes) and the ciphertext to send (1088 bytes).
+What encapsulation gives: the shared secret (32 bytes) and the ciphertext to send (1088 bytes for
+ML-KEM-768, 1568 for ML-KEM-1024).
 
 ## Functions
 
@@ -77,7 +85,7 @@ function pke_keys_from(rho: Bytes, sigma: Bytes) returns KeyPair
 ```
 
 The same from the two seeds that d gives: rho, which is public (it is part of the public key), and
-sigma, which is secret.
+sigma, which is secret. For ML-KEM-768.
 
 ### `keys_from_seed`
 
@@ -106,3 +114,28 @@ The shared secret in a ciphertext. A ciphertext that was changed gives another s
 private key and the ciphertext, and not a failure, so that nobody learns whether it was accepted
 ("implicit rejection"). Fails only for lengths that are wrong, or a private key that does not hold
 the hash of its own public key.
+
+### `keys_from_seed_1024`
+
+```
+function keys_from_seed_1024(seed: Bytes) returns KeyPair fails MlKemError
+```
+
+The same as `keys_from_seed`, for ML-KEM-1024: an encapsulation key of 1568 bytes and a decapsulation
+key of 3168 bytes.
+
+### `encapsulate_with_1024`
+
+```
+function encapsulate_with_1024(public: Bytes, message: Bytes) returns Encapsulated fails MlKemError
+```
+
+The same as `encapsulate_with`, for an ML-KEM-1024 key: the ciphertext is 1568 bytes.
+
+### `decapsulate_1024`
+
+```
+function decapsulate_1024(private: Bytes, ciphertext: Bytes) returns Bytes fails MlKemError
+```
+
+The same as `decapsulate`, with an ML-KEM-1024 key and ciphertext.

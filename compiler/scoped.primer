@@ -99,6 +99,9 @@ public function normalize(effect: Text, text: Text) returns Entry
     end
     if effect == "network"
         const host = text.to_lower()
+        if host == "*"  // every name, which still leads to no address inside the machine or its network
+            return Entry(value: move host, problem: "")
+        end
         var bare = host.copy()
         if host.starts_with("*.")
             bare = host.slice(2, length: host.length() - 2)
@@ -110,7 +113,7 @@ public function normalize(effect: Text, text: Text) returns Entry
             end
         end
         if wrong
-            return Entry(value: "", problem: "A host is written by its name alone, with no `https://`, port or path, as in \"api.example.com\". \"*.example.com\" stands for every name that ends in .example.com.")
+            return Entry(value: "", problem: "A host is written by its name alone, with no `https://`, port or path, as in \"api.example.com\". \"*.example.com\" stands for every name that ends in .example.com, and \"*\" for every name.")
         end
         return Entry(value: move host, problem: "")
     end
@@ -183,10 +186,48 @@ public function entry_fits(effect: Text, inner: Text, outer: Text) returns Boole
         end
         return true
     end
+    if effect == "network" and outer == "*"  // every name, but not what names a place inside
+        return not names_inside(inner)
+    end
     if effect == "network" and outer.starts_with("*.")
         return inner.ends_with(outer.slice(1, length: outer.length() - 1))
     end
     return inner == outer
+end
+
+// True for a host of a `network to` scope that names a place inside the machine or its own network,
+// which "*" does not allow: "localhost", and an address such as "10.0.0.5". The platform refuses the
+// same addresses as the program runs (`address_inside`), whatever name leads to them.
+public function names_inside(host: Text) returns Boolean
+    example names_inside("localhost")
+    example names_inside("10.0.0.5")
+    example names_inside("172.20.1.1")
+    example not names_inside("8.8.8.8")
+    example not names_inside("api.example.com")
+    example not names_inside("*.example.com")
+
+    if host == "localhost" or host.ends_with(".localhost")
+        return true
+    end
+    const parts = host.split(".")
+    if parts.length() != 4
+        return false
+    end
+    var numbers: List<Integer> = []
+    for part in parts
+        if part.is_empty() or part.length() > 3
+            return false
+        end
+        for character in part.characters()
+            if not character.is_digit() or character.to_bytes().length() > 1
+                return false
+            end
+        end
+        numbers.add(part.to_integer() else 256)
+    end
+    const a = numbers[0]
+    const b = numbers[1]
+    return a == 0 or a == 10 or a == 127 or (a == 100 and b >= 64 and b <= 127) or (a == 169 and b == 254) or (a == 172 and b >= 16 and b <= 31) or (a == 192 and b == 168) or (a == 198 and (b == 18 or b == 19)) or a >= 224
 end
 
 // A scope entry as it is written in messages.
