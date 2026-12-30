@@ -1,5 +1,6 @@
-// ML-KEM-768 (FIPS 203): key exchange that a quantum computer is not known to break. TLS uses it
-// together with X25519 (X25519MLKEM768), so that a connection stays safe if either one is broken.
+// ML-KEM-768 and ML-KEM-1024 (FIPS 203): key exchange that a quantum computer is not known to break.
+// TLS uses ML-KEM-768 together with X25519 (X25519MLKEM768), so that a connection stays safe if either
+// one is broken.
 //
 //     import primer.mlkem
 //
@@ -7,6 +8,11 @@
 //     const sent = try mlkem.encapsulate_with(keys.public, message: random_32_bytes)
 //     // sent.ciphertext goes to the owner of the keys, and both sides then have sent.secret:
 //     const secret = try mlkem.decapsulate(keys.private, ciphertext: sent.ciphertext)
+//
+// ML-KEM-1024 is the same with `_1024` at the end of each name: `keys_from_seed_1024`,
+// `encapsulate_with_1024` and `decapsulate_1024`. Its keys and ciphertexts are larger, and it has a
+// larger margin against attacks (category 5 of NIST, where ML-KEM-768 is in category 3). A key of one
+// set is refused by the functions of the other.
 //
 // A program should use `crypto.new_exchange_keys`, which makes the random bytes itself and adds X25519.
 //
@@ -22,13 +28,15 @@ public record MlKemError
     message: Text
 end
 
-// An encapsulation key (1184 bytes, public) and its decapsulation key (2400 bytes, secret).
+// An encapsulation key (public) and its decapsulation key (secret): 1184 and 2400 bytes for ML-KEM-768,
+// 1568 and 3168 bytes for ML-KEM-1024.
 public secret record KeyPair
     public: Bytes
     private: Bytes
 end
 
-// What encapsulation gives: the shared secret (32 bytes) and the ciphertext to send (1088 bytes).
+// What encapsulation gives: the shared secret (32 bytes) and the ciphertext to send (1088 bytes for
+// ML-KEM-768, 1568 for ML-KEM-1024).
 public secret record Encapsulated
     secret: Bytes
     ciphertext: Bytes
@@ -286,6 +294,40 @@ function decompressed(f: List<UInt64>, bits: Integer) returns List<UInt64>
     return out
 end
 
+// ----- the parameter sets (section 8) -----
+
+// What sets ML-KEM-768 and ML-KEM-1024 apart: k, the number of polynomials in a vector, and du and dv,
+// the bits that a ciphertext keeps of each number of u and of v. eta1 and eta2 are 2 in both.
+record Parameters
+    name: Text
+    k: Integer
+    du: Integer
+    dv: Integer
+end
+
+function ml_kem_768() returns Parameters
+    return Parameters(name: "ML-KEM-768", k: 3, du: 10, dv: 4)
+end
+
+function ml_kem_1024() returns Parameters
+    return Parameters(name: "ML-KEM-1024", k: 4, du: 11, dv: 5)
+end
+
+// 1184 bytes for ML-KEM-768, 1568 for ML-KEM-1024: the vector t, and rho.
+function public_length(self: Parameters) returns Integer
+    return 384 * self.k + 32
+end
+
+// 2400 and 3168 bytes: the vector s, the encapsulation key, its hash and z.
+function private_length(self: Parameters) returns Integer
+    return 768 * self.k + 96
+end
+
+// 1088 and 1568 bytes: the vector u and the polynomial v, compressed.
+function ciphertext_length(self: Parameters) returns Integer
+    return 32 * (self.du * self.k + self.dv)
+end
+
 // ----- K-PKE (Algorithms 13 to 15) -----
 
 function matrix_entry(seed: Bytes, row: Integer, column: Integer) returns List<UInt64>
@@ -301,32 +343,37 @@ function vector_encoded(v: List<List<UInt64>>, bits: Integer) returns Bytes
 end
 
 // The public key and the secret key of K-PKE from 32 secret bytes.
-function pke_keys(d: Bytes) returns KeyPair
+function pke_keys(d: Bytes, set: Parameters) returns KeyPair
     var input = d.copy()
-    input.add(3)  // k
+    input.add(set.k.to_byte() else 0)
     const both = crypto.sha3_512(input)
-    return pke_keys_from(both.slice(0, length: 32), sigma: both.slice(32, length: 32))
+    return pke_keys_in(set, rho: both.slice(0, length: 32), sigma: both.slice(32, length: 32))
 end
 
 // The same from the two seeds that d gives: rho, which is public (it is part of the public key), and
-// sigma, which is secret.
+// sigma, which is secret. For ML-KEM-768.
 public function pke_keys_from(rho: Bytes, sigma: Bytes) returns KeyPair
+    return pke_keys_in(ml_kem_768(), rho: rho, sigma: sigma)
+end
+
+function pke_keys_in(set: Parameters, rho: Bytes, sigma: Bytes) returns KeyPair
+    const k = set.k
     var s: List<List<UInt64>> = []
     var e: List<List<UInt64>> = []
-    for i in range(0, to: 2)
+    for i in range(0, to: k - 1)
         var f = noise(sigma, count: i)
         ntt(change f)
         s.add(move f)
     end
-    for i in range(0, to: 2)
-        var f = noise(sigma, count: 3 + i)
+    for i in range(0, to: k - 1)
+        var f = noise(sigma, count: k + i)
         ntt(change f)
         e.add(move f)
     end
     var t: List<List<UInt64>> = []
-    for i in range(0, to: 2)
+    for i in range(0, to: k - 1)
         var sum = e[i].copy()
-        for j in range(0, to: 2)
+        for j in range(0, to: k - 1)
             add_product(change sum, f: matrix_entry(rho, row: i, column: j), g: s[j])
         end
         t.add(move sum)
@@ -336,43 +383,44 @@ public function pke_keys_from(rho: Bytes, sigma: Bytes) returns KeyPair
     return KeyPair(public: move public, private: vector_encoded(s, bits: 12))
 end
 
-function pke_encrypt(public: Bytes, message: Bytes, r: Bytes) returns Bytes
+function pke_encrypt(set: Parameters, public: Bytes, message: Bytes, r: Bytes) returns Bytes
+    const k = set.k
     var t: List<List<UInt64>> = []
-    for i in range(0, to: 2)
+    for i in range(0, to: k - 1)
         t.add(decoded(public, at: i * 384, bits: 12))
     end
-    const rho = public.slice(1152, length: 32)
+    const rho = public.slice(384 * k, length: 32)
     var y: List<List<UInt64>> = []
-    for i in range(0, to: 2)
+    for i in range(0, to: k - 1)
         var f = noise(r, count: i)
         ntt(change f)
         y.add(move f)
     end
     var ciphertext: Bytes = []
-    for i in range(0, to: 2)
+    for i in range(0, to: k - 1)
         var sum = zeros()
-        for j in range(0, to: 2)
+        for j in range(0, to: k - 1)
             add_product(change sum, f: matrix_entry(rho, row: j, column: i), g: y[j])  // the transpose of A
         end
         inverse_ntt(change sum)
-        const u = added(sum, g: noise(r, count: 3 + i))
-        ciphertext.add_all(encoded(compressed(u, bits: 10), bits: 10))
+        const u = added(sum, g: noise(r, count: k + i))
+        ciphertext.add_all(encoded(compressed(u, bits: set.du), bits: set.du))
     end
     var sum = zeros()
-    for i in range(0, to: 2)
+    for i in range(0, to: k - 1)
         add_product(change sum, f: t[i], g: y[i])
     end
     inverse_ntt(change sum)
     const mu = decompressed(decoded(message, at: 0, bits: 1), bits: 1)
-    const v = added(added(sum, g: noise(r, count: 6)), g: mu)
-    ciphertext.add_all(encoded(compressed(v, bits: 4), bits: 4))
+    const v = added(added(sum, g: noise(r, count: 2 * k)), g: mu)
+    ciphertext.add_all(encoded(compressed(v, bits: set.dv), bits: set.dv))
     return ciphertext
 end
 
-function pke_decrypt(private: Bytes, ciphertext: Bytes) returns Bytes
+function pke_decrypt(set: Parameters, private: Bytes, ciphertext: Bytes) returns Bytes
     var sum = zeros()
-    for i in range(0, to: 2)
-        var u = decompressed(decoded(ciphertext, at: i * 320, bits: 10), bits: 10)
+    for i in range(0, to: set.k - 1)
+        var u = decompressed(decoded(ciphertext, at: i * 32 * set.du, bits: set.du), bits: set.du)
         ntt(change u)
         var s = decoded(private, at: i * 384, bits: 12)
         for j in range(0, to: 255)
@@ -381,18 +429,17 @@ function pke_decrypt(private: Bytes, ciphertext: Bytes) returns Bytes
         add_product(change sum, f: s, g: u)
     end
     inverse_ntt(change sum)
-    const v = decompressed(decoded(ciphertext, at: 960, bits: 4), bits: 4)
+    const v = decompressed(decoded(ciphertext, at: 32 * set.du * set.k, bits: set.dv), bits: set.dv)
     return encoded(compressed(subtracted(v, g: sum), bits: 1), bits: 1)
 end
 
-// ----- ML-KEM-768 (Algorithms 16 to 18) -----
+// ----- ML-KEM (Algorithms 16 to 18), for either set -----
 
-// The key pair from a seed of 64 secret bytes: d and then z, as FIPS 203 keeps a private key.
-public function keys_from_seed(seed: Bytes) returns KeyPair fails MlKemError
+function key_pair(set: Parameters, seed: Bytes) returns KeyPair fails MlKemError
     if seed.length() != 64
         fail MlKemError(message: "An ML-KEM seed is 64 bytes, and this one is {seed.length()}")
     end
-    const pke = pke_keys(seed.slice(0, length: 32))
+    const pke = pke_keys(seed.slice(0, length: 32), set: set)
     var private = pke.private.copy()
     private.add_all(pke.public)
     private.add_all(crypto.sha3_256(pke.public))
@@ -401,61 +448,56 @@ public function keys_from_seed(seed: Bytes) returns KeyPair fails MlKemError
 end
 
 // Checks an encapsulation key as FIPS 203 says: its length, and every number below q.
-function check_public(public: Bytes) fails MlKemError
-    if public.length() != 1184
-        fail MlKemError(message: "An ML-KEM-768 encapsulation key is 1184 bytes, and this one is {public.length()}")
+function check_public(set: Parameters, public: Bytes) fails MlKemError
+    if public.length() != set.public_length()
+        fail MlKemError(message: "An {set.name} encapsulation key is {set.public_length()} bytes, and this one is {public.length()}")
     end
-    for i in range(0, to: 2)
+    for i in range(0, to: set.k - 1)
         for value in decoded(public, at: i * 384, bits: 12)
             if value >= 3329
-                fail MlKemError(message: "This ML-KEM-768 encapsulation key holds a number that is not below q")
+                fail MlKemError(message: "This {set.name} encapsulation key holds a number that is not below q")
             end
         end
     end
 end
 
-// A shared secret and the ciphertext that carries it to the owner of `public`, from 32 secret random
-// bytes. Fails when the key is not one.
-public function encapsulate_with(public: Bytes, message: Bytes) returns Encapsulated fails MlKemError
-    try check_public(public)
+function encapsulated(set: Parameters, public: Bytes, message: Bytes) returns Encapsulated fails MlKemError
+    try check_public(set, public: public)
     if message.length() != 32
         fail MlKemError(message: "ML-KEM encapsulates 32 random bytes, and this is {message.length()}")
     end
     var input = message.copy()
     input.add_all(crypto.sha3_256(public))
     const both = crypto.sha3_512(input)
-    return Encapsulated(secret: both.slice(0, length: 32), ciphertext: pke_encrypt(public, message: message, r: both.slice(32, length: 32)))
+    return Encapsulated(secret: both.slice(0, length: 32), ciphertext: pke_encrypt(set, public: public, message: message, r: both.slice(32, length: 32)))
 end
 
-// The shared secret in a ciphertext. A ciphertext that was changed gives another secret, made from the
-// private key and the ciphertext, and not a failure, so that nobody learns whether it was accepted
-// ("implicit rejection"). Fails only for lengths that are wrong, or a private key that does not hold
-// the hash of its own public key.
-public function decapsulate(private: Bytes, ciphertext: Bytes) returns Bytes fails MlKemError
-    if private.length() != 2400
-        fail MlKemError(message: "An ML-KEM-768 decapsulation key is 2400 bytes, and this one is {private.length()}")
+function decapsulated(set: Parameters, private: Bytes, ciphertext: Bytes) returns Bytes fails MlKemError
+    if private.length() != set.private_length()
+        fail MlKemError(message: "An {set.name} decapsulation key is {set.private_length()} bytes, and this one is {private.length()}")
     end
-    if ciphertext.length() != 1088
-        fail MlKemError(message: "An ML-KEM-768 ciphertext is 1088 bytes, and this one is {ciphertext.length()}")
+    if ciphertext.length() != set.ciphertext_length()
+        fail MlKemError(message: "An {set.name} ciphertext is {set.ciphertext_length()} bytes, and this one is {ciphertext.length()}")
     end
-    const pke_private = private.slice(0, length: 1152)
-    const public = private.slice(1152, length: 1184)
-    const hash = private.slice(2336, length: 32)
-    const z = private.slice(2368, length: 32)
+    const k = set.k
+    const pke_private = private.slice(0, length: 384 * k)
+    const public = private.slice(384 * k, length: set.public_length())
+    const hash = private.slice(768 * k + 32, length: 32)
+    const z = private.slice(768 * k + 64, length: 32)
     if crypto.sha3_256(public) != hash
-        fail MlKemError(message: "This ML-KEM-768 decapsulation key does not hold the hash of its encapsulation key")
+        fail MlKemError(message: "This {set.name} decapsulation key does not hold the hash of its encapsulation key")
     end
-    const message = pke_decrypt(pke_private, ciphertext: ciphertext)
+    const message = pke_decrypt(set, private: pke_private, ciphertext: ciphertext)
     var input = message.copy()
     input.add_all(hash)
     const both = crypto.sha3_512(input)
     var rejection_input = z.copy()
     rejection_input.add_all(ciphertext)
     const rejection = crypto.shake256(rejection_input, length: 32)
-    const again = pke_encrypt(public, message: message, r: both.slice(32, length: 32))
+    const again = pke_encrypt(set, public: public, message: message, r: both.slice(32, length: 32))
     // The secret if `again` is the ciphertext, and `rejection` if not, chosen with a mask.
     var difference: Byte = 0
-    for index in range(0, to: 1087)
+    for index in range(0, to: ciphertext.length() - 1)
         difference = difference.bit_or(again[index].bit_xor(ciphertext[index]))
     end
     const zero: UInt32 = 0
@@ -466,4 +508,43 @@ public function decapsulate(private: Bytes, ciphertext: Bytes) returns Bytes fai
         secret.add(both[index].bit_and(keep).bit_or(rejection[index].bit_and(keep.bit_not())))
     end
     return secret
+end
+
+// ----- ML-KEM-768 -----
+
+// The key pair from a seed of 64 secret bytes: d and then z, as FIPS 203 keeps a private key.
+public function keys_from_seed(seed: Bytes) returns KeyPair fails MlKemError
+    return try key_pair(ml_kem_768(), seed: seed)
+end
+
+// A shared secret and the ciphertext that carries it to the owner of `public`, from 32 secret random
+// bytes. Fails when the key is not one.
+public function encapsulate_with(public: Bytes, message: Bytes) returns Encapsulated fails MlKemError
+    return try encapsulated(ml_kem_768(), public: public, message: message)
+end
+
+// The shared secret in a ciphertext. A ciphertext that was changed gives another secret, made from the
+// private key and the ciphertext, and not a failure, so that nobody learns whether it was accepted
+// ("implicit rejection"). Fails only for lengths that are wrong, or a private key that does not hold
+// the hash of its own public key.
+public function decapsulate(private: Bytes, ciphertext: Bytes) returns Bytes fails MlKemError
+    return try decapsulated(ml_kem_768(), private: private, ciphertext: ciphertext)
+end
+
+// ----- ML-KEM-1024 -----
+
+// The same as `keys_from_seed`, for ML-KEM-1024: an encapsulation key of 1568 bytes and a decapsulation
+// key of 3168 bytes.
+public function keys_from_seed_1024(seed: Bytes) returns KeyPair fails MlKemError
+    return try key_pair(ml_kem_1024(), seed: seed)
+end
+
+// The same as `encapsulate_with`, for an ML-KEM-1024 key: the ciphertext is 1568 bytes.
+public function encapsulate_with_1024(public: Bytes, message: Bytes) returns Encapsulated fails MlKemError
+    return try encapsulated(ml_kem_1024(), public: public, message: message)
+end
+
+// The same as `decapsulate`, with an ML-KEM-1024 key and ciphertext.
+public function decapsulate_1024(private: Bytes, ciphertext: Bytes) returns Bytes fails MlKemError
+    return try decapsulated(ml_kem_1024(), private: private, ciphertext: ciphertext)
 end
