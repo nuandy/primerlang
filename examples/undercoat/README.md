@@ -1,30 +1,28 @@
-# Undercoat: tensors and neural networks in Primer
+# Undercoat
 
-Undercoat is a small version of what is at the heart of PyTorch: blocks of numbers with any number of dimensions,
-and **automatic gradients**, which say how much each number that went into a calculation changes the result. That
-is what a neural network learns by. It is part of Primer's standard library, as `primer.undercoat` and
-`primer.undercoat_gpu`, and here are programs that use it.
+Undercoat is Primer's tensor and autograd library (`primer.undercoat` on CPU, `primer.undercoat_gpu` on Apple Silicon). It provides N-dimensional tensors, reverse-mode automatic differentiation, optimizers, and neural network layers, written in Primer with no Python or C dependencies. On macOS 26+ with Apple Silicon, `primer.undercoat_gpu` drives Metal 4 and Core ML directly through `primer.accelerator` (see [GPU and Neural Engine](#gpu-and-neural-engine)).
 
-It is all Primer: no C, no Python, no other library. `digits_fast.primer` and `shakespeare_fast.primer` also use the
-GPU of a Mac, whose programs have to be in Metal's language: see [On the GPU](#on-the-gpu-of-a-mac).
+## Quick start
 
-    primer run examples/undercoat/xor.primer          a small network learns "one or the other, but not both"
-    primer build examples/undercoat/digits.primer -o /tmp/digits && /tmp/digits
-                                                      a larger one learns to read handwritten digits
-    primer build examples/undercoat/shakespeare.primer -o /tmp/shakespeare && /tmp/shakespeare learn 3000
-                                                      a language model learns to write: see below
+```sh
+primer run examples/undercoat/xor.primer
+primer build examples/undercoat/digits.primer -o /tmp/digits && /tmp/digits
+primer build examples/undercoat/shakespeare.primer -o /tmp/shakespeare && /tmp/shakespeare learn 3000
+```
 
-The second fetches the 70,000 digits of the MNIST collection (11 MB, kept in `mnist/` in the folder it is run
-in), learns from 60,000 of them, and is tested on the 10,000 others. On a Mac with 15 cores:
+`digits.primer` downloads MNIST (70,000 images, 11 MB, cached in `mnist/`), trains on 60,000 examples, and evaluates on 10,000. On a 15-core Mac:
 
-    A network of 101770 numbers learns from 60000 digits, and is tested on 10000 others.
+```
+A network of 101770 numbers learns from 60000 digits, and is tested on 10000 others.
 
-    time 1: off by 0.2563, reads 96.46% of the others right, 0.3 s
-    ...
-    time 5: off by 0.0402, reads 97.90% of the others right, 0.3 s
+time 1: off by 0.2563, reads 96.46% of the others right, 0.3 s
+...
+time 5: off by 0.0402, reads 97.90% of the others right, 0.3 s
+```
 
-Then it draws a few that it read, and a few that it read wrong. Fetching over HTTPS, checking what came with
-SHA-256 and unpacking it are Primer too.
+It then renders a few correct and misclassified digits in the terminal. Downloading over HTTPS, verifying SHA-256, and gunzipping are all implemented in Primer.
+
+Autograd example:
 
 ```primer
 var tape = undercoat.tape()
@@ -34,209 +32,192 @@ const slopes = try tape.backward(y)
 console.print("{tape.result(y)} {slopes.for_value(x)}")         // 12.0 7.0
 ```
 
-| In the library | What is in it |
+## Modules and examples
+
+| Module | Contents |
 |---|---|
-| [`primer.undercoat`](../../docs/library/undercoat.md) | `Tensor`: making one, arithmetic number by number with sides repeated as NumPy does, sums, products of tables and of stacks of tables, swapping sides, taking rows and reshaping |
-| | `Tape`: the same steps, written down as they are made, and `backward`, which goes through them from the end to the start |
-| | `Learner`: six ways to change weights by their gradients, from plain steps to Adam |
-| | `Network`: layers of weights, a step of learning shared out among the cores, and the network's answers |
-| [`primer.undercoat_gpu`](../../docs/library/undercoat_gpu.md) | `Network`: the same on the GPU, and as a file for the Neural Engine |
-| | `Table` and `Weights`: numbers on the GPU, what is done with them there, and how a learner changes them |
+| [`primer.undercoat`](../../docs/library/undercoat.md) | `Tensor` (creation, elementwise ops with NumPy-style broadcasting, reductions, matmul, batched matmul, transpose, indexing, reshape), `Tape` (autograd + `backward`), `Learner` (6 optimizers), `Network` (MLP layers with multi-core training) |
+| [`primer.undercoat_gpu`](../../docs/library/undercoat_gpu.md) | `Network`, `Table`, and `Weights` on Apple Silicon GPUs, plus Core ML export for the Neural Engine |
 
-| File here | What is in it |
+| File | Description |
 |---|---|
-| `xor.primer`, `digits.primer`, `shakespeare.primer` | The examples |
-| `digits_fast.primer`, `shakespeare_fast.primer` | The same on the GPU |
-| `language_model.primer`, `accelerated_model.primer` | `Model`: a small transformer that learns which letter comes next, writes, and is saved to a file; and the same on the GPU |
-| `mnist.primer`, `plays.primer` | The handwritten digits and Shakespeare's plays: fetching them, drawing the digits, and keeping the model |
-| `check_graph.primer`, `check/against_torch.py` | Random calculations, worked out here and by PyTorch, and every gradient compared |
-| `check_layers.primer`, `check/layers_against_torch.py` | Random networks that learn, each in one of the six ways, here and in PyTorch, and every weight compared |
-| `check_language_model.primer`, `check/language_model_against_torch.py` | The same for random language models |
-| `check_accelerated.primer`, `check_accelerated_model.primer` | Random networks and language models that learn on the GPU and on the processor, and how far apart they end up |
+| `xor.primer`, `digits.primer`, `shakespeare.primer` | CPU training examples |
+| `digits_fast.primer`, `shakespeare_fast.primer` | GPU training examples |
+| `language_model.primer`, `accelerated_model.primer` | Character-level transformer (`Model`) on CPU and GPU |
+| `mnist.primer`, `plays.primer` | Dataset loaders, ASCII digit rendering, model save/load |
+| `check_graph.primer`, `check/against_torch.py` | Differential gradient tests against PyTorch on random graphs |
+| `check_layers.primer`, `check/layers_against_torch.py` | Differential tests for MLPs and all 6 optimizers against PyTorch |
+| `check_language_model.primer`, `check/language_model_against_torch.py` | Differential tests for random transformers against PyTorch |
+| `check_accelerated.primer`, `check_accelerated_model.primer` | CPU vs GPU numerical agreement checks for MLPs and transformers |
 
-## A language model
+## Character-level language model
 
-    /tmp/shakespeare learn 3000            learn, and keep the model in shakespeare/model.bin
-    /tmp/shakespeare write "ROMEO:" 800    go on from there for 800 letters
+```sh
+/tmp/shakespeare learn 3000            # train and save to shakespeare/model.bin
+/tmp/shakespeare write "ROMEO:" 800    # sample 800 characters
+```
 
-It fetches a million letters of Shakespeare's plays (1.1 MB) and learns to say which letter comes next. It is a
-transformer like the large ones, but tiny: 4 layers with 4 heads each, 128 numbers for a letter, 64 letters to look
-back at. That is 816,128 numbers, and the plays are all it has ever read. On a Mac
-with 15 cores:
+This downloads Tiny Shakespeare (1.1 MB) and trains a small transformer (4 layers, 4 heads, `d_model = 128`, context length 64, 816,128 parameters) on the first 90% of the text, holding out the last 10% for validation. On a 15-core Mac:
 
-    step 250: off by 2.479, and by 2.031 on the others, after 36 s
-    ...
-    step 3000: off by 1.259, and by 1.535 on the others, after 472 s
+```
+step 250: off by 2.479, and by 2.031 on the others, after 36 s
+...
+step 3000: off by 1.259, and by 1.535 on the others, after 472 s
+```
 
-"The others" are the last tenth of the plays, which it does not learn from. Then it writes, after `ROMEO:`
+Sample output after `ROMEO:`:
 
-    You pray to my redamrhening: now it's my deed.
+```
+You pray to my redamrhening: now it's my deed.
 
-    Groom:
-    Had not but been now the strength nor and there.
+Groom:
+Had not but been now the strength nor and there.
 
-    TRANIO:
-    Pray you, mark you, that thou keep me his slave?
+TRANIO:
+Pray you, mark you, that thou keep me his slave?
 
-    KING RICHARD II:
-    Northumberland thou art a princely vant:
-    I must not be gone for the last, that embraced
-    Was much, to desire this betide the time
+KING RICHARD II:
+Northumberland thou art a princely vant:
+I must not be gone for the last, that embraced
+Was much, to desire this betide the time
+```
 
-Most of the words are English and the names are of the plays, but it means nothing: it has learned how such a text
-looks, one letter at a time.
+Each step processes a batch of 64 sequences split across 8 tasks. Partial gradients are reduced in deterministic task-start order, so CPU training produces bit-identical weights across machines and core counts. Model files store weights as exact IEEE-754 bit patterns (`x.to_bits()`).
 
-Each step looks at 64 pieces of the plays. They are shared out among 8 tasks, which each work out what their pieces
-say about the weights, and that is added up in the order they were started. So the same model comes out, to the last
-bit, on any number of cores. The file has every weight bit for bit (`x.to_bits()`).
+Seconds per training step on an Apple M5 Pro:
 
-Seconds for one step of learning, on an M5 Pro:
-
-| | |
+| Backend / precision | Seconds / step |
 |---|---|
-| This, 64-bit numbers | 0.127 |
-| PyTorch on the processor, 64-bit numbers | 0.072 |
-| PyTorch on the processor, 32-bit numbers | 0.028 |
-| PyTorch on the GPU, 32-bit numbers | 0.008 |
+| Undercoat CPU (float64) | 0.127 |
+| PyTorch CPU (float64) | 0.072 |
+| PyTorch CPU (float32) | 0.028 |
+| PyTorch MPS GPU (float32) | 0.008 |
 
-On the GPU this takes 0.008 too: see [the same on the GPU](#the-language-model-on-the-gpu).
+Undercoat on GPU also runs in 0.008 s/step (see [Language model on GPU](#language-model-on-gpu)).
 
-## Ways to learn
+## Optimizers
 
-A learner is made on its own, and given to the network for each step:
+Optimizers are created independently and passed into each training step:
 
 ```primer
 var learner = undercoat.adam()
 const wrong = try network.learn(images, labels: labels, learner: change learner, rate: 0.001)
 ```
 
-`/tmp/digits 5 adam` learns the digits with another one than momentum, and `/tmp/digits 5 steps` with plain steps. After five times through them:
+Pass the optimizer name to `digits` (for example `/tmp/digits 5 adam` or `/tmp/digits 5 steps`). After 5 epochs on MNIST (untuned default learning rates):
 
-| Learner | What it does | Reads right |
+| Optimizer | Description | Test accuracy |
 |---|---|---|
-| `plain_steps()` | goes against the gradient | 97.64% |
-| `momentum(0.9)` | and keeps most of the pace it had | 97.90% |
-| `adagrad()` | smaller steps for a number, the more its gradients have come to | 96.56% |
-| `rmsprop()` | the same, but forgets what is long ago | 97.20% |
-| `adam()` | a pace, and steps by the size of the late gradients | 97.60% |
-| `adamw(0.01)` | the same, and takes a little off every weight in each step | 97.68% |
+| `plain_steps()` | SGD | 97.64% |
+| `momentum(0.9)` | SGD with momentum | 97.90% |
+| `adagrad()` | AdaGrad | 96.56% |
+| `rmsprop()` | RMSProp | 97.20% |
+| `adam()` | Adam | 97.60% |
+| `adamw(0.01)` | AdamW with weight decay | 97.68% |
 
-The size of the steps was not searched for, so this does not say which is best. `learner.improve` changes the
-variables of any tape, for a network that is not made of these layers.
+For custom architectures built directly on a `Tape`, call `learner.improve` to update variables.
 
-What Primer brings to it:
+## Why Primer fits this
 
-- **One owner for everything.** The tape owns every result and a value is only the number of a step, so there is
-  no graph of references and nothing to collect.
-- **Shapes that do not go together cannot be passed over.** They are a `ShapeError`, and the checker refuses a
-  program that does not deal with it.
-- **The same result on every machine**, to the last bit, and on any number of cores: tasks cannot change what they
-  share, and what they give back comes in the order they were started.
-- **It says what it touches.** `digits.primer` may use the files under `mnist/` and one server, and nothing else.
-- **No "not a number".** A calculation that goes wrong stops where it goes wrong.
+- Single-owner tape: the `Tape` owns all intermediate tensors and values are integer handles, so there is no reference-counted autograd graph or GC overhead.
+- Checked shape errors: mismatched dimensions fail with `ShapeError`, which the compiler requires you to handle.
+- Bit-exact CPU determinism: parallel tasks cannot mutate shared state and reductions happen in start order, producing identical results across core counts and machines.
+- Scoped effects: `digits.primer` is restricted to `mnist/` on disk and a single download host.
+- No silent NaNs: invalid floating-point operations trap immediately at the op that caused them.
 
-## Checking it
+## Verification
 
-    primer test library/undercoat.primer && cd examples/undercoat
-    primer build check_graph.primer -o /tmp/check_graph
-    python check/against_torch.py /tmp/check_graph 20000      # a Python that has torch
-    primer build check_layers.primer -o /tmp/check_layers
-    python check/layers_against_torch.py /tmp/check_layers 1000 1
-    primer build check_language_model.primer -o /tmp/check_language_model
-    python check/language_model_against_torch.py /tmp/check_language_model 40
+```sh
+primer test library/undercoat.primer && cd examples/undercoat
+primer build check_graph.primer -o /tmp/check_graph
+python check/against_torch.py /tmp/check_graph 20000
+primer build check_layers.primer -o /tmp/check_layers
+python check/layers_against_torch.py /tmp/check_layers 1000 1
+primer build check_language_model.primer -o /tmp/check_language_model
+python check/language_model_against_torch.py /tmp/check_language_model 40
+```
 
-## How fast it is
+## CPU performance notes
 
-On a Mac with an M5 Pro, going through the 60,000 digits once takes about 0.3 s, and 0.7 s on one core. PyTorch
-takes 0.15 s with the same kind of network, 64-bit numbers and the same score at the end. It multiplies with the
-matrix hardware of Apple's processors, which rounds once for a product and a sum together. Here each is rounded
-by itself, with instructions that every processor has, so that every machine gives the same digits.
+On an M5 Pro, one MNIST epoch (60,000 examples) takes ~0.3 s across cores (~0.7 s single-threaded), compared to ~0.15 s for PyTorch in float64 at the same accuracy. PyTorch uses Apple's AMX matrix hardware with fused multiply-add; Undercoat's CPU backend uses standard instructions with separate multiply/add rounding to preserve bit-identical results across platforms.
 
-What makes up for some of that:
+A few optimizations narrow the gap:
 
-- Most of a digit is blank paper, and what a 0 would multiply is passed over. In Primer a number is never
-  infinite, so that changes nothing.
-- Weights and gradients are changed where they are. The tape is given them, and gives them back.
-- Large products are shared out among tasks, and one task makes the digits ready ahead of the learning.
+- Skipping zero inputs during matmul (most MNIST pixels are 0, and Primer floats cannot be `Inf`/`NaN`).
+- In-place weight and gradient updates by moving tensors into and back out of the tape.
+- Parallelizing large matmuls across tasks and prefetching the next batch in a background task.
 
-## On the GPU of a Mac
+## GPU and Neural Engine
 
-    primer build examples/undercoat/digits_fast.primer -o /tmp/digits_fast && /tmp/digits_fast
-    /tmp/digits_fast 5 adam 2048 2048                 a larger network: two layers of 2,048 in between
+```sh
+primer build examples/undercoat/digits_fast.primer -o /tmp/digits_fast && /tmp/digits_fast
+/tmp/digits_fast 5 adam 2048 2048                 # two 2,048-unit hidden layers
+```
 
-It takes a Mac with Apple's processors and macOS 26 or later. There is no C: Primer's own
-[`primer.accelerator`](../../docs/accelerator.md) talks to the GPU and the Neural Engine. What the GPU itself runs,
-about 230 lines at the start of `library/undercoat_gpu.primer`, is in Metal's language, the only one it takes.
+Requires Apple Silicon and macOS 26 or later. Primer's [`primer.accelerator`](../../docs/accelerator.md) calls Metal and Core ML directly with no C wrapper; the GPU kernels live in Metal Shading Language at the top of `library/undercoat_gpu.primer`.
 
-- **The GPU learns.** Its programs multiply with Apple's `matmul2d`, which the tensor cores in the GPU of an M5 work
-  out. A program in Primer asks for the next steps while the GPU does the last ones.
-- **The Neural Engine reads.** After each time through the digits it is given the network as a Core ML file, and
-  reads the 10,000 unseen ones while the GPU goes on learning. It does not learn: Apple describes it for answers.
+- GPU training uses Apple's `matmul2d` (tensor cores on M5) with asynchronous command submission so Primer can queue the next step while the GPU executes the previous one.
+- Validation in `digits_fast` exports the weights to a Core ML model after each epoch and evaluates the 10,000 test images on the Neural Engine in parallel with GPU training.
 
-Seconds to go through the 60,000 digits once, 128 at a time, on an M5 Pro with 16 GPU cores:
+Seconds per MNIST epoch (60,000 examples, batch size 128) on an M5 Pro (16-core GPU):
 
-| Layers in between | This | PyTorch on the GPU | PyTorch on the processor |
+| Hidden layers | Undercoat GPU | PyTorch MPS | PyTorch CPU |
 |---|---|---|---|
 | 128 | 0.034 | 0.10 | 0.12 |
-| 1,024 and 1,024 | 0.15 | 0.19 | 0.68 |
-| 2,048 and 2,048 | 0.47 | 0.55 | 2.3 |
-| 4,096 and 4,096 | 1.5 | 1.8 | 8.8 |
+| 1,024 x 1,024 | 0.15 | 0.19 | 0.68 |
+| 2,048 x 2,048 | 0.47 | 0.55 | 2.3 |
+| 4,096 x 4,096 | 1.5 | 1.8 | 8.8 |
 
-All are with 32-bit numbers, but for the products of the three larger networks on the GPU, here and in PyTorch,
-which are of 16 bits (bfloat): that is what tensor cores are fastest at. PyTorch's times leave out the making ready
-of the digits.
+All runs use float32 except matmuls in the three larger GPU models, which use bfloat16 on both Undercoat and PyTorch. PyTorch timings exclude data preparation.
 
-The GPU rounds in its own way, so the promise of the same result on every machine does not hold here.
-`check_accelerated.primer` has it learn beside the processor: over 200 random networks with each of RMSProp and
-Adam, half ended up less than 0.000001 apart, as PyTorch's do between 32 and 64 bits.
+GPU math does not guarantee cross-machine bit identity. `check_accelerated.primer` compares GPU vs CPU training across 200 random networks with RMSProp and Adam; median final weight difference is `< 1e-6`, matching PyTorch's float32-vs-float64 spread.
 
-### The language model on the GPU
+### Language model on GPU
 
-    primer build examples/undercoat/shakespeare_fast.primer -o /tmp/shakespeare_fast
-    /tmp/shakespeare_fast learn 3500                  a larger model, of 4,798,976 numbers
-    /tmp/shakespeare_fast learn 3000 small            the same model as on the processor
-    /tmp/shakespeare_fast write "ROMEO:" 800
+```sh
+primer build examples/undercoat/shakespeare_fast.primer -o /tmp/shakespeare_fast
+/tmp/shakespeare_fast learn 3500                  # 6 layers, d_model=256, ctx=128 (4,798,976 params)
+/tmp/shakespeare_fast learn 3000 small            # same 816k-param model as CPU
+/tmp/shakespeare_fast write "ROMEO:" 800
+```
 
-The small model learns in 24 s what takes 472 s on the processor, and how wrong it is on the way is the same to three
-places. The larger one has 6 layers, 256 numbers for a letter and 128 letters to look back at:
+The 816k model finishes 3,000 steps in 24 s (vs 472 s on CPU) with matching loss to 3 decimal places. The 4.8M model (6 layers, width 256, context 128, 20% dropout):
 
-    step 250: off by 2.486, and by 2.040 on the others, after 10 s
-    ...
-    step 3500: off by 1.172, and by 1.473 on the others, after 138 s
+```
+step 250: off by 2.486, and by 2.040 on the others, after 10 s
+...
+step 3500: off by 1.172, and by 1.473 on the others, after 138 s
+```
 
-It writes, after `ROMEO:`
+Sample output after `ROMEO:`:
 
-    I have made a gall; and by my head,
-    I'll light to give thee that all thy brother.
+```
+I have made a gall; and by my head,
+I'll light to give thee that all thy brother.
 
-    ROMEO:
-    I talk no more of that, my son, lord, I will not;
-    Give me my army approach presence.
+ROMEO:
+I talk no more of that, my son, lord, I will not;
+Give me my army approach presence.
 
-    ROMEO:
-    I say, sir, I fear, here is it wounded the youth:
-    That thou hast lived; come to be your charity.
+ROMEO:
+I say, sir, I fear, here is it wounded the youth:
+That thou hast lived; come to be your charity.
+```
 
-In each step it leaves out a fifth of what goes into the rows (dropout). Without that it would soon know the plays by
-heart, and with it that still begins after some 3,500 steps: it gets better at the plays, and worse at the tenth that
-it has not seen.
+Seconds per step (batch size 64) on an M5 Pro (16-core GPU):
 
-Seconds for one step of 64 pieces, on an M5 Pro with 16 GPU cores:
-
-| Letters to look back at, width, layers | Numbers | This | PyTorch | This, 16 bits | PyTorch, 16 bits |
+| Context, width, layers | Parameters | Undercoat (f32) | PyTorch (f32) | Undercoat (bf16 matmul) | PyTorch (bf16 matmul) |
 |---|---|---|---|---|---|
 | 64, 128, 4 | 816,128 | 0.0078 | 0.0079 | 0.0068 | 0.0072 |
 | 128, 256, 6 | 4,798,976 | 0.061 | 0.066 | 0.038 | 0.043 |
 | 256, 384, 6 | 10,786,560 | 0.264 | 0.278 | 0.152 | 0.161 |
 
-"16 bits" is for the products of the layers: the weights keep their 32. The larger model learns that way, and is no
-worse for it: with 32 bits it was off by 1.479 in the end, after 219 s.
+In bf16 mode, weights remain float32 and only layer matmuls run in bfloat16. Final validation loss matches float32 (1.473 vs 1.479 after 219 s in f32).
 
-`check_accelerated_model.primer` has random models learn here and with `language_model.primer`. Over 100 of them,
-taking plain steps, half ended up less than 0.0000003 apart, and all less than 0.0002. All 100 write the same letters.
+`check_accelerated_model.primer` compares CPU vs GPU SGD across 100 random transformers: median weight difference is `< 3e-7`, max `< 2e-4`, and all 100 generate identical text.
 
-## What it does not do
+## Current limitations
 
-There is one loss function, for choosing among answers. Only a `Network` and the language model
-learn on the GPU, not any calculation on a `Tape`, and only on a Mac. The language model is saved without what its
-learner remembers, so learning cannot be taken up again where it stopped.
+- Single built-in loss function (cross-entropy).
+- GPU acceleration is macOS / Apple Silicon only, and currently covers `Network` and the transformer model rather than arbitrary `Tape` graphs.
+- Model files save weights only (not optimizer state), so training cannot resume from mid-run optimizer momentum.
