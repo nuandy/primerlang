@@ -1,5 +1,5 @@
-// ML-DSA-65 (FIPS 204): digital signatures that a quantum computer is not known to break. Packages on a
-// shelf are signed with it.
+// ML-DSA-65 and ML-DSA-87 (FIPS 204): digital signatures that a quantum computer is not known to break.
+// Packages on a shelf are signed with ML-DSA-65.
 //
 //     import primer.mldsa
 //
@@ -7,8 +7,10 @@
 //     const signature = try mldsa.sign(keys.private, message: data, random: fresh_32_bytes)
 //     const good = mldsa.verify(keys.public, message: data, signature: signature)
 //
-// A program should use `crypto.new_signing_key`, which makes the random bytes itself. These are the
-// "pure" signatures of FIPS 204 with an empty context.
+// `keys_from_seed_87`, `sign_87` and `verify_87` do the same with ML-DSA-87, the strongest set of FIPS
+// 204 (security category 5, where ML-DSA-65 is 3), whose keys and signatures are larger. A program should
+// use `crypto.new_signing_key`, which makes the random bytes itself. These are the "pure" signatures of
+// FIPS 204 with an empty context.
 //
 // Constant time (SECURITY.md): the secret polynomials are only added, multiplied and reduced
 // with masks. Two things depend on secrets by the design of ML-DSA, as in every implementation: how
@@ -23,10 +25,45 @@ public record MlDsaError
     message: Text
 end
 
-// A public key (1952 bytes) and its private key (4032 bytes).
+// A public key and its private key: 1952 and 4032 bytes with ML-DSA-65, 2592 and 4896 with ML-DSA-87.
 public secret record KeyPair
     public: Bytes
     private: Bytes
+end
+
+// What tells the two parameter sets apart (Table 1 of FIPS 204). Both have gamma1 = 2^19 and gamma2 =
+// (q-1)/32, which the code below takes as they are.
+record Parameters
+    name: Text           // "ML-DSA-65"
+    k: Integer           // the rows of the matrix: the polynomials of s2, t and w
+    l: Integer           // its columns: the polynomials of s1, y and z
+    eta: Integer         // the numbers of s1 and s2 go from -eta to eta
+    eta_bits: Integer    // and each is written in this many bits
+    tau: Integer         // the numbers of the challenge that are 1 or -1
+    beta: UInt64         // tau eta: how far c s1 and c s2 can move a number
+    omega: Integer       // the most hints a signature holds
+    commitment: Integer  // lambda / 4: the bytes of the commitment
+end
+
+function ml_dsa_65() returns Parameters
+    return Parameters(name: "ML-DSA-65", k: 6, l: 5, eta: 4, eta_bits: 4, tau: 49, beta: 196, omega: 55, commitment: 48)
+end
+
+function ml_dsa_87() returns Parameters
+    return Parameters(name: "ML-DSA-87", k: 8, l: 7, eta: 2, eta_bits: 3, tau: 60, beta: 120, omega: 75, commitment: 64)
+end
+
+// The lengths in bytes of a public key, a private key and a signature.
+function public_length(set: Parameters) returns Integer
+    return 32 + 320 * set.k
+end
+
+function private_length(set: Parameters) returns Integer
+    return 128 + 32 * set.eta_bits * (set.l + set.k) + 416 * set.k
+end
+
+function signature_length(set: Parameters) returns Integer
+    return set.commitment + 640 * set.l + set.omega + set.k
 end
 
 // ----- numbers modulo q = 8380417 = 2^23 - 2^13 + 1 -----
@@ -181,7 +218,7 @@ function matrix_times(matrix: List<List<List<UInt64>>>, vector: List<List<UInt64
     var out: List<List<UInt64>> = []
     for row in matrix
         var sum = zeros()
-        for column in range(0, to: 4)
+        for column in range(0, to: vector.length() - 1)
             sum = sum_of(sum, g: times(row[column], g: vector[column]))
         end
         out.add(untransformed(sum))
@@ -237,11 +274,17 @@ function sample_ntt(seed: Bytes, s: Integer, r: Integer) returns List<UInt64>
     return zeros()
 end
 
-// A polynomial with numbers from -4 to 4 (RejBoundedPoly, eta = 4): each half of a byte below 9 is kept.
-function sample_small(seed: Bytes, count: Integer) returns List<UInt64>
+// A polynomial with numbers from -eta to eta (RejBoundedPoly). With eta = 4 each half of a byte below 9
+// is kept, and with eta = 2 each below 15, taken modulo 5.
+function sample_small(seed: Bytes, count: Integer, eta: Integer) returns List<UInt64>
     var input = seed.copy()
     input.add(count.bit_and(0xFF).to_byte() else 0)
     input.add(count.shifted_right(8).to_byte() else 0)
+    const top = eta.to_uint64() else 0
+    var limit: Byte = 9
+    if eta == 2
+        limit = 15
+    end
     var length = 272
     while true
         const stream = crypto.shake256(input, length: length)
@@ -249,8 +292,12 @@ function sample_small(seed: Bytes, count: Integer) returns List<UInt64>
         var at = 0
         while f.length() < 256 and at < stream.length()
             for half in [stream[at].bit_and(15), stream[at].shifted_right(4)]
-                if half < 9 and f.length() < 256
-                    f.add(minus(4, b: half.to_uint64()))
+                if half < limit and f.length() < 256
+                    var value = half.to_uint64()
+                    if eta == 2
+                        value = value.wrapping_subtract(value.wrapping_multiply(205).shifted_right(10).wrapping_multiply(5))  // modulo 5, with no division
+                    end
+                    f.add(minus(top, b: value))
                 end
             end
             at = at + 1
@@ -276,9 +323,9 @@ function sample_mask(seed: Bytes, count: Integer) returns List<UInt64>
     return f
 end
 
-// The challenge (SampleInBall): 49 numbers that are 1 or -1, the rest 0. Its places come from the
+// The challenge (SampleInBall): tau numbers that are 1 or -1, the rest 0. Its places come from the
 // commitment, which is public once the signature is made.
-function challenge(seed: Bytes) returns List<UInt64>
+function challenge(seed: Bytes, tau: Integer) returns List<UInt64>
     const stream = crypto.shake256(seed, length: 1000)
     var signs: UInt64 = 0
     for index in range(0, to: 7)
@@ -286,7 +333,8 @@ function challenge(seed: Bytes) returns List<UInt64>
     end
     var c = zeros()
     var at = 8
-    for i in range(207, to: 255)
+    const first = 256 - tau
+    for i in range(first, to: 255)
         var j = stream[at].to_integer()
         at = at + 1
         while j > i
@@ -295,7 +343,7 @@ function challenge(seed: Bytes) returns List<UInt64>
         end
         c[i] = c[j]
         c[j] = 1
-        if signs.shifted_right(i - 207).bit_and(1) == 1
+        if signs.shifted_right(i - first).bit_and(1) == 1
             c[j] = 8380416  // -1
         end
     end
@@ -403,11 +451,11 @@ end
 
 // ----- the keys and the signature -----
 
-function expanded_matrix(rho: Bytes) returns List<List<List<UInt64>>>
+function expanded_matrix(rho: Bytes, set: Parameters) returns List<List<List<UInt64>>>
     var matrix: List<List<List<UInt64>>> = []
-    for r in range(0, to: 5)
+    for r in range(0, to: set.k - 1)
         var row: List<List<UInt64>> = []
-        for s in range(0, to: 4)
+        for s in range(0, to: set.l - 1)
             row.add(sample_ntt(rho, s: s, r: r))
         end
         matrix.add(move row)
@@ -416,33 +464,33 @@ function expanded_matrix(rho: Bytes) returns List<List<List<UInt64>>>
 end
 
 // A key pair from a seed of 32 secret bytes (ML-DSA.KeyGen_internal).
-public function keys_from_seed(seed: Bytes) returns KeyPair fails MlDsaError
+function keys_for(set: Parameters, seed: Bytes) returns KeyPair fails MlDsaError
     if seed.length() != 32
         fail MlDsaError(message: "An ML-DSA seed is 32 bytes, and this one is {seed.length()}")
     end
     var input = seed.copy()
-    input.add(6)  // k
-    input.add(5)  // l
+    input.add(set.k.to_byte() else 0)
+    input.add(set.l.to_byte() else 0)
     const expanded = crypto.shake256(input, length: 128)
     const rho = expanded.slice(0, length: 32)
     const rho_prime = expanded.slice(32, length: 64)
     const key = expanded.slice(96, length: 32)
-    const matrix = expanded_matrix(rho)
+    const matrix = expanded_matrix(rho, set: set)
     var s1: List<List<UInt64>> = []
     var s1_hat: List<List<UInt64>> = []
-    for r in range(0, to: 4)
-        const f = sample_small(rho_prime, count: r)
+    for r in range(0, to: set.l - 1)
+        const f = sample_small(rho_prime, count: r, eta: set.eta)
         s1_hat.add(transformed(f))
         s1.add(move f)
     end
     var s2: List<List<UInt64>> = []
-    for r in range(0, to: 5)
-        s2.add(sample_small(rho_prime, count: 5 + r))
+    for r in range(0, to: set.k - 1)
+        s2.add(sample_small(rho_prime, count: set.l + r, eta: set.eta))
     end
     const product_rows = matrix_times(matrix, vector: s1_hat)
     var public = rho.copy()
     var t0_packed: Bytes = []
-    for r in range(0, to: 5)
+    for r in range(0, to: set.k - 1)
         const t = sum_of(product_rows[r], g: s2[r])
         var high: List<UInt64> = []
         var low: List<UInt64> = []
@@ -456,11 +504,12 @@ public function keys_from_seed(seed: Bytes) returns KeyPair fails MlDsaError
     var private = rho.copy()
     private.add_all(key)
     private.add_all(crypto.shake256(public, length: 64))
+    const top = set.eta.to_uint64() else 0
     for f in s1
-        private.add_all(packed_around(f, top: 4, bits: 4))
+        private.add_all(packed_around(f, top: top, bits: set.eta_bits))
     end
     for f in s2
-        private.add_all(packed_around(f, top: 4, bits: 4))
+        private.add_all(packed_around(f, top: top, bits: set.eta_bits))
     end
     private.add_all(t0_packed)
     return KeyPair(public: move public, private: move private)
@@ -481,27 +530,32 @@ function packed_high(w1: List<List<UInt64>>) returns Bytes
     return out
 end
 
-// True if the small numbers of a private key, s1 and s2, are all from -4 to 4: each is written in 4
-// bits as 4 less the number, so as 0 to 8. All of them are looked at, with no branch on any, and only
-// the answer for the whole key is told.
-function small_parts_in_range(private: Bytes) returns Boolean
+// True if the small numbers of a private key, s1 and s2, are all from -eta to eta: each is written in
+// `eta_bits` bits as eta less the number, so as 0 to 2 eta. All of them are looked at, with no branch on
+// any, and only the answer for the whole key is told.
+function small_parts_in_range(private: Bytes, set: Parameters) returns Boolean
+    const one: UInt64 = 1
+    const top = set.eta.to_uint64() else 0
+    // A number above 2 eta reaches 2^eta_bits when this is added to it.
+    const lift = one.wrapping_shifted_left(set.eta_bits).wrapping_subtract(1).wrapping_subtract(top.wrapping_multiply(2))
     var wrong: UInt64 = 0
-    for index in range(128, to: 1535)
-        const byte = private[index].to_uint64()
-        wrong = wrong.bit_or(byte.bit_and(15).wrapping_add(7).shifted_right(4))
-        wrong = wrong.bit_or(byte.shifted_right(4).wrapping_add(7).shifted_right(4))
+    for p in range(0, to: set.l + set.k - 1)
+        for value in unpacked(private, at: 128 + p * 32 * set.eta_bits, bits: set.eta_bits)
+            wrong = wrong.bit_or(value.wrapping_add(lift).shifted_right(set.eta_bits))
+        end
     end
     return wrong == 0
 end
 
-// The signature of `message` (3309 bytes), with 32 fresh random bytes, or 32 zeros for the deterministic
-// form of FIPS 204. Fails when the private key is not 4032 bytes, or holds a number that no key has.
-public function sign(private: Bytes, message: Bytes, random: Bytes) returns Bytes fails MlDsaError
-    if private.length() != 4032
-        fail MlDsaError(message: "An ML-DSA-65 private key is 4032 bytes, and this one is {private.length()}")
+// The signature of `message`, with 32 fresh random bytes, or 32 zeros for the deterministic form of
+// FIPS 204 (ML-DSA.Sign_internal, with the message framed as above).
+function signature_for(set: Parameters, private: Bytes, message: Bytes, random: Bytes) returns Bytes fails MlDsaError
+    const size = private_length(set)
+    if private.length() != size
+        fail MlDsaError(message: "An {set.name} private key is {size} bytes, and this one is {private.length()}")
     end
-    if not small_parts_in_range(private)
-        fail MlDsaError(message: "This is not an ML-DSA-65 private key: one of its small numbers is outside -4 to 4")
+    if not small_parts_in_range(private, set: set)
+        fail MlDsaError(message: "This is not an {set.name} private key: one of its small numbers is outside -{set.eta} to {set.eta}")
     end
     if random.length() != 32
         fail MlDsaError(message: "ML-DSA signs with 32 random bytes, and these are {random.length()}")
@@ -509,19 +563,22 @@ public function sign(private: Bytes, message: Bytes, random: Bytes) returns Byte
     const rho = private.slice(0, length: 32)
     const key = private.slice(32, length: 32)
     const tr = private.slice(64, length: 64)
+    const top = set.eta.to_uint64() else 0
+    const small = 32 * set.eta_bits  // the bytes of one polynomial of s1 or s2
     var s1_hat: List<List<UInt64>> = []
-    for r in range(0, to: 4)
-        s1_hat.add(transformed(unpacked_around(private, at: 128 + r * 128, top: 4, bits: 4)))
+    for r in range(0, to: set.l - 1)
+        s1_hat.add(transformed(unpacked_around(private, at: 128 + r * small, top: top, bits: set.eta_bits)))
     end
     var s2_hat: List<List<UInt64>> = []
-    for r in range(0, to: 5)
-        s2_hat.add(transformed(unpacked_around(private, at: 768 + r * 128, top: 4, bits: 4)))
+    for r in range(0, to: set.k - 1)
+        s2_hat.add(transformed(unpacked_around(private, at: 128 + (set.l + r) * small, top: top, bits: set.eta_bits)))
     end
+    const t0_at = 128 + (set.l + set.k) * small
     var t0_hat: List<List<UInt64>> = []
-    for r in range(0, to: 5)
-        t0_hat.add(transformed(unpacked_around(private, at: 1536 + r * 416, top: 4096, bits: 13)))
+    for r in range(0, to: set.k - 1)
+        t0_hat.add(transformed(unpacked_around(private, at: t0_at + r * 416, top: 4096, bits: 13)))
     end
-    const matrix = expanded_matrix(rho)
+    const matrix = expanded_matrix(rho, set: set)
     var mu_input = tr.copy()
     mu_input.add_all(framed(message))
     const mu = crypto.shake256(mu_input, length: 64)
@@ -529,16 +586,23 @@ public function sign(private: Bytes, message: Bytes, random: Bytes) returns Byte
     seed_input.add_all(random)
     seed_input.add_all(mu)
     const mask_seed = crypto.shake256(seed_input, length: 64)
+    // gamma1 - beta and gamma2 - beta: a signature that would say something about the key is not
+    // given, and the loop starts again.
+    const gamma1: UInt64 = 524288
+    const gamma2: UInt64 = 261888
+    const z_bound = gamma1.wrapping_subtract(set.beta)
+    const r0_bound = gamma2.wrapping_subtract(set.beta)
+    const omega = set.omega.to_uint64() else 0
     var kappa = 0
     while true
         var y: List<List<UInt64>> = []
         var y_hat: List<List<UInt64>> = []
-        for r in range(0, to: 4)
+        for r in range(0, to: set.l - 1)
             const f = sample_mask(mask_seed, count: kappa + r)
             y_hat.add(transformed(f))
             y.add(move f)
         end
-        kappa = kappa + 5
+        kappa = kappa + set.l
         const w = matrix_times(matrix, vector: y_hat)
         var w1: List<List<UInt64>> = []
         for f in w
@@ -550,15 +614,15 @@ public function sign(private: Bytes, message: Bytes, random: Bytes) returns Byte
         end
         var commitment_input = mu.copy()
         commitment_input.add_all(packed_high(w1))
-        const commitment = crypto.shake256(commitment_input, length: 48)
-        const c_hat = transformed(challenge(commitment))
+        const commitment = crypto.shake256(commitment_input, length: set.commitment)
+        const c_hat = transformed(challenge(commitment, tau: set.tau))
         var z: List<List<UInt64>> = []
-        for r in range(0, to: 4)
+        for r in range(0, to: set.l - 1)
             z.add(sum_of(y[r], g: untransformed(times(c_hat, g: s1_hat[r]))))
         end
         var r0: List<List<UInt64>> = []
         var w_less: List<List<UInt64>> = []
-        for r in range(0, to: 5)
+        for r in range(0, to: set.k - 1)
             const less = difference_of(w[r], g: untransformed(times(c_hat, g: s2_hat[r])))
             var low: List<UInt64> = []
             for value in less
@@ -567,13 +631,11 @@ public function sign(private: Bytes, message: Bytes, random: Bytes) returns Byte
             r0.add(move low)
             w_less.add(move less)
         end
-        // gamma1 - beta and gamma2 - beta: a signature that would say something about the key is not
-        // given, and the loop starts again.
-        if over(z, bound: 524092).bit_or(over(r0, bound: 261692)) == 0
+        if over(z, bound: z_bound).bit_or(over(r0, bound: r0_bound)) == 0
             var ct0: List<List<UInt64>> = []
             var hints: List<List<UInt64>> = []
             var ones: UInt64 = 0
-            for r in range(0, to: 5)
+            for r in range(0, to: set.k - 1)
                 const c_t0 = untransformed(times(c_hat, g: t0_hat[r]))
                 var h: List<UInt64> = []
                 for i in range(0, to: 255)
@@ -584,10 +646,10 @@ public function sign(private: Bytes, message: Bytes, random: Bytes) returns Byte
                 ct0.add(move c_t0)
                 hints.add(move h)
             end
-            if over(ct0, bound: 261888) == 0 and ones <= 55
+            if over(ct0, bound: gamma2) == 0 and ones <= omega
                 var signature = commitment.copy()
                 for f in z
-                    signature.add_all(packed_around(f, top: 524288, bits: 20))
+                    signature.add_all(packed_around(f, top: gamma1, bits: 20))
                 end
                 var hint_bytes: Bytes = []
                 var counts: Bytes = []
@@ -599,7 +661,7 @@ public function sign(private: Bytes, message: Bytes, random: Bytes) returns Byte
                     end
                     counts.add(hint_bytes.length().to_byte() else 0)
                 end
-                while hint_bytes.length() < 55
+                while hint_bytes.length() < set.omega
                     hint_bytes.add(0)
                 end
                 signature.add_all(hint_bytes)
@@ -611,34 +673,36 @@ public function sign(private: Bytes, message: Bytes, random: Bytes) returns Byte
     return []
 end
 
-// True if `signature` is a signature of `message` by the private key of `public`. False for anything
-// that is not, also when a length is wrong: a check of a signature has only those two answers.
-public function verify(public: Bytes, message: Bytes, signature: Bytes) returns Boolean
-    if public.length() != 1952 or signature.length() != 3309
+// True if `signature` is a signature of `message` by the private key of `public`
+// (ML-DSA.Verify_internal, with the message framed as above). False for anything else.
+function holds(set: Parameters, public: Bytes, message: Bytes, signature: Bytes) returns Boolean
+    if public.length() != public_length(set) or signature.length() != signature_length(set)
         return false
     end
     const rho = public.slice(0, length: 32)
-    const commitment = signature.slice(0, length: 48)
+    const commitment = signature.slice(0, length: set.commitment)
+    const gamma1: UInt64 = 524288
     var z: List<List<UInt64>> = []
-    for r in range(0, to: 4)
-        z.add(unpacked_around(signature, at: 48 + r * 640, top: 524288, bits: 20))
+    for r in range(0, to: set.l - 1)
+        z.add(unpacked_around(signature, at: set.commitment + r * 640, top: gamma1, bits: 20))
     end
-    if over(z, bound: 524092) == 1
+    if over(z, bound: gamma1.wrapping_subtract(set.beta)) == 1
         return false
     end
     // The hints: for each row, the places of its ones, in order, and where the row ends.
+    const hints_at = set.commitment + set.l * 640
     var hints: List<List<UInt64>> = []
     var index = 0
-    for r in range(0, to: 5)
+    for r in range(0, to: set.k - 1)
         var h = zeros()
-        const end_at = signature[3248 + 55 + r].to_integer()
-        if end_at < index or end_at > 55
+        const end_at = signature[hints_at + set.omega + r].to_integer()
+        if end_at < index or end_at > set.omega
             return false
         end
         const first = index
         while index < end_at
-            const place = signature[3248 + index].to_integer()
-            if index > first and signature[3248 + index - 1].to_integer() >= place
+            const place = signature[hints_at + index].to_integer()
+            if index > first and signature[hints_at + index - 1].to_integer() >= place
                 return false
             end
             h[place] = 1
@@ -646,24 +710,24 @@ public function verify(public: Bytes, message: Bytes, signature: Bytes) returns 
         end
         hints.add(move h)
     end
-    while index < 55
-        if signature[3248 + index] != 0
+    while index < set.omega
+        if signature[hints_at + index] != 0
             return false
         end
         index = index + 1
     end
-    const matrix = expanded_matrix(rho)
+    const matrix = expanded_matrix(rho, set: set)
     var mu_input = crypto.shake256(public, length: 64)
     mu_input.add_all(framed(message))
     const mu = crypto.shake256(mu_input, length: 64)
-    const c_hat = transformed(challenge(commitment))
+    const c_hat = transformed(challenge(commitment, tau: set.tau))
     var z_hat: List<List<UInt64>> = []
     for f in z
         z_hat.add(transformed(f))
     end
     const az = matrix_times(matrix, vector: z_hat)
     var w1: List<List<UInt64>> = []
-    for r in range(0, to: 5)
+    for r in range(0, to: set.k - 1)
         var t1 = unpacked(public, at: 32 + r * 320, bits: 10)
         for i in range(0, to: 255)
             t1[i] = t1[i].wrapping_shifted_left(13)
@@ -677,5 +741,45 @@ public function verify(public: Bytes, message: Bytes, signature: Bytes) returns 
     end
     var commitment_input = mu.copy()
     commitment_input.add_all(packed_high(w1))
-    return crypto.same(crypto.shake256(commitment_input, length: 48), b: commitment)
+    return crypto.same(crypto.shake256(commitment_input, length: set.commitment), b: commitment)
+end
+
+// ----- ML-DSA-65 -----
+
+// A key pair from a seed of 32 secret bytes (ML-DSA.KeyGen_internal).
+public function keys_from_seed(seed: Bytes) returns KeyPair fails MlDsaError
+    return try keys_for(ml_dsa_65(), seed: seed)
+end
+
+// The signature of `message` (3309 bytes), with 32 fresh random bytes, or 32 zeros for the deterministic
+// form of FIPS 204. Fails when the private key is not 4032 bytes, or holds a number that no key has.
+public function sign(private: Bytes, message: Bytes, random: Bytes) returns Bytes fails MlDsaError
+    return try signature_for(ml_dsa_65(), private: private, message: message, random: random)
+end
+
+// True if `signature` is a signature of `message` by the private key of `public`. False for anything
+// that is not, also when a length is wrong: a check of a signature has only those two answers.
+public function verify(public: Bytes, message: Bytes, signature: Bytes) returns Boolean
+    return holds(ml_dsa_65(), public: public, message: message, signature: signature)
+end
+
+// ----- ML-DSA-87 -----
+
+// A key pair of ML-DSA-87 from a seed of 32 secret bytes: a public key of 2592 bytes and a private key
+// of 4896 bytes.
+public function keys_from_seed_87(seed: Bytes) returns KeyPair fails MlDsaError
+    return try keys_for(ml_dsa_87(), seed: seed)
+end
+
+// The signature of `message` with ML-DSA-87 (4627 bytes), with 32 fresh random bytes, or 32 zeros for
+// the deterministic form. Fails when the private key is not 4896 bytes, or holds a number that no key
+// has.
+public function sign_87(private: Bytes, message: Bytes, random: Bytes) returns Bytes fails MlDsaError
+    return try signature_for(ml_dsa_87(), private: private, message: message, random: random)
+end
+
+// True if `signature` is an ML-DSA-87 signature of `message` by the private key of `public`. False for
+// anything that is not, also when a length is wrong.
+public function verify_87(public: Bytes, message: Bytes, signature: Bytes) returns Boolean
+    return holds(ml_dsa_87(), public: public, message: message, signature: signature)
 end

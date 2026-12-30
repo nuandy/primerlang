@@ -33,7 +33,8 @@ was right, answered with a rule in the reference.
 
 The cryptography is written in Primer, with no OpenSSL. It passes the Wycheproof test vectors for every
 algorithm that has them, about 9,700 in all, and the published vectors of its standards. Primer's TLS 1.3 client and server were tried against
-OpenSSL's, and its ML-KEM and ML-DSA against OpenSSL's, both ways. A test runs the code that handles keys
+OpenSSL's, and its ML-KEM and ML-DSA-65 against OpenSSL's, both ways. Its ML-DSA-87 gives what NIST's ACVP
+vectors give: 25 key pairs, 4 signatures, and 3 signatures that must be refused. A test runs the code that handles keys
 under Valgrind with the key marked as unknown, so that a branch or a memory access that depends on a
 secret is found.
 
